@@ -57,6 +57,8 @@ func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store
 
 func (s *Store) Close() error { return s.db.Close() }
 
+func (s *Store) PoolStats() sql.DBStats { return s.db.Stats() }
+
 func (s *Store) UnreadableSecrets(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT email, totp_secret FROM sesame_admin_accounts ORDER BY email`)
 	if err != nil {

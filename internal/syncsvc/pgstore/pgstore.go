@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,6 +18,12 @@ import (
 )
 
 const maxUpdateAttempts = 5
+
+var conflictRetries atomic.Uint64
+
+func ConflictRetries() uint64 {
+	return conflictRetries.Load()
+}
 
 var (
 	_ syncsvc.Storage = (*Store)(nil)
@@ -43,6 +50,7 @@ func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
 		if attempt == maxUpdateAttempts {
 			return fmt.Errorf("sync update still conflicted after %d attempts: %w", attempt, err)
 		}
+		conflictRetries.Add(1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
