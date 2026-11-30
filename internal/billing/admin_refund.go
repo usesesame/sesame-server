@@ -19,14 +19,19 @@ var (
 	ErrRefundAlreadyWithdrawn = errors.New("the purchase was withdrawn, which refunds every payment")
 	ErrRefundNoPaidPeriod     = errors.New("the paid period has no end in the future, so Sync cannot be kept until it ends")
 	ErrRefundUnknownAction    = errors.New("the refund action is not known")
+	ErrRefundAlreadyRefunded  = errors.New("Stripe shows this payment as refunded already")
+	ErrRefundDisputed         = errors.New("the payment is disputed, so it is returned through the dispute")
 )
 
 type Invoice struct {
-	ID         string
-	Status     string
-	AmountPaid int64
-	Currency   string
-	PaidAt     time.Time
+	ID            string
+	Status        string
+	AmountPaid    int64
+	Currency      string
+	PaidAt        time.Time
+	PeriodEnd     time.Time
+	RefundedMinor int64
+	Disputed      bool
 }
 
 type AdminRefund struct {
@@ -36,6 +41,7 @@ type AdminRefund struct {
 	AmountMinor    int64
 	Currency       string
 	KeepUntil      time.Time
+	Since          time.Time
 	Recorded       bool
 }
 
@@ -47,9 +53,41 @@ func (s *Store) CurrentSubscriptionID(ctx context.Context, provider, accountID s
 	return current.id, err
 }
 
-func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscriptionID string, invoice Invoice, record func(context.Context, *sql.Tx, AdminRefund) error) (AdminRefund, error) {
+type RefundPreview struct {
+	Invoice         Invoice
+	RefundableMinor int64
+	AlreadyRefunded bool
+}
+
+func refundable(invoice Invoice) int64 {
+	return invoice.AmountPaid - invoice.RefundedMinor
+}
+
+func coveredByQueue(ctx context.Context, q querier, subscriptionID string, invoice Invoice) (bool, error) {
+	var covered bool
+	err := q.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sesame_billing_admin_refunds WHERE provider_invoice_id = $1)
+			OR EXISTS (SELECT 1 FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $2 AND refund_since IS NOT NULL AND refund_since <= $3)
+	`, invoice.ID, subscriptionID, invoice.PaidAt).Scan(&covered)
+	return covered, err
+}
+
+func (s *Store) PreviewRefund(ctx context.Context, subscriptionID string, invoice Invoice) (RefundPreview, error) {
+	preview := RefundPreview{Invoice: invoice, RefundableMinor: refundable(invoice)}
+	if invoice.ID == "" || invoice.PaidAt.IsZero() {
+		return preview, nil
+	}
+	covered, err := coveredByQueue(ctx, s.db, subscriptionID, invoice)
+	preview.AlreadyRefunded = covered
+	return preview, err
+}
+
+func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscriptionID, expectedInvoice string, invoice Invoice, record func(context.Context, *sql.Tx, AdminRefund) error) (AdminRefund, error) {
 	if action != RefundKeepSync && action != RefundEndSync {
 		return AdminRefund{}, ErrRefundUnknownAction
+	}
+	if invoice.ID != expectedInvoice {
+		return AdminRefund{}, ErrRefundChanged
 	}
 	tx, err := l.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -69,24 +107,28 @@ func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscr
 	if current.withdrawnAt.Valid {
 		return AdminRefund{}, ErrRefundAlreadyWithdrawn
 	}
-	refund := AdminRefund{Action: action, SubscriptionID: current.id, InvoiceID: invoice.ID, AmountMinor: invoice.AmountPaid, Currency: invoice.Currency}
-	if invoice.ID != "" {
-		var done bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_admin_refunds WHERE provider_invoice_id = $1)`, invoice.ID).Scan(&done); err != nil {
-			return AdminRefund{}, err
-		}
-		if done {
-			return refund, nil
-		}
-	}
+	refund := AdminRefund{Action: action, SubscriptionID: current.id, InvoiceID: invoice.ID, AmountMinor: refundable(invoice), Currency: invoice.Currency, Since: invoice.PaidAt}
 	if invoice.ID == "" || invoice.Status != "paid" || invoice.AmountPaid <= 0 || invoice.PaidAt.IsZero() {
 		return AdminRefund{}, ErrRefundNothingPaid
 	}
+	covered, err := coveredByQueue(ctx, tx, current.id, invoice)
+	if err != nil {
+		return AdminRefund{}, err
+	}
+	if covered {
+		return refund, nil
+	}
+	if invoice.Disputed {
+		return AdminRefund{}, ErrRefundDisputed
+	}
+	if refund.AmountMinor <= 0 {
+		return AdminRefund{}, ErrRefundAlreadyRefunded
+	}
 	if action == RefundKeepSync {
-		if !current.periodEnd.Valid || !current.periodEnd.Time.After(l.store.now()) {
+		if !invoice.PeriodEnd.After(l.store.now()) {
 			return AdminRefund{}, ErrRefundNoPaidPeriod
 		}
-		refund.KeepUntil = current.periodEnd.Time.UTC()
+		refund.KeepUntil = invoice.PeriodEnd
 	}
 	if _, err := tx.ExecContext(ctx, ownedCancelInsert, current.id, current.provider, invoice.PaidAt, finished(current.status)); err != nil {
 		return AdminRefund{}, err
@@ -94,7 +136,7 @@ func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscr
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_billing_admin_refunds (provider_invoice_id, provider_subscription_id, account_id, action, amount_minor, currency)
 		VALUES ($1, $2, $3, $4, $5, $6)
-	`, invoice.ID, current.id, l.accountID, action, invoice.AmountPaid, invoice.Currency); err != nil {
+	`, invoice.ID, current.id, l.accountID, action, refund.AmountMinor, invoice.Currency); err != nil {
 		return AdminRefund{}, err
 	}
 	refund.Recorded = true

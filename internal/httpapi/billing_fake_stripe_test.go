@@ -109,6 +109,8 @@ type fakeStripe struct {
 	countries           map[string]string
 	openSessions        map[string]bool
 	refundKeys          map[string]bool
+	refundedOutside     map[string]int64
+	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
 	refunded            []string
@@ -322,6 +324,14 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case strings.HasPrefix(path, "/v1/charges/"):
 		charge := f.charges[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"charge","livemode":false,"payment_intent":%q,"amount_refunded":%d,"refunded":%t,"billing_details":{"email":%q,"name":%q},%s}`, id, charge.PaymentIntent, charge.Refunded, charge.Full, canaryBillingEmail, canaryName, f.customerDetails()))
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/"):
+		refunded := f.refundedOutside[id]
+		for _, intent := range f.refunded {
+			if intent == id {
+				refunded = 1000
+			}
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"payment_intent","livemode":false,"latest_charge":{"id":"ch_for_%s","amount_refunded":%d,"disputed":%t,"billing_details":{"email":%q},%s}}`, id, id, refunded, f.disputedIntents[id], canaryBillingEmail, f.customerDetails()))
 	case strings.HasPrefix(path, "/v1/refunds/"):
 		refund := f.refunds[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"refund","livemode":false,"payment_intent":%q,"status":%q}`, id, refund.PaymentIntent, refund.Status))

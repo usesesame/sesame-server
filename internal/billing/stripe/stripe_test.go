@@ -848,12 +848,16 @@ func TestTheLatestInvoiceIsReadWithItsAmountAndRefusedFromTheOtherMode(t *testin
 			return 200, `{"id":"sub_bad_currency","livemode":false,"latest_invoice":{"id":"in_bad","livemode":false,"status":"paid","amount_paid":1000,"currency":"EURO"}}`
 		case "/v1/subscriptions/sub_none":
 			return 200, `{"id":"sub_none","livemode":false,"latest_invoice":null}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[{"invoice":"in_paid","status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_paid"}}]}`
+		case "/v1/payment_intents/pi_paid":
+			return 200, `{"id":"pi_paid","livemode":false,"latest_charge":{"id":"ch_paid","amount_refunded":250,"disputed":true}}`
 		}
 		return 404, `{"error":{"code":"resource_missing"}}`
 	})
 	client := testClient(t, server)
 	invoice, err := client.LatestInvoice(context.Background(), "sub_paid")
-	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC()}) {
+	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC(), RefundedMinor: 250, Disputed: true}) {
 		t.Fatalf("the latest invoice = %+v %v", invoice, err)
 	}
 	for _, id := range []string{"sub_live_invoice", "sub_bad_currency"} {

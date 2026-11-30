@@ -20,8 +20,11 @@ function admin(role: Role, permissions: Permission[]): AdminAccount {
 
 const person: User = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 
-function mockApp(me: AdminAccount, billing = true) {
+const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false }, periodEnd: '2027-11-02T10:00:00Z' }
+
+function mockApp(me: AdminAccount, billing = true, payment: Record<string, unknown> = {}) {
   api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/users/user-test/billing/refund') return { ...preview, payment: { ...preview.payment, ...payment } }
     if (path === '/v1/admin/auth/me') return { admin: me, deploymentProfile: 'project', billing }
     if (path === '/v1/admin/overview') return { overview: {} }
     if (path.startsWith('/v1/admin/users?')) return { users: [person], total: 1 }
@@ -49,14 +52,16 @@ test('a refund needs a reason, offers both choices and sends the one picked', as
   api.mutate.mockResolvedValue({ refund: { action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false } })
   const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  const confirm = within(detail).getByRole('button', { name: 'Refund payment' }) as HTMLButtonElement
+  const confirm = await within(detail).findByRole('button', { name: 'Refund payment' }) as HTMLButtonElement
+  expect(within(detail).getByText(/10\.00 EUR paid/)).toBeTruthy()
   expect(confirm.disabled).toBe(true)
-  expect((within(detail).getByRole('radio', { name: 'Keep Sync until the paid period ends' }) as HTMLInputElement).checked).toBe(true)
-  await fireEvent.click(within(detail).getByRole('radio', { name: 'End Sync now' }))
+  expect(within(detail).getAllByRole('radio').some((radio) => (radio as HTMLInputElement).checked)).toBe(false)
   await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: '  Charged twice  ' } })
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.click(within(detail).getByRole('radio', { name: 'End Sync now' }))
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
-  await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/billing/refund', 'POST', { action: 'refund_end', reason: 'Charged twice' }))
+  await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/billing/refund', 'POST', { action: 'refund_end', reason: 'Charged twice', invoiceId: 'in_fictional0001' }))
   expect(await screen.findByText('Refunded 10.00 EUR. Sync ends when Stripe confirms the cancel.')).toBeTruthy()
 })
 
@@ -69,6 +74,7 @@ test('a second click and a refund still waiting on Stripe each say so', async ()
   ] as const) {
     api.mutate.mockResolvedValueOnce({ refund: answer })
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+    await fireEvent.click(await within(detail).findByRole('radio', { name: 'End Sync now' }))
     await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'Fictional' } })
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
     expect(await screen.findByText(sentence)).toBeTruthy()
@@ -89,4 +95,26 @@ test('minor amounts are shown without rounding', () => {
   expect(formatMinorAmount(5, 'eur')).toBe('0.05 EUR')
   expect(formatMinorAmount(1000, 'jpy')).toBe('1000 JPY')
   expect(formatMinorAmount(1500, 'kwd')).toBe('1.500 KWD')
+})
+
+test('a payment that cannot be refunded says why and offers no confirmation', async () => {
+  for (const [payment, sentence] of [
+    [{ alreadyRefunded: true }, 'This payment was already refunded from the console.'],
+    [{ disputed: true }, 'This payment is disputed, so it is returned through the dispute.'],
+    [{ refundableMinor: 0 }, 'Stripe shows this payment as refunded already.'],
+  ] as const) {
+    mockApp(admin('billing', ['users:read', 'licences:write']), true, payment)
+    const detail = await openUser()
+    await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+    expect(await within(detail).findByText(sentence)).toBeTruthy()
+    expect(within(detail).queryByRole('button', { name: 'Refund payment' })).toBeNull()
+    cleanup()
+  }
+})
+
+test('a partly refunded payment names what is left', async () => {
+  mockApp(admin('billing', ['users:read', 'licences:write']), true, { refundableMinor: 600 })
+  const detail = await openUser()
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  expect(await within(detail).findByText(/of which 6\.00 EUR is left to refund/)).toBeTruthy()
 })

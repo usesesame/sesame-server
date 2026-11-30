@@ -33,14 +33,44 @@ func refundEnv(t *testing.T, sender EmailSender) (*billingEnv, adminstore.Accoun
 	return env, env.seedAdmin("billing-refund-admin", adminstore.RoleBilling)
 }
 
-func (e *billingEnv) refund(actor adminstore.Account, accountID string, body any) *httptest.ResponseRecorder {
+func (e *billingEnv) refund(actor adminstore.Account, accountID string, body map[string]string) *httptest.ResponseRecorder {
 	e.t.Helper()
+	if _, named := body["invoiceId"]; !named {
+		copied := map[string]string{"invoiceId": e.previewInvoice(actor, accountID)}
+		for key, value := range body {
+			copied[key] = value
+		}
+		body = copied
+	}
 	return e.adminCall(actor, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+accountID+"/billing/refund", body)
+}
+
+func (e *billingEnv) previewInvoice(actor adminstore.Account, accountID string) string {
+	e.t.Helper()
+	preview := e.adminCall(actor, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+accountID+"/billing/refund", nil)
+	var answer struct {
+		Payment struct {
+			InvoiceID string `json:"invoiceId"`
+		} `json:"payment"`
+	}
+	if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &answer) != nil {
+		return "in_unknown"
+	}
+	return answer.Payment.InvoiceID
 }
 
 func (e *billingEnv) refundAudits(accountID string) int {
 	e.t.Helper()
 	return e.count(`SELECT COUNT(*) FROM sesame_admin_audit_log WHERE action = 'user.billing.refund' AND target_id = $1 AND created_at >= $2`, accountID, e.started)
+}
+
+func (e *billingEnv) lastRefundEmail(accountID string) string {
+	e.t.Helper()
+	var body string
+	if err := e.db.QueryRowContext(context.Background(), `SELECT body FROM sesame_email_outbox WHERE kind = 'billing-refund' AND to_email = (SELECT email FROM sesame_accounts WHERE id = $1) ORDER BY created_at DESC LIMIT 1`, accountID).Scan(&body); err != nil {
+		e.t.Fatal(err)
+	}
+	return body
 }
 
 func (e *billingEnv) refundEmails(accountID string) int {
@@ -99,7 +129,7 @@ func TestAnAdminRefundAndEndCancelsRefundsAuditsAndEmailsOnce(t *testing.T) {
 			t.Fatalf("the audit entry or the email holds %q: %s", leak, detail)
 		}
 	}
-	if !strings.Contains(detail, "Charged after they asked to cancel") || !strings.Contains(detail, `"amountMinor": 1000`) && !strings.Contains(detail, `"amountMinor":1000`) {
+	if !strings.Contains(detail, "Charged after they asked to cancel") || !strings.Contains(detail, "in_refund_end") || !strings.Contains(detail, "sub_refund_end") || !strings.Contains(detail, `"amountMinor": 1000`) && !strings.Contains(detail, `"amountMinor":1000`) {
 		t.Fatalf("the audit entry = %s", detail)
 	}
 	if hook := env.webhook("evt_refund_end_cancel", "customer.subscription.deleted", "subscription", "sub_refund_end", "", time.Now()); hook.Code != http.StatusOK || env.canUpload(account) {
@@ -151,6 +181,9 @@ func TestKeepingSyncNeverShortensAManualLicence(t *testing.T) {
 	if live, end := env.manualLicenceEnd(account.id); !live || end != nil {
 		t.Fatalf("an open-ended manual licence was given the end %v", end)
 	}
+	if email := env.lastRefundEmail(account.id); strings.Contains(email, "until") || !strings.Contains(email, "keeps working") {
+		t.Fatalf("the email for an open-ended licence = %s", email)
+	}
 }
 
 func TestTwoAdminsRefundingAtOnceRefundOnce(t *testing.T) {
@@ -196,6 +229,9 @@ func TestAnAdminRefundNeedsThePermissionAFreshStepUpAReasonAndAnAction(t *testin
 		{"action": "refund_end", "reason": "   "},
 		{"action": "refund_end", "reason": strings.Repeat("a", 201)},
 		{"action": "refund_end", "reason": "Grüße"},
+		{"action": "refund_end", "reason": "card 4242 4242 4242 4242 charged twice"},
+		{"action": "refund_end", "reason": "asked from person@example.invalid"},
+		{"action": "refund_end", "reason": "Fictional reason", "invoiceId": "not-an-invoice"},
 		{"action": "refund_all", "reason": "Fictional reason"},
 		{"reason": "Fictional reason"},
 	} {
@@ -235,9 +271,9 @@ func TestAnAdminRefundOfNothingOrOfAWithdrawalIsRefused(t *testing.T) {
 	}
 	ended, endedSession := env.verifiedAccount("billing-refund-period-over")
 	env.subscribeAt(ended, endedSession, "sub_refund_period_over", time.Now().UTC().Add(-400*24*time.Hour))
-	if _, err := env.db.Exec(`UPDATE sesame_billing_subscriptions SET current_period_end = NOW() - INTERVAL '1 day' WHERE provider_subscription_id = 'sub_refund_period_over'`); err != nil {
-		t.Fatal(err)
-	}
+	env.stripe.mu.Lock()
+	env.stripe.subs["sub_refund_period_over"].PeriodEnd = time.Now().UTC().Add(-24 * time.Hour)
+	env.stripe.mu.Unlock()
 	if refused := env.refund(admin, ended.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_no_paid_period") {
 		t.Fatalf("keeping Sync after the period ended = %d %s", refused.Code, refused.Body.String())
 	}
@@ -328,8 +364,14 @@ func TestAWithdrawalAfterAnAdminRefundNeverPaysTheSamePaymentTwice(t *testing.T)
 	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
 		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
 	}
+	if live, _ := env.manualLicenceEnd(account.id); !live {
+		t.Fatalf("refund and keep left no manual licence")
+	}
 	if withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil); withdrawn.Code != http.StatusAccepted {
 		t.Fatalf("withdraw after an admin refund = %d %s", withdrawn.Code, withdrawn.Body.String())
+	}
+	if live, _ := env.manualLicenceEnd(account.id); live {
+		t.Fatalf("the licence kept by the refund outlived the withdrawal that says Sync stops")
 	}
 	if env.stripe.refundCount("pi_for_in_refund_then_withdraw") != 1 {
 		t.Fatalf("one payment was refunded %d times", env.stripe.refundCount("pi_for_in_refund_then_withdraw"))
@@ -369,5 +411,114 @@ func TestTheConsoleIsToldWhetherBillingIsOn(t *testing.T) {
 	me := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/auth/me", nil)
 	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"billing":true`) {
 		t.Fatalf("admin identity with billing on = %d %s", me.Code, me.Body.String())
+	}
+}
+
+func (e *billingEnv) renew(subscription, invoice string) {
+	e.t.Helper()
+	e.stripe.mu.Lock()
+	e.stripe.subs[subscription].LatestInvoice = invoice
+	e.stripe.mu.Unlock()
+	e.stripe.addPaidInvoice(subscription, invoice, time.Now().UTC())
+}
+
+func TestAClickAfterARenewalTheQueueAlreadyRefundedChangesNothing(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-swept")
+	env.subscribeAt(account, session, "sub_refund_swept", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	env.renew("sub_refund_swept", "in_refund_swept_renewal")
+	again := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Second admin"})
+	if again.Code != http.StatusOK || !decodeRefund(t, again).Refund.AlreadyRefunded {
+		t.Fatalf("a click on a renewal the queue covers = %d %s", again.Code, again.Body.String())
+	}
+	if env.refundAudits(account.id) != 1 || env.refundEmails(account.id) != 1 {
+		t.Fatalf("a covered renewal was audited or emailed again")
+	}
+}
+
+func TestARefundNamesThePaymentAndRefusesWhenTheLatestOneChanged(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-stale")
+	env.subscribeAt(account, session, "sub_refund_stale", time.Now().UTC().Add(-30*24*time.Hour))
+	seen := env.previewInvoice(admin, account.id)
+	env.renew("sub_refund_stale", "in_refund_stale_newer")
+	stale := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional", "invoiceId": seen})
+	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "refund_payment_changed") {
+		t.Fatalf("a refund of a payment that is no longer the latest = %d %s", stale.Code, stale.Body.String())
+	}
+	if env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 || env.refundAudits(account.id) != 0 {
+		t.Fatalf("a refused stale refund changed something")
+	}
+}
+
+func TestAPaymentRefundedOrDisputedInStripeIsNotRefundedAgain(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	full, fullSession := env.verifiedAccount("billing-refund-outside-full")
+	env.subscribeAt(full, fullSession, "sub_refund_outside_full", time.Now().UTC().Add(-30*24*time.Hour))
+	partial, partialSession := env.verifiedAccount("billing-refund-outside-part")
+	env.subscribeAt(partial, partialSession, "sub_refund_outside_part", time.Now().UTC().Add(-30*24*time.Hour))
+	disputed, disputedSession := env.verifiedAccount("billing-refund-disputed")
+	env.subscribeAt(disputed, disputedSession, "sub_refund_disputed", time.Now().UTC().Add(-30*24*time.Hour))
+	env.stripe.mu.Lock()
+	env.stripe.refundedOutside = map[string]int64{"pi_for_in_refund_outside_full": 1000, "pi_for_in_refund_outside_part": 400}
+	env.stripe.disputedIntents = map[string]bool{"pi_for_in_refund_disputed": true}
+	env.stripe.mu.Unlock()
+	if refused := env.refund(admin, full.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_already_refunded") {
+		t.Fatalf("a payment refunded in the dashboard = %d %s", refused.Code, refused.Body.String())
+	}
+	if refused := env.refund(admin, disputed.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_disputed") {
+		t.Fatalf("a disputed payment = %d %s", refused.Code, refused.Body.String())
+	}
+	if live, _ := env.manualLicenceEnd(full.id); live {
+		t.Fatalf("a refused refund granted a manual licence")
+	}
+	done := env.refund(admin, partial.id, map[string]string{"action": "refund_end", "reason": "Fictional"})
+	if done.Code != http.StatusOK || decodeRefund(t, done).Refund.AmountMinor != 600 || !strings.Contains(env.lastRefundEmail(partial.id), "6.00 EUR") {
+		t.Fatalf("a partly refunded payment = %d %s", done.Code, done.Body.String())
+	}
+}
+
+func TestKeepingSyncUsesThePeriodStripeReportsNow(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-live-period")
+	env.subscribeAt(account, session, "sub_refund_live_period", time.Now().UTC().Add(-30*24*time.Hour))
+	later := time.Now().UTC().Add(400 * 24 * time.Hour).Truncate(time.Second)
+	env.stripe.mu.Lock()
+	env.stripe.subs["sub_refund_live_period"].PeriodEnd = later
+	env.stripe.mu.Unlock()
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	if _, end := env.manualLicenceEnd(account.id); end == nil || !end.Equal(later) {
+		t.Fatalf("the kept licence ends at %v, want the period Stripe reports, %v", end, later)
+	}
+}
+
+func TestThePreviewNeedsThePermissionAndReportsMissingSubscriptions(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	support := env.seedAdmin("billing-refund-preview-support", adminstore.RoleSupport)
+	account, session := env.verifiedAccount("billing-refund-preview")
+	env.subscribeAt(account, session, "sub_refund_preview", time.Now().UTC().Add(-30*24*time.Hour))
+	if refused := env.adminCall(support, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil); refused.Code != http.StatusForbidden {
+		t.Fatalf("a support preview = %d", refused.Code)
+	}
+	preview := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil)
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"refundableMinor":1000`) || !strings.Contains(preview.Body.String(), `"paidAt"`) {
+		t.Fatalf("preview = %d %s", preview.Code, preview.Body.String())
+	}
+	noProviderIDs := []string{canaryBillingEmail, canaryCardNumber, "pi_", "cus_"}
+	for _, leak := range noProviderIDs {
+		if strings.Contains(preview.Body.String(), leak) {
+			t.Fatalf("the preview holds %q", leak)
+		}
+	}
+	env.stripe.mu.Lock()
+	delete(env.stripe.subs, "sub_refund_preview")
+	env.stripe.mu.Unlock()
+	if gone := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil); gone.Code != http.StatusNotFound {
+		t.Fatalf("a subscription Stripe no longer has = %d %s", gone.Code, gone.Body.String())
 	}
 }

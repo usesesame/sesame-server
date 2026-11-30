@@ -159,8 +159,8 @@ function operationId(method, path) {
 
 function availability(path) {
   if (path.startsWith('/v1/sync/')) return 'operator-enabled'
+  if (path.startsWith('/v1/billing/') || path.startsWith('/v1/account/billing') || /^\/v1\/admin\/users\/[^/]+\/billing\//.test(path)) return 'configured-billing-only'
   if (path.startsWith('/v1/admin/')) return 'configured-admin-only'
-  if (path.startsWith('/v1/billing/') || path.startsWith('/v1/account/billing')) return 'configured-billing-only'
   if (path.includes('/passkey/')) return 'configured-webauthn-only'
   return 'shipped'
 }

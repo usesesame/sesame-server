@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/billing"
+	"usesesame.app/backend/internal/billing/stripe"
 )
 
 const (
@@ -20,8 +22,78 @@ const (
 )
 
 type adminRefundRequest struct {
-	Action string `json:"action"`
-	Reason string `json:"reason"`
+	Action    string `json:"action"`
+	Reason    string `json:"reason"`
+	InvoiceID string `json:"invoiceId"`
+}
+
+var (
+	invoiceIDPattern = regexp.MustCompile(`^in_[A-Za-z0-9_]{1,250}$`)
+	longDigitRun     = regexp.MustCompile(`[0-9](?:[ -]?[0-9]){11,}`)
+	emailShape       = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
+)
+
+func safeRefundReason(reason string) bool {
+	return reason != "" && safeReason(reason) && !longDigitRun.MatchString(reason) && !emailShape.MatchString(reason)
+}
+
+func (a *api) adminBillingRefundPreview(response http.ResponseWriter, request *http.Request) {
+	accountID := request.PathValue("accountID")
+	if accountID == "" || len(accountID) > 128 {
+		a.notFound(response, request)
+		return
+	}
+	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionLicencesWrite); !ok {
+		return
+	}
+	ctx := request.Context()
+	subscriptionID, invoice, ok := a.latestRefundableInvoice(response, request, accountID)
+	if !ok {
+		return
+	}
+	preview, err := a.config.Billing.PreviewRefund(ctx, subscriptionID, invoice)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The payment could not be checked.")
+		return
+	}
+	payment := map[string]any{"invoiceId": invoice.ID, "status": invoice.Status, "amountMinor": invoice.AmountPaid, "refundableMinor": preview.RefundableMinor, "currency": invoice.Currency, "disputed": invoice.Disputed, "alreadyRefunded": preview.AlreadyRefunded}
+	if !invoice.PaidAt.IsZero() {
+		payment["paidAt"] = invoice.PaidAt
+	}
+	body := map[string]any{"payment": payment}
+	if !invoice.PeriodEnd.IsZero() {
+		body["periodEnd"] = invoice.PeriodEnd
+	}
+	writeJSON(response, http.StatusOK, body)
+}
+
+func (a *api) latestRefundableInvoice(response http.ResponseWriter, request *http.Request, accountID string) (string, billing.Invoice, bool) {
+	ctx := request.Context()
+	subscriptionID, err := a.config.Billing.CurrentSubscriptionID(ctx, a.config.Stripe.Name(), accountID)
+	if errors.Is(err, billing.ErrRefundNoSubscription) {
+		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "This account has no subscription to refund.")
+		return "", billing.Invoice{}, false
+	}
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The subscription could not be read, so nothing was refunded.")
+		return "", billing.Invoice{}, false
+	}
+	readBudget, cancelRead := context.WithTimeout(ctx, adminRefundStripeBudget)
+	invoice, err := a.config.Stripe.LatestInvoice(readBudget, subscriptionID)
+	cancelRead()
+	switch {
+	case errors.Is(err, billing.ErrSubscriptionGone):
+		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "Stripe has no such subscription, so nothing was refunded.")
+		return "", billing.Invoice{}, false
+	case errors.Is(err, stripe.ErrModeMismatch):
+		writeError(response, http.StatusConflict, "refund_wrong_mode", "The payment belongs to the other Stripe mode, so nothing was refunded.")
+		return "", billing.Invoice{}, false
+	case err != nil:
+		requestLog(ctx).Warn("Sesame billing could not read the invoice to refund", "error", billing.SafeError(err))
+		writeError(response, http.StatusServiceUnavailable, "billing_unavailable", "Stripe could not be reached, so nothing was refunded. Try again shortly.")
+		return "", billing.Invoice{}, false
+	}
+	return subscriptionID, invoice, true
 }
 
 func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Request) {
@@ -43,35 +115,32 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 		return
 	}
 	reason := strings.TrimSpace(input.Reason)
-	if reason == "" || !safeReason(reason) {
-		writeError(response, http.StatusBadRequest, "invalid_refund_reason", "Give a reason in plain ASCII of at most 200 characters.")
+	if !safeRefundReason(reason) {
+		writeError(response, http.StatusBadRequest, "invalid_refund_reason", "Give a reason in plain ASCII of at most 200 characters, with no card number or email address.")
+		return
+	}
+	if !invoiceIDPattern.MatchString(input.InvoiceID) {
+		writeError(response, http.StatusBadRequest, "invalid_refund_invoice", "Name the payment to refund.")
 		return
 	}
 	ctx := request.Context()
-	subscriptionID, err := a.config.Billing.CurrentSubscriptionID(ctx, a.config.Stripe.Name(), accountID)
-	if errors.Is(err, billing.ErrRefundNoSubscription) {
-		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "This account has no subscription to refund.")
+	subscriptionID, invoice, ok := a.latestRefundableInvoice(response, request, accountID)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The subscription could not be read, so nothing was refunded.")
-		return
-	}
-	readBudget, cancelRead := context.WithTimeout(ctx, adminRefundStripeBudget)
-	invoice, err := a.config.Stripe.LatestInvoice(readBudget, subscriptionID)
-	cancelRead()
-	if err != nil {
-		requestLog(ctx).Warn("Sesame billing could not read the invoice to refund", "error", billing.SafeError(err))
-		writeError(response, http.StatusServiceUnavailable, "billing_unavailable", "Stripe could not be reached, so nothing was refunded. Try again shortly.")
-		return
-	}
-	refund, err := a.recordAdminRefund(ctx, actor, accountID, input.Action, reason, subscriptionID, invoice, a.adminIPHash(request))
+	refund, err := a.recordAdminRefund(ctx, actor, accountID, input.Action, reason, subscriptionID, input.InvoiceID, invoice, a.adminIPHash(request))
 	switch {
 	case errors.Is(err, billing.ErrRefundNoSubscription), errors.Is(err, billing.ErrAccountNotFound):
 		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "This account has no subscription to refund.")
 		return
 	case errors.Is(err, billing.ErrRefundChanged):
-		writeError(response, http.StatusConflict, "refund_subscription_changed", "The subscription changed while the refund was prepared, so nothing was refunded. Reload and try again.")
+		writeError(response, http.StatusConflict, "refund_payment_changed", "The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.")
+		return
+	case errors.Is(err, billing.ErrRefundAlreadyRefunded):
+		writeError(response, http.StatusConflict, "refund_already_refunded", "Stripe shows this payment as refunded already, so nothing was refunded.")
+		return
+	case errors.Is(err, billing.ErrRefundDisputed):
+		writeError(response, http.StatusConflict, "refund_disputed", "The payment is disputed, so it is returned through the dispute and nothing was refunded.")
 		return
 	case errors.Is(err, billing.ErrRefundNothingPaid):
 		writeError(response, http.StatusConflict, "refund_nothing_paid", "The latest invoice has no payment to refund, so nothing was refunded.")
@@ -105,7 +174,7 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 	writeJSON(response, http.StatusOK, map[string]any{"refund": body})
 }
 
-func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, accountID, action, reason, subscriptionID string, invoice billing.Invoice, ipHash string) (billing.AdminRefund, error) {
+func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, accountID, action, reason, subscriptionID, expectedInvoice string, invoice billing.Invoice, ipHash string) (billing.AdminRefund, error) {
 	lock, err := a.config.Billing.LockAccount(ctx, accountID, adminRefundLockWait)
 	if err != nil {
 		return billing.AdminRefund{}, err
@@ -116,22 +185,33 @@ func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, a
 		return billing.AdminRefund{}, err
 	}
 	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
-	return lock.RefundLatest(ctx, a.config.Stripe.Name(), action, subscriptionID, invoice, func(ctx context.Context, tx *sql.Tx, refund billing.AdminRefund) error {
-		if err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason}, ipHash); err != nil {
+	var message AccountEmail
+	refund, err := lock.RefundLatest(ctx, a.config.Stripe.Name(), action, subscriptionID, expectedInvoice, invoice, func(ctx context.Context, tx *sql.Tx, refund billing.AdminRefund) error {
+		kept, err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason, InvoiceID: refund.InvoiceID, SubscriptionID: refund.SubscriptionID, Since: refund.Since}, ipHash)
+		if err != nil {
 			return err
 		}
+		message = refundEmail(email, refund, kept)
 		if !transactional || email == "" {
 			return nil
 		}
-		return sender.SendAccountEmailTx(ctx, tx, refundEmail(email, refund))
+		return sender.SendAccountEmailTx(ctx, tx, message)
 	})
+	if err == nil && refund.Recorded && !transactional && a.config.EmailSender != nil && email != "" {
+		if err := a.config.EmailSender.SendAccountEmail(ctx, message); err != nil {
+			requestLog(ctx).Warn("Sesame billing could not send the refund email", "count", 1)
+		}
+	}
+	return refund, err
 }
 
-func refundEmail(to string, refund billing.AdminRefund) AccountEmail {
+func refundEmail(to string, refund billing.AdminRefund, kept *time.Time) AccountEmail {
 	amount := formatMinorAmount(refund.AmountMinor, refund.Currency)
 	body := "Sesame refunded " + amount + " for your Sesame Sync plan to the card you paid with. Your bank can take up to 10 days to show it."
-	if refund.Action == billing.RefundKeepSync {
-		body += " Sesame Sync keeps working until " + billing.WithdrawalDate(refund.KeepUntil) + ", and the plan does not renew."
+	if refund.Action == billing.RefundKeepSync && kept != nil {
+		body += " Sesame Sync keeps working until " + billing.WithdrawalDate(*kept) + ", and the plan does not renew."
+	} else if refund.Action == billing.RefundKeepSync {
+		body += " Sesame Sync keeps working, and the plan does not renew."
 	} else {
 		body += " Sesame Sync has ended for this account, and the plan does not renew. The vault on your devices is not affected."
 	}

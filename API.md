@@ -884,11 +884,18 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   out grants a licence with no end. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
+- `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
+  and returns
+  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded},periodEnd?}`
+  for the latest invoice of the account's current subscription, read from
+  Stripe, so the console can show the payment before anyone refunds it.
 - `POST /v1/admin/users/{accountID}/billing/refund` with
-  `{action:"refund_keep"|"refund_end",reason}` refunds the latest payment of
+  `{action:"refund_keep"|"refund_end",reason,invoiceId}` refunds the latest payment of
   the account's current subscription. It exists only when billing is on, needs
   the `licences:write` permission and a fresh step-up, and takes a plain ASCII
-  reason of at most 200 characters. It reads the latest invoice from Stripe,
+  reason of at most 200 characters with no card number or email address. The
+  `invoiceId` must still be the latest invoice, or it answers
+  `409 refund_payment_changed`. It reads the latest invoice from Stripe,
   then, inside the account's billing lock and one transaction, records the
   refund, a pending cancel that cancels the subscription and refunds every
   invoice paid since that payment, the `user.billing.refund` audit entry with
@@ -898,13 +905,18 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   refund, and the billing maintenance loop retries until both are done. It
   answers `200` with
   `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?}}`.
-  A payment that was already refunded from the console answers the same with
-  `alreadyRefunded:true` and changes nothing. It answers
+  A payment already covered by a refund from the console or a withdrawal
+  answers the same with `alreadyRefunded:true` and changes nothing. A partly
+  refunded payment is refunded for what is left, and `amountMinor` names that.
+  The audit entry also holds the invoice and subscription ids and the time the
+  refund starts from. A later withdrawal ends a licence that the refund kept. It answers
   `404 billing_subscription_not_found` with no subscription,
   `409 refund_nothing_paid` when the latest invoice paid nothing,
+  `409 refund_already_refunded` when Stripe shows it refunded,
+  `409 refund_disputed` while it is disputed, `409 refund_wrong_mode` for an
+  invoice of the other Stripe mode,
   `409 refund_already_withdrawn` after a withdrawal,
   `409 refund_no_paid_period` for `refund_keep` when the paid period has ended,
-  `409 refund_subscription_changed` when the subscription changed meanwhile,
   and `503 billing_unavailable` when Stripe cannot be read, and then nothing is
   recorded. The admin identity from `GET /v1/admin/auth/me` carries
   `billing:true` when billing is on, so the console shows the action only then.

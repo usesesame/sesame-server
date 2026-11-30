@@ -159,7 +159,7 @@ func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider
 	if !cancelDone {
 		if !cancelled(ctx, provider, subscriptionID) {
 			if late {
-				slog.Error("Sesame billing has not managed to cancel a withdrawn subscription for over three days, and the refund is due within 14 days of the withdrawal", "count", 1)
+				slog.Error("Sesame billing has not managed to cancel a subscription for a withdrawal or an admin refund for over three days, and a withdrawal must be refunded within 14 days", "count", 1)
 			}
 			if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 				return false, false, err
@@ -172,7 +172,7 @@ func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider
 	}
 	if err := provider.RefundInvoicesPaidSince(ctx, subscriptionID, since); err != nil {
 		if refusedForGood(err) || late {
-			slog.Error("Sesame billing keeps retrying a withdrawal refund that the provider refused or that is over three days old. Refund the payment in the Stripe dashboard, which closes the withdrawal on the next try, and never send the money another way", "error", SafeError(err))
+			slog.Error("Sesame billing keeps retrying a refund for a withdrawal or an admin refund that the provider refused or that is over three days old. Refund the payment in the Stripe dashboard, which closes the withdrawal on the next try, and never send the money another way", "error", SafeError(err))
 		}
 		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 			return false, false, err
