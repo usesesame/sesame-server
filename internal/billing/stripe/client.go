@@ -586,6 +586,56 @@ func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bo
 	return refunded, disputed, count, nil
 }
 
+const adminInvoiceCount = 5
+
+func (c *Client) RecentInvoices(ctx context.Context, customerID string) ([]billing.InvoiceSummary, error) {
+	if err := validID(customerID); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("customer", customerID)
+	query.Set("limit", strconv.Itoa(adminInvoiceCount))
+	var page struct {
+		Data []struct {
+			ID                string `json:"id"`
+			Number            string `json:"number"`
+			Livemode          bool   `json:"livemode"`
+			Status            string `json:"status"`
+			AmountDue         int64  `json:"amount_due"`
+			AmountPaid        int64  `json:"amount_paid"`
+			Currency          string `json:"currency"`
+			Created           int64  `json:"created"`
+			StatusTransitions struct {
+				PaidAt int64 `json:"paid_at"`
+			} `json:"status_transitions"`
+		} `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/invoices", query, "", &page); err != nil {
+		return nil, err
+	}
+	invoices := make([]billing.InvoiceSummary, 0, len(page.Data))
+	for _, item := range page.Data {
+		if item.Livemode != c.config.Live {
+			return nil, errModeMismatch
+		}
+		if err := validID(item.ID); err != nil {
+			return nil, err
+		}
+		if !currencyPattern.MatchString(item.Currency) || !invoiceNumberPattern.MatchString(item.Number) || !invoiceStatusPattern.MatchString(item.Status) {
+			return nil, failure("the Stripe invoice is not valid")
+		}
+		invoice := billing.InvoiceSummary{ID: item.ID, Number: item.Number, Status: item.Status, AmountDue: item.AmountDue, AmountPaid: item.AmountPaid, Currency: item.Currency, Created: time.Unix(item.Created, 0).UTC()}
+		if item.StatusTransitions.PaidAt > 0 {
+			invoice.PaidAt = time.Unix(item.StatusTransitions.PaidAt, 0).UTC()
+		}
+		invoices = append(invoices, invoice)
+		if len(invoices) == adminInvoiceCount {
+			break
+		}
+	}
+	return invoices, nil
+}
+
 func (c *Client) RefundLatestPayment(ctx context.Context, subscriptionID string) error {
 	if err := validID(subscriptionID); err != nil {
 		return err

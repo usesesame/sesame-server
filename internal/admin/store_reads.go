@@ -167,3 +167,11 @@ func (s *Store) ReadDiagnosticsReport(ctx context.Context, actor Account, code, 
 	}
 	return view, nil
 }
+
+func (s *Store) RecordBillingRead(ctx context.Context, actor Account, accountID, ipHash string) error {
+	user, err := s.User(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	return s.recordRead(ctx, actor, "user.billing.read", "account", user.ID, ipHash)
+}

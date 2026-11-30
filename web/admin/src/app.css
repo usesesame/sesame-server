@@ -258,6 +258,7 @@ tbody tr[role="button"]:focus-visible { outline: 2px solid var(--focus-ring); ou
 .reply-boundary { margin: 8px 0 0; color: var(--text-muted); font-size: var(--type-2); line-height: 1.5; }
 .ticket-report { margin-bottom: 6px; }
 .ticket-report h4 { margin: 14px 0 6px; font-family: var(--font-ui); color: var(--text-muted); font-size: var(--type-2); font-weight: var(--weight-bold); }
+.detail h4 { margin: 14px 0 6px; font-family: var(--font-ui); color: var(--text-muted); font-size: var(--type-2); font-weight: var(--weight-bold); }
 .report-tie { margin: 0 0 10px; color: var(--text-heading); font-size: var(--type-3); line-height: 1.5; }
 .ticket-report .message { margin-bottom: 12px; }
 .report-counts, .report-events { margin: 0; padding: 0; list-style: none; }

@@ -885,6 +885,16 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   out grants a licence with no end. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
+- `GET /v1/admin/users/{accountID}/billing` needs `users:read`, exists only
+  when billing is on, writes `user.billing.read` to the audit chain, and
+  returns
+  `{billing:{plan,refunds:[{action,amountMinor,currency,createdAt}],invoices:[{id,number,status,amountDueMinor,amountPaidMinor,currency,createdAt,paidAt?}],invoicesUnavailable}}`.
+  `plan` has the fields of `GET /v1/account/billing` plus `status`,
+  `startedAt` and `firstFailureAt`. The last five invoices of the account's
+  Stripe customer are read from Stripe for each request and never stored. When
+  Stripe cannot be read in four seconds, the stored facts are still returned
+  with `invoicesUnavailable:true`. The answer holds no card data, billing
+  email, name, address, customer, payment intent or charge id.
 - `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
   and returns
   `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded,refundablePayments},periodEnd?,withdrawn,canKeepSync}`
