@@ -123,7 +123,8 @@ These endpoints are read-only. They reject mutation methods and parse no request
 body.
 
 - `GET /v1/plans` returns the free app and Sesame Sync, which is not open yet,
-  including its optional `annualPrice`.
+  including its optional `annualPrice` and the `currency` of both prices,
+  which is `EUR`.
 - `GET /v1/product/status` returns current phase, platform, account, sign-in, sync,
   and download availability.
 - `GET /v1/project/activity` returns
@@ -294,7 +295,9 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns the signed-in account id and email only.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`. While the account's
+  `security` object includes `credentialSetupRequired`, and
+  `capabilities.billing` is true only when the billing routes below exist.
+  While the account's
   email is not verified it also carries
   `verificationEmail:{state,lastAttemptAt?}` for the newest verification
   message queued to the account's own address since the account was created.
@@ -343,10 +346,28 @@ refuses the sign-in instead of creating a session.
 is constrained in PostgreSQL: `pending` can become `active` or `revoked`;
 `active` can become `grace_period`, `expired`, or `revoked`; and
 `grace_period` can recover to `active` or become `expired` or `revoked`.
-Every state transition writes an internal entitlement event. A verified account
-may download when it has beta access, a live active licence, or an unexpired
-grace period. Provider receipt references are stored internally; Sesame never
-accepts card data.
+Every state transition, and every change of a licence's end or grace end,
+writes an internal entitlement event with the reason for the change. A licence
+is written either by an administrator or by the billing core, and each account
+has at most one live licence from each. A verified account may download when it
+has beta access, a live active licence, or an unexpired grace period. Provider
+receipt references are stored internally; Sesame never accepts card data.
+
+Under the `operator` profile, Sync keeps the rule above: creating a vault,
+starting a pairing, approving a device and uploading need a verified email with beta access or a live licence, and otherwise answer
+`402 sync_not_entitled`.
+
+Under the `project` profile, hosted Sync has its own rule, and beta access does
+not open it. Creating a vault, starting a pairing, approving a device and
+uploading need a verified email and a licence for the product `sync` that is
+active and not past its end, or in a grace period that has not ended.
+Otherwise those four operations
+answer `402`. The code is `sync_payment_due` when the account's last billing
+licence is in a grace period that has ended or ended from one, which means a
+payment failed, and `sync_not_entitled` otherwise. Every other Sync route
+stays open, including downloads, device removal, rotating the vault key,
+vault reset and storing a device's checkpoint, so a person who stopped paying
+can still rekey after losing a device and clear the server copy.
 
 `Release` contains one immutable artifact set for a channel, platform,
 architecture, and version. Each artifact records its package format,
@@ -686,6 +707,107 @@ vault, never the previous head, and at most 10,000 headers.
 Receipts are signed with the capability signing key, the same key that signs
 `GET /v1/capabilities`.
 
+## Billing (project profile, off until configured)
+
+These routes exist only under the `project` profile with a Stripe key
+configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
+
+- `GET /v1/account/billing` is limited to 60 reads per client per minute, like
+  the other account reads, and returns
+  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?}`
+  for the signed-in account. `interval` is `monthly` or `yearly`. It carries
+  no provider id.
+- `POST /v1/account/billing/checkout` with `{interval:"monthly"|"yearly"}`
+  returns `{url}`, a Stripe Checkout address on `stripe.com`. It needs a
+  verified email, CSRF and the account origin, and it is rate limited per
+  client and per account. It answers `409 billing_subscription_exists` while
+  the account has a subscription that is not cancelled or expired, which
+  includes the `incomplete` and `paused` states, and
+  `409 billing_account_busy` while another checkout, a webhook or a deletion
+  is updating the account's billing. At most four checkouts wait on Stripe at once, and a fifth gets
+  `503 billing_unavailable` with `Retry-After`. A checkout
+  grants nothing by itself.
+- `POST /v1/account/billing/portal` with no body returns `{url}`, a Stripe
+  customer portal session for the account's own customer, where the person
+  changes plan, updates the card and reads invoices. It answers
+  `404 billing_customer_not_found` before the first payment.
+- `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
+  no CSRF token, it refuses any request with an `Origin` header, and the body
+  limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body
+  in constant time before the body is parsed, with a timestamp no more than
+  300 seconds from the server clock. An event from the other Stripe mode is
+  refused. Every refusal is the same `400 webhook_rejected` body. A signed
+  event whose object has no id answers `200` and changes nothing. At most four
+  events are handled at once, and a fifth gets `503 webhook_busy` with
+  `Retry-After`. Each event id applies once. The server never trusts the state in an event: it fetches the
+  subscription from Stripe and applies Stripe's current answer, and it answers
+  `500` when Stripe cannot be reached so Stripe delivers the event again.
+
+Only the two configured prices, and any configured price that a bound
+subscription has paid for while it was configured, grant anything, so changing
+the configured prices keeps Sync for subscribers who paid on the old ones. A
+price listed in `SESAME_STRIPE_RETIRED_PRICES` grants nothing. Only rows of the
+mode the configured key belongs to count, test or live.
+
+`active` and `trialing` give a Sync licence until the end of the paid period
+plus one day. `past_due` keeps Sync for 3 days from the time Stripe reports for
+the failed payment, which is when the latest invoice was finalized, or the
+start of the period when Stripe gives no invoice time. A later failure in the
+same period does not extend that. `canceled`, `unpaid`, `incomplete_expired`
+and `paused` end the licence, and `incomplete` grants nothing.
+
+A full refund of the subscription's latest invoice, or a dispute on any of its
+invoices that is open or lost, cancels the subscription at Stripe and ends the
+licence. A partial refund, a refund of an older invoice, and a dispute that is
+won or still only an inquiry, change nothing. A full refund whose event arrives
+after the latest invoice has moved on to a renewal also changes nothing, and
+the subscription then ends through Stripe or by its own dates.
+
+Two checkouts for the same account, interval, price and day reuse one Stripe
+session until that session completes or expires. Every decision is made on a
+fetch from Stripe taken while the account is locked.
+
+The server binds a subscription for the first time only when it carries the
+`sesame_account` field the server sets at checkout, names an account in this
+database, and this database recorded the checkout session that created it. A
+subscription already bound in this database keeps working without that check.
+A second live subscription for the same account is refunded and cancelled at
+Stripe under the same rule. The server refunds and cancels a subscription it
+cannot bind only when this database recorded its checkout session, and those
+records survive the deletion of the account, so someone who pays in an open
+checkout tab after deleting the account is refunded. A subscription that was
+bound before and whose account was deleted is only cancelled, from deletion's
+own record of the subscriptions it handled, and when that cancel had to wait,
+every invoice paid after the deletion is refunded in full, once each. Every
+other subscription on the Stripe account, including one created by another
+Sesame server, by a copy of this database, or before a database restore, is
+left alone and only counted in a log line with no ids. When a bound
+subscription's record disagrees with the stored account or customer, the
+stored account is kept and nothing is cancelled.
+
+A scheduled job lists the provider's `active`, `trialing` and `past_due`
+subscriptions, at most 5 pages and 15 seconds per run with backoff after a
+failure, continuing where the previous run stopped, and handles every one that
+the database does not know the same way as a webhook. It remembers the ones it
+ignored for a day. It also fetches every stored live, unpaid, unfinished or
+paused subscription at least every 12 hours, at most 100 per run, and applies
+Stripe's answer. A subscription that fails to apply is backed off and checked
+again later. A subscription Stripe answers "not found" for is checked again,
+and only a second confirmed "not found" ends its access, never a timeout. The
+same job expires licences whose period or grace has ended even when no event
+arrives.
+
+Deleting an account, by the person or by an administrator, holds a lock on the
+account that event handling and checkout also take. It deletes the synced
+vault, expires the account's open checkouts, and cancels its subscription at
+Stripe, in that order, before the account row goes. It records each
+subscription id it handled, with no other data, for 90 days so a late event
+knows the subscription was bound. When Stripe cannot be reached the server
+keeps a
+row that holds only the subscription id, deletes the account anyway, and
+retries the cancel with backoff until Stripe confirms it. Suspending an account
+does not cancel anything.
+
 ## Administration
 
 `/v1/admin/*` is called only by the separate admin origin. It uses a distinct
@@ -696,12 +818,25 @@ creates the first one-time setup link.
 Destructive actions also require a fresh credential check: user deletion,
 owner release and beta changes, suspension, session and device revocation,
 feature-flag changes, release publication, rollout, emergency stop and
-withdrawal, extension publication acceptance and transition, plan changes, and
-administrator creation, update and deletion. The admin session must have
-re-authenticated within the last five minutes. Sign-in and setup count as a
-fresh re-authentication. A missing or expired check returns
+withdrawal, extension publication acceptance and transition, plan changes,
+Sync licence grants and ends, and administrator creation, update and deletion.
+The admin session must have re-authenticated within the last five minutes.
+Sign-in and setup count as a fresh re-authentication. A missing or expired check returns
 `403 admin_step_up_required` and commits no change.
 
+- `GET /v1/admin/users/{accountID}` includes
+  `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
+  the account's last 20 Sync licences with live ones first. `source` is
+  `manual` or `billing`, and no provider reference is returned.
+- `POST /v1/admin/users/{accountID}/sync-licence` with `{expiresAt?}` grants
+  the account a Sync licence by hand, or moves the end of the one it has, and
+  `DELETE` on the same path revokes that licence. Both need the `billing` or
+  `super` role and a fresh step-up, write `user.sync_licence.grant` or
+  `user.sync_licence.end` to the audit chain in the same transaction, and
+  answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
+  out grants a licence with no end. They never change a licence the billing
+  core wrote. An unknown account, or ending when no hand-made licence is live,
+  answers `404 admin_record_not_found`.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
   own admin session. Send exactly one of `password` or `code`; the code is a
   current six-digit TOTP value and is rejected if its time step was already

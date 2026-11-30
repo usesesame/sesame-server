@@ -21,6 +21,7 @@ const (
 	audienceAdminConsole
 	audienceDesktopClient
 	audienceReleasePipeline
+	audienceBillingProvider
 )
 
 type routePolicy struct {
@@ -47,7 +48,7 @@ func newRouteRegistry() *routeRegistry {
 }
 
 var audienceSeverity = []routeAudience{
-	audienceAdminConsole, audienceDesktopClient, audienceWebsiteSession, audienceReleasePipeline, audiencePublicMetadata,
+	audienceAdminConsole, audienceDesktopClient, audienceBillingProvider, audienceWebsiteSession, audienceReleasePipeline, audiencePublicMetadata,
 }
 
 func strictestAudience(policies []routePolicy) routeAudience {
@@ -104,7 +105,7 @@ func (a *api) preflightFor(policy routePolicy) http.HandlerFunc {
 		case policy.audience == audienceAdminConsole && (expected == "" || origin != expected):
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
-		case policy.audience == audienceDesktopClient && origin != "":
+		case (policy.audience == audienceDesktopClient || policy.audience == audienceBillingProvider) && origin != "":
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
 		case origin != "" && origin != expected:
@@ -163,8 +164,11 @@ func containsString(values []string, wanted string) bool {
 }
 
 func (a *api) expectedOrigin(audience routeAudience) string {
-	if audience == audienceAdminConsole {
+	switch audience {
+	case audienceAdminConsole:
 		return a.config.AdminOrigin
+	case audienceBillingProvider:
+		return ""
 	}
 	return a.config.AllowedOrigin
 }
@@ -223,6 +227,11 @@ func (a *api) enforce(response http.ResponseWriter, request *http.Request, polic
 		case audienceDesktopClient:
 			if origin != "" {
 				writeError(response, http.StatusForbidden, "origin_not_allowed", "Desktop linking is not available from a browser.")
+				return false
+			}
+		case audienceBillingProvider:
+			if origin != "" {
+				writeError(response, http.StatusForbidden, "origin_not_allowed", "This endpoint is not available from a browser.")
 				return false
 			}
 		}

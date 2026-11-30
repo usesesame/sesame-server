@@ -1,6 +1,6 @@
 import type { VerificationEmail } from './auth'
 
-export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'activity'
+export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'billing' | 'activity'
 
 export interface NextStepInput {
   email: string

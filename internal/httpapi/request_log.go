@@ -97,6 +97,8 @@ func (audience routeAudience) label() string {
 		return "desktop"
 	case audienceReleasePipeline:
 		return "release"
+	case audienceBillingProvider:
+		return "billing"
 	default:
 		return "unknown"
 	}

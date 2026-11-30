@@ -9,7 +9,7 @@ const outputPaths = {
   project: join(backendRoot, 'openapi', 'openapi.json'),
   operator: join(backendRoot, 'openapi', 'openapi.operator.json'),
 }
-const registrationFiles = ['server.go', 'admin_auth.go', 'sync_routes.go']
+const registrationFiles = ['server.go', 'admin_auth.go', 'sync_routes.go', 'billing_routes.go']
 
 // Query and header parameters the handlers read from the request rather than
 // from the registration string, keyed by "METHOD /path".
@@ -74,7 +74,7 @@ const headerParameters = {
 
 function registeredHandlers() {
   const routes = []
-  const pattern = /(?:service|a)[.](route|projectRoute)\(mux, [^,]+, "([^"]+)", (?:service|a)[.]([A-Za-z0-9_]+)(?:[(][^)]*[)])?\)/g
+  const pattern = /(?:service|a)[.](route|projectRoute|billingRoute)\(mux, [^,]+, "([^"]+)", (?:service|a)[.]([A-Za-z0-9_]+)(?:[(][^)]*[)])?\)/g
   for (const name of registrationFiles) {
     const source = readFileSync(join(httpRoot, name), 'utf8')
     for (const match of source.matchAll(pattern)) {
@@ -82,7 +82,7 @@ function registeredHandlers() {
       if (!/^[A-Z]+$/.test(method) || !registration) {
         throw new Error(`${name} registers "${match[2]}" without an HTTP method.`)
       }
-      routes.push({ registration, handler: match[3], method, projectOnly: match[1] === 'projectRoute' })
+      routes.push({ registration, handler: match[3], method, projectOnly: match[1] !== 'route' })
     }
   }
   return routes
@@ -95,6 +95,7 @@ function tagFor(path) {
   if (path.startsWith('/v1/account/') || path.startsWith('/v1/auth/') || path.startsWith('/v1/downloads/')) return 'account'
   if (path.startsWith('/v1/desktop/')) return 'desktop'
   if (path === '/v1/release-candidates') return 'release-pipeline'
+  if (path.startsWith('/v1/billing/')) return 'billing-provider'
   return 'public'
 }
 
@@ -117,6 +118,7 @@ function authFor(path, method) {
       : ['admin-session', [{ ...origin, adminSession: [] }]]
   }
   if (path.startsWith('/v1/sync/')) return ['desktop-token-signed-requests', [{ desktopToken: [] }]]
+  if (path.startsWith('/v1/billing/')) return ['provider-signature', [{ stripeSignature: [] }]]
   if (path === '/v1/release-candidates') return ['release-pipeline-token', [{ releasePipelineToken: [] }]]
   if (path.startsWith('/v1/desktop/')) {
     if (path === '/v1/desktop/link') return ['single-use-link-code', []]
@@ -160,6 +162,7 @@ function operationId(method, path) {
 function availability(path) {
   if (path.startsWith('/v1/sync/')) return 'operator-enabled'
   if (path.startsWith('/v1/admin/')) return 'configured-admin-only'
+  if (path.startsWith('/v1/billing/') || path.startsWith('/v1/account/billing')) return 'configured-billing-only'
   if (path.includes('/passkey/')) return 'configured-webauthn-only'
   return 'shipped'
 }
@@ -230,6 +233,7 @@ function build(profile) {
       ['account', 'Optional browser account and support portal.'],
       ['desktop', 'Linked desktop account connection.'],
       ['release-pipeline', 'Protected release pipeline ingestion.'],
+      ['billing-provider', 'Signed payment provider webhooks. Registered only when billing is configured.'],
       ['admin', 'Separate-origin administrator control plane.'],
       ['sync', 'Ciphertext-only Sync. Off until the operator turns it on. Changing requests carry a device signature.'],
     ].map(([name, description]) => ({ name, description })),
@@ -250,6 +254,7 @@ function build(profile) {
         },
         desktopToken: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'Exact form: Sesame <opaque device token>.' },
         releasePipelineToken: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'Protected release-pipeline bearer credential.' },
+        stripeSignature: { type: 'apiKey', in: 'header', name: 'Stripe-Signature', description: 'HMAC SHA-256 over the timestamp and the raw body with the endpoint secret, checked before the body is parsed.' },
       },
       schemas: {
         ErrorEnvelope: {

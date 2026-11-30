@@ -646,6 +646,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"passkeys":       a.config.Passkeys != nil,
 			"browserHelper":  false,
 			"notifications":  notificationsAvailable,
+			"billing":        a.billingAvailable(),
 		},
 		"notificationCounts": map[string]int{"security": 0, "support": supportUnread, "product": 0},
 		"security": map[string]any{

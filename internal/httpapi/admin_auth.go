@@ -60,6 +60,8 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/suspend", a.adminUserAction("suspend", false))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/sessions", a.adminUserAction("sessions", false))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/devices/{deviceID}", a.adminUserAction("devices", false))
+	a.route(mux, admin, "POST /v1/admin/users/{accountID}/sync-licence", a.adminGrantSyncLicence)
+	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/sync-licence", a.adminEndSyncLicence)
 	a.route(mux, admin, "GET /v1/admin/flags", a.adminFlags)
 	a.route(mux, admin, "PATCH /v1/admin/flags/{key}", a.adminFlag)
 	a.projectRoute(mux, admin, "GET /v1/admin/releases", a.adminReleases)

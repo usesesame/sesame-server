@@ -30,6 +30,7 @@ const (
 	PermissionFlagsManage     Permission = "flags:manage"
 	PermissionReleaseWrite    Permission = "releases:write"
 	PermissionPlansWrite      Permission = "plans:write"
+	PermissionLicencesWrite   Permission = "licences:write"
 	PermissionAdminsManage    Permission = "admins:manage"
 	PermissionAuditAll        Permission = "audit:all"
 	PermissionSystemRead      Permission = "system:read"
@@ -49,7 +50,7 @@ func Allowed(role Role, permission Permission) bool {
 		return role == RoleSupport
 	case PermissionFlagsManage, PermissionReleaseWrite:
 		return role == RoleOps
-	case PermissionPlansWrite:
+	case PermissionPlansWrite, PermissionLicencesWrite:
 		return role == RoleBilling
 	case PermissionAuditAll:
 		return role == RoleReadonly
@@ -69,8 +70,8 @@ func Allowed(role Role, permission Permission) bool {
 }
 
 func EffectivePermissions(role Role) []Permission {
-	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
-	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
+	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
+	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
 		if Allowed(role, permission) {
 			permissions = append(permissions, permission)
 		}
@@ -115,11 +116,22 @@ type Device struct {
 	ExpiresAt   time.Time `json:"expiresAt"`
 }
 
+type UserLicence struct {
+	ID          string     `json:"id"`
+	Product     string     `json:"product"`
+	Source      string     `json:"source"`
+	Status      string     `json:"status"`
+	IssuedAt    time.Time  `json:"issuedAt"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	GraceEndsAt *time.Time `json:"graceEndsAt,omitempty"`
+}
+
 type UserDetail struct {
 	UserSummary
-	SuspendedReason string    `json:"suspendedReason,omitempty"`
-	Sessions        []Session `json:"sessions"`
-	Devices         []Device  `json:"devices"`
+	SuspendedReason string        `json:"suspendedReason,omitempty"`
+	Sessions        []Session     `json:"sessions"`
+	Devices         []Device      `json:"devices"`
+	Licences        []UserLicence `json:"licences"`
 }
 
 type FeatureFlag struct {
@@ -133,6 +145,7 @@ type Plan struct {
 	Name        string    `json:"name"`
 	Price       string    `json:"price"`
 	AnnualPrice string    `json:"annualPrice,omitempty"`
+	Currency    string    `json:"currency,omitempty"`
 	Billing     string    `json:"billing"`
 	Description string    `json:"description"`
 	Available   bool      `json:"available"`

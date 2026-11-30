@@ -27,6 +27,8 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/activity"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/billing"
+	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/buildinfo"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/notifications"
@@ -53,6 +55,11 @@ func main() {
 	deploymentProfile, deploymentProfileErr := deploymentProfileFromEnvironment()
 	if deploymentProfileErr != nil {
 		slog.Error("Sesame API configuration is invalid", "error", deploymentProfileErr)
+		os.Exit(1)
+	}
+	stripeClient, billingErr := stripeClientFromEnvironment(os.Getenv, webOrigin, deploymentProfile)
+	if billingErr != nil {
+		slog.Error("Sesame API configuration is invalid", "error", billingErr)
 		os.Exit(1)
 	}
 	capabilityKeyValue, capabilityKeyErr := capabilitySigningKeyValue(os.Getenv, os.ReadFile)
@@ -242,6 +249,24 @@ func main() {
 			return flagErr == nil && value == "true"
 		})
 	}()
+	var entitlingPrices, retiredPrices []string
+	if stripeClient != nil {
+		entitlingPrices = stripeClient.Prices()
+		retiredPrices = stripeClient.RetiredPrices()
+	}
+	billingStore := billing.NewStore(store.DB(), entitlingPrices...).WithRetiredPrices(retiredPrices...).WithLiveMode(stripeClient != nil && stripeClient.Live())
+	config.Billing = billingStore
+	var billingProvider billing.Provider
+	if stripeClient != nil {
+		config.Stripe = stripeClient
+		billingProvider = stripeClient
+		slog.Info("Sesame billing is on", "provider", stripeClient.Summary())
+	}
+	backgroundJobs.Add(1)
+	go func() {
+		defer backgroundJobs.Done()
+		billingStore.RunMaintenance(ctx, billingProvider, billing.DefaultMaintenanceInterval)
+	}()
 	if deploymentProfile == httpapi.DeploymentProfileProject {
 		tracker := activity.NewTracker("https://api.github.com", "usesesame", []string{"sesame-desktop", "sesame-server", "sesame-website", "sesame-browser-extension"}, nil)
 		config.ProjectActivity = tracker
@@ -305,6 +330,17 @@ func waitForBackgroundJobs(ctx context.Context, jobs *sync.WaitGroup) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+func stripeClientFromEnvironment(getenv func(string) string, webOrigin string, profile httpapi.DeploymentProfile) (*stripe.Client, error) {
+	config, enabled, err := stripe.ConfigFromEnvironment(getenv, webOrigin)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	if profile != httpapi.DeploymentProfileProject {
+		return nil, errors.New("SESAME_STRIPE_SECRET_KEY is set, but billing exists only under SESAME_DEPLOYMENT_PROFILE=project")
+	}
+	return stripe.New(config, nil)
 }
 
 func deploymentProfileFromEnvironment() (httpapi.DeploymentProfile, error) {

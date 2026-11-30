@@ -30,6 +30,8 @@ var adminMutatingRoutes = []adminMutatingRoute{
 	{http.MethodDelete, "/v1/admin/users/{accountID}/suspend", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/sessions", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/devices/{deviceID}", true},
+	{http.MethodPost, "/v1/admin/users/{accountID}/sync-licence", true},
+	{http.MethodDelete, "/v1/admin/users/{accountID}/sync-licence", true},
 	{http.MethodPatch, "/v1/admin/flags/{key}", true},
 	{http.MethodPost, "/v1/admin/releases/{releaseID}/publish", true},
 	{http.MethodPost, "/v1/admin/releases/{releaseID}/rollout", true},

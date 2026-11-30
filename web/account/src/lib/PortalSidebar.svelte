@@ -1,19 +1,20 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from './Icon.svelte'
-  import { ACCOUNT_TABS } from './account-routes'
+  import { accountDestinations } from './account-routes'
   import { siteOrigin } from './runtime-config'
 
   export let current: string
   export let email = ''
   export let supportUnread = 0
+  export let billingAvailable = false
   export let signingOut = false
   export let signOutError = ''
   export let onNavigate: (event: MouseEvent, path: string, fromMenu: boolean) => void
   export let onSignOut: () => void
 
   const siteHost = new URL(siteOrigin).host
-  const destinations = [...ACCOUNT_TABS.map((item) => ({ id: item.id as string, label: item.label, path: item.path })), { id: 'support', label: 'Support', path: '/support' }]
+  $: destinations = [...accountDestinations(billingAvailable).map((item) => ({ id: item.id as string, label: item.label, path: item.path })), { id: 'support', label: 'Support', path: '/support' }]
 
   let menuOpen = false
   let menuButton: HTMLButtonElement | undefined
