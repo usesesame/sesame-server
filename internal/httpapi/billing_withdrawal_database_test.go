@@ -81,7 +81,7 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 	if env.withdrawalEvents(account.id) != 1 || env.withdrawalEmails(account.id) != 1 {
 		t.Fatalf("events %d emails %d", env.withdrawalEvents(account.id), env.withdrawalEmails(account.id))
 	}
-	if email := sender.sent[len(sender.sent)-1]; email.ActionURL != "" || strings.Contains(email.Body, "sub_") || strings.Contains(email.Body, "pi_") || !strings.Contains(email.Body, billing.WithdrawalDate(time.Now())) {
+	if email := sender.sent[len(sender.sent)-1]; email.ActionURL != "" || strings.Contains(email.Body, "sub_") || strings.Contains(email.Body, "pi_") || !strings.Contains(email.Body, billing.WithdrawalDate(time.Now())) || !strings.Contains(email.Body, "Your Sesame Sync plan ends") {
 		t.Fatalf("the confirmation email holds a link or a provider id: %+v", email)
 	}
 	again := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil)

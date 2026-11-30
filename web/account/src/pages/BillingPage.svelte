@@ -198,7 +198,7 @@
     {:else if plan.withdrawnAt && plan.state !== 'ended' && plan.state !== 'none'}
       <section class="group" aria-labelledby="billing-withdrawn-title">
         <h2 class="section-title" id="billing-withdrawn-title">Withdrawal received</h2>
-        <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}, and Sesame Sync stops for this account.</p>
+        <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}, and your Sesame Sync plan ends.</p>
         <p class="group-note">{plan.refundPending ? 'The refund to the card you paid with is on its way. Sesame keeps sending it until Stripe confirms it, so you do not need to do anything.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
       </section>
     {:else if plan.state === 'active'}

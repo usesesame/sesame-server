@@ -328,7 +328,7 @@ func withdrawalEmail(to string, withdrawal billing.Withdrawal) AccountEmail {
 		Subject: "You withdrew from your Sesame Sync purchase",
 		Body: "We received your withdrawal on " + billing.WithdrawalDate(withdrawal.WithdrawnAt) +
 			" from the Sesame Sync plan you bought on " + billing.WithdrawalDate(withdrawal.StartedAt) +
-			". Sesame Sync stops for this account, and everything you paid for the plan goes back to the card you paid with. Your bank can take up to 10 days to show the refund. The vault on your devices is not affected.",
+			". Your Sesame Sync plan ends, and everything you paid for it goes back to the card you paid with. Your bank can take up to 10 days to show the refund. The vault on your devices is not affected.",
 		ExpiresAt: withdrawal.WithdrawnAt.Add(billingWithdrawalEmailKeep),
 	}
 }

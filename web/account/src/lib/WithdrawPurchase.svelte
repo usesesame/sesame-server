@@ -45,7 +45,7 @@
   <div class="withdraw" role="group" aria-labelledby="withdraw-title">
     {#if confirming}
       <p class="row-title" id="withdraw-title">Withdraw and get everything you paid back?</p>
-      <p class="group-note">Sesame Sync stops now, and your synced vault stays available to download.</p>
+      <p class="group-note">Your Sesame Sync plan ends now, and your synced vault stays available to download.</p>
       <div class="button-row">
         <button class="button button-danger" type="button" on:click={withdraw} disabled={working}>{working ? 'Withdrawing…' : 'Withdraw'}</button>
         <button class="button button-secondary" type="button" on:click={keep} disabled={working}>Keep the plan</button>
