@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/syncsvc"
+	"usesesame.app/backend/internal/syncsvc/memstore"
 )
 
 const accountSyncTestOrigin = "https://account.example.invalid"
@@ -121,6 +124,65 @@ func TestAccountSyncVaultWithoutASyncStoreReportsUnavailableAndDeletesNothing(t 
 		}
 		if len(client.store.events) != 0 {
 			t.Fatalf("%s: recorded %v without deleting a vault", name, client.store.events)
+		}
+	}
+}
+
+type syncStorageWithoutOwnerKeyCheck struct {
+	inner *memstore.Store
+}
+
+func (s syncStorageWithoutOwnerKeyCheck) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
+	return s.inner.Update(ctx, fn)
+}
+
+func (s syncStorageWithoutOwnerKeyCheck) View(ctx context.Context, fn func(syncsvc.Tx) error) error {
+	return s.inner.View(ctx, fn)
+}
+
+func newMemorySyncServiceWithVault(t *testing.T, storage func(*memstore.Store) syncsvc.Storage) (*syncsvc.Service, *memstore.Store) {
+	t.Helper()
+	store := memstore.New()
+	now := time.Now().UTC()
+	if err := store.Update(context.Background(), func(tx syncsvc.Tx) error {
+		return tx.InsertVault(syncsvc.Vault{ID: "vault-unit-0001", OwnerKey: syncOwnerKey(syncOwnerTestPepper, "acct-sync-unit"), HeadIndex: 1, Epoch: 1, CreatedAt: now, UpdatedAt: now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := syncsvc.New(storage(store), syncsvc.Config{ReceiptKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, store
+}
+
+func TestAccountSyncVaultDeleteRefusesWhenAVaultMayRemainUnfound(t *testing.T) {
+	plain := func(store *memstore.Store) syncsvc.Storage { return store }
+	cannotCheck := func(store *memstore.Store) syncsvc.Storage { return syncStorageWithoutOwnerKeyCheck{inner: store} }
+	for name, setup := range map[string]struct {
+		pepper  string
+		storage func(*memstore.Store) syncsvc.Storage
+	}{
+		"missing pepper":                          {"", plain},
+		"short pepper":                            {"too-short", plain},
+		"storage that cannot check":               {"", cannotCheck},
+		"storage that cannot check, short pepper": {"too-short", cannotCheck},
+	} {
+		service, store := newMemorySyncServiceWithVault(t, setup.storage)
+		client := newAccountSyncTestClient(t, service, setup.pepper)
+		removed := client.remove()
+		if removed.Code != http.StatusServiceUnavailable || errorCode(t, removed) != "sync_vault_unavailable" {
+			t.Fatalf("%s: DELETE = %d %s", name, removed.Code, removed.Body.String())
+		}
+		if len(client.store.events) != 0 {
+			t.Fatalf("%s: recorded %v for a refused deletion", name, client.store.events)
+		}
+		if exists, err := store.AnyVault(context.Background()); err != nil || !exists {
+			t.Fatalf("%s: the vault is gone after a refused deletion: %v, %v", name, exists, err)
 		}
 	}
 }

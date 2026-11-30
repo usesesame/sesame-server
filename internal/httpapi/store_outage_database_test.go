@@ -171,6 +171,16 @@ func TestSyncRoutesAnswerRetryableWhenTheFlagCannotBeRead(t *testing.T) {
 
 func (e *syncHostEnv) deleteAccountAs(t *testing.T, sync *syncsvc.Service, accountID string) *httptest.ResponseRecorder {
 	t.Helper()
+	return e.deleteAccountWithPepperAs(t, sync, e.api.config.SyncOwnerPepper, accountID)
+}
+
+func (e *syncHostEnv) deleteAccountWithPepperAs(t *testing.T, sync *syncsvc.Service, pepper, accountID string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.deleteAccountWith(t, sync, pepper, accountID, nil)
+}
+
+func (e *syncHostEnv) deleteAccountWith(t *testing.T, sync *syncsvc.Service, pepper, accountID string, wrap func(accounts.Store) accounts.Store) *httptest.ResponseRecorder {
+	t.Helper()
 	passwordHash, err := accounts.HashPassword(deletionTestPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +197,11 @@ func (e *syncHostEnv) deleteAccountAs(t *testing.T, sync *syncsvc.Service, accou
 	}
 	config := e.api.config
 	config.Sync = sync
+	config.SyncOwnerPepper = pepper
 	config.RecentAuthDuration = time.Hour
+	if wrap != nil {
+		config.Accounts = wrap(config.Accounts)
+	}
 	deleting := &api{config: config, limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()}, routes: newRouteRegistry(), billingDeletions: make(chan struct{}, maxBillingDeletionsInFlight)}
 	body, err := json.Marshal(map[string]string{"password": deletionTestPassword})
 	if err != nil {
@@ -252,11 +266,16 @@ func TestAccountDeletionStopsWhenTheVaultCannotBeDeleted(t *testing.T) {
 
 func newAdminDeleteEnv(t *testing.T, sync *syncsvc.Service) (*supportTestEnv, adminstore.Account, string) {
 	t.Helper()
+	return newAdminDeleteEnvWithPepper(t, sync, syncOwnerTestPepper)
+}
+
+func newAdminDeleteEnvWithPepper(t *testing.T, sync *syncsvc.Service, pepper string) (*supportTestEnv, adminstore.Account, string) {
+	t.Helper()
 	env := newSupportTestEnv(t, func(config *Config) {
 		config.AdminStepUpTTL = time.Minute
 		config.DeploymentProfile = DeploymentProfileProject
 		config.Sync = sync
-		config.SyncOwnerPepper = syncOwnerTestPepper
+		config.SyncOwnerPepper = pepper
 	})
 	actor := seedStepUpAdmin(t, env, "admin-delete-sync", "admin-delete-sync@example.invalid", adminstore.RoleSuper)
 	return env, actor, stepUpSession(t, env, actor, time.Now().UTC(), time.Now().UTC().UnixNano())
@@ -331,5 +350,104 @@ func TestAVaultCreatedForADeletedAccountIsDropped(t *testing.T) {
 	}
 	if vaultCount(t, env.db, bravo.id) != 1 {
 		t.Fatal("a live account's vault was dropped")
+	}
+}
+
+func TestAccountDeletionKeepsTheAccountWhenItsVaultCannotBeFound(t *testing.T) {
+	for name, pepper := range map[string]string{"missing": "", "too short": "too-short"} {
+		t.Run(name, func(t *testing.T) {
+			env := newSyncHostEnv(t)
+			alpha := env.newAccount("acct-delete-unfound", true)
+			seedVaultRow(t, env.db, "vault-delete-unfound-0001", alpha.id)
+			response := env.deleteAccountWithPepperAs(t, env.api.config.Sync, pepper, alpha.id)
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || errorCode(t, response) != "account_delete_unavailable" {
+				t.Fatalf("delete with a %s pepper = %d %s", name, response.Code, response.Body.String())
+			}
+			if accountCount(t, env.db, alpha.id) != 1 || vaultCount(t, env.db, alpha.id) != 1 {
+				t.Fatal("a deletion that could not find the vault still removed the account or the vault")
+			}
+		})
+	}
+}
+
+func TestAccountDeletionWithoutAPepperSucceedsWhenNoVaultExists(t *testing.T) {
+	env := newSyncHostEnv(t)
+	alpha := env.newAccount("acct-delete-nopepper-novault", true)
+	if response := env.deleteAccountWithPepperAs(t, env.api.config.Sync, "", alpha.id); response.Code != http.StatusNoContent {
+		t.Fatalf("delete without a pepper or a vault = %d %s", response.Code, response.Body.String())
+	}
+	if accountCount(t, env.db, alpha.id) != 0 {
+		t.Fatal("the account survived deletion")
+	}
+}
+
+func TestAccountDeletionWithoutAPepperStopsWhenTheVaultCheckFails(t *testing.T) {
+	env := newSyncHostEnv(t)
+	alpha := env.newAccount("acct-delete-nopepper-down", true)
+	response := env.deleteAccountWithPepperAs(t, newClosedDatabaseSyncService(t), "", alpha.id)
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || errorCode(t, response) != "account_delete_unavailable" {
+		t.Fatalf("delete with the vault check down = %d %s", response.Code, response.Body.String())
+	}
+	if accountCount(t, env.db, alpha.id) != 1 {
+		t.Fatal("the account was deleted although the vault check failed")
+	}
+}
+
+func TestAdminUserDeleteKeepsTheAccountWhenItsVaultCannotBeFound(t *testing.T) {
+	for name, pepper := range map[string]string{"missing": "", "too short": "too-short"} {
+		t.Run(name, func(t *testing.T) {
+			syncStore := testdb.Open(t, accounts.Open)
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, err := syncsvc.New(pgstore.New(syncStore.DB()), syncsvc.Config{ReceiptKey: key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, actor, token := newAdminDeleteEnvWithPepper(t, service, pepper)
+			env.seedAccount(t, "acct-admin-delete-unfound", "admin-delete-unfound-user@example.invalid")
+			seedVaultRow(t, env.db, "vault-admin-delete-0004", "acct-admin-delete-unfound")
+
+			response := adminSessionRequest(t, env, token, http.MethodDelete, "/v1/admin/users/acct-admin-delete-unfound", nil)
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || errorCode(t, response) != "admin_action_unavailable" {
+				t.Fatalf("admin delete with a %s pepper = %d %s", name, response.Code, response.Body.String())
+			}
+			if accountCount(t, env.db, "acct-admin-delete-unfound") != 1 || vaultCount(t, env.db, "acct-admin-delete-unfound") != 1 {
+				t.Fatal("an admin delete that could not find the vault still removed the account or the vault")
+			}
+			if count := countAdminAudit(t, env, "user.delete", actor.ID); count != 0 {
+				t.Fatalf("user.delete audit rows after a refused delete = %d", count)
+			}
+		})
+	}
+}
+
+func TestAdminUserDeleteWithoutAPepperStopsWhenTheVaultCheckFails(t *testing.T) {
+	testdb.URL(t)
+	env, actor, token := newAdminDeleteEnvWithPepper(t, newClosedDatabaseSyncService(t), "")
+	env.seedAccount(t, "acct-admin-delete-check-down", "admin-delete-check-down-user@example.invalid")
+
+	response := adminSessionRequest(t, env, token, http.MethodDelete, "/v1/admin/users/acct-admin-delete-check-down", nil)
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "" || errorCode(t, response) != "admin_action_unavailable" {
+		t.Fatalf("admin delete with the vault check down = %d %s", response.Code, response.Body.String())
+	}
+	if accountCount(t, env.db, "acct-admin-delete-check-down") != 1 {
+		t.Fatal("an admin delete removed the account although the vault check failed")
+	}
+	if count := countAdminAudit(t, env, "user.delete", actor.ID); count != 0 {
+		t.Fatalf("user.delete audit rows after a refused delete = %d", count)
+	}
+}
+
+func TestAccountPortalVaultDeleteWithoutAPepperStopsWhenTheVaultCheckFails(t *testing.T) {
+	testdb.URL(t)
+	client := newAccountSyncTestClient(t, newClosedDatabaseSyncService(t), "")
+	removed := client.remove()
+	if removed.Code != http.StatusServiceUnavailable || errorCode(t, removed) != "sync_vault_unavailable" {
+		t.Fatalf("DELETE with the vault check down = %d %s", removed.Code, removed.Body.String())
+	}
+	if len(client.store.events) != 0 {
+		t.Fatalf("recorded %v for a refused deletion", client.store.events)
 	}
 }

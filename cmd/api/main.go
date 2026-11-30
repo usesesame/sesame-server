@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/netip"
@@ -31,6 +32,7 @@ import (
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/buildinfo"
 	"usesesame.app/backend/internal/httpapi"
+	"usesesame.app/backend/internal/metrics"
 	"usesesame.app/backend/internal/notifications"
 	"usesesame.app/backend/internal/releases"
 	"usesesame.app/backend/internal/syncsvc"
@@ -235,8 +237,10 @@ func main() {
 		os.Exit(1)
 	}
 	config.Sync = syncService
-	if config.SyncOwnerPepper != "" && len(config.SyncOwnerPepper) < httpapi.SyncOwnerPepperMinimumLength {
-		slog.Warn("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER is too short", "minimumLength", httpapi.SyncOwnerPepperMinimumLength)
+	config.SyncOwnerPepper, err = openSyncOwnerPepper(ctx, syncService, config.SyncOwnerPepper)
+	if err != nil {
+		slog.Error("Sesame API could not check SESAME_SYNC_OWNER_PEPPER against the stored vaults", "error", err)
+		os.Exit(1)
 	}
 	backgroundJobs.Add(1)
 	go func() {
@@ -282,6 +286,15 @@ func main() {
 		defer backgroundJobs.Done()
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}()
+	var adminStats func() sql.DBStats
+	if adminService != nil {
+		adminStats = adminService.PoolStats
+	}
+	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats)
+	if err != nil {
+		slog.Error("Sesame API metrics could not start", "error", err)
+		os.Exit(1)
+	}
 	server := newAPIServer(env("SESAME_API_ADDR", "127.0.0.1:8787"), httpapi.New(config))
 
 	shutdownDone := make(chan struct{})
@@ -292,6 +305,9 @@ func main() {
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			slog.Error("API shutdown failed", "error", err)
+		}
+		if metricsServer != nil {
+			_ = metricsServer.Shutdown(shutdown)
 		}
 		if !waitForBackgroundJobs(shutdown, &backgroundJobs) {
 			slog.Error("Sesame API background jobs did not stop before the shutdown deadline")
@@ -305,6 +321,38 @@ func main() {
 	}
 	stop()
 	<-shutdownDone
+}
+
+func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats) (*http.Server, error) {
+	if address == "" {
+		return nil, nil
+	}
+	registry := metrics.New()
+	registry.AddPool("accounts", accountStats)
+	if adminStats != nil {
+		registry.AddPool("admin", adminStats)
+	}
+	registry.AddCounter("sesame_sync_conflict_retries_total", "Sync updates retried after a serialization conflict or deadlock.", pgstore.ConflictRetries)
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	config.Metrics = registry
+	server := &http.Server{
+		Handler:           registry.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("Sesame API metrics stopped", "error", err)
+		}
+	}()
+	slog.Info("Sesame API metrics listening", "address", listener.Addr().String())
+	server.Addr = listener.Addr().String()
+	return server, nil
 }
 
 func newAPIServer(address string, handler http.Handler) *http.Server {
@@ -703,4 +751,36 @@ func configuredOrigin(name string) (string, error) {
 		return "", errors.New(name + " must use HTTPS (HTTP is allowed only for loopback development)")
 	}
 	return strings.TrimSuffix(parsed.String(), "/"), nil
+}
+
+type syncOwnerKeyBinder interface {
+	BindOwnerKeyCheck(ctx context.Context, check string) error
+	HasVaults(ctx context.Context) (bool, error)
+}
+
+func openSyncOwnerPepper(ctx context.Context, binder syncOwnerKeyBinder, pepper string) (string, error) {
+	if pepper == "" {
+		return "", nil
+	}
+	if len(pepper) < httpapi.SyncOwnerPepperMinimumLength {
+		slog.Warn("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER is too short", "minimumLength", httpapi.SyncOwnerPepperMinimumLength)
+		return pepper, nil
+	}
+	err := binder.BindOwnerKeyCheck(ctx, httpapi.SyncOwnerKeyCheck(pepper))
+	if errors.Is(err, syncsvc.ErrOwnerKeyMismatch) {
+		exists, existsErr := binder.HasVaults(ctx)
+		if existsErr != nil {
+			return "", existsErr
+		}
+		fix := "restore the SESAME_SYNC_OWNER_PEPPER the stored vaults were saved with"
+		if !exists {
+			fix = "restore the earlier SESAME_SYNC_OWNER_PEPPER, or stop every API process, confirm no synced vault exists, delete the row in sesame_sync3_owner_key_check and start every API process with the new value"
+		}
+		slog.Error("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER differs from the value this database first used", "vaultsExist", exists, "fix", fix)
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return pepper, nil
 }

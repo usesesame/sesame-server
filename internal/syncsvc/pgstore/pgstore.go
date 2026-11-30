@@ -2,11 +2,15 @@ package pgstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,7 +19,28 @@ import (
 	"usesesame.app/backend/internal/syncsvc"
 )
 
-const maxUpdateAttempts = 5
+const (
+	maxUpdateAttempts = 8
+	maxRetryDelay     = 250 * time.Millisecond
+)
+
+func retryDelay(attempt int) time.Duration {
+	ceiling := maxRetryDelay
+	if attempt < 7 {
+		ceiling = min(maxRetryDelay, time.Duration(4<<attempt)*time.Millisecond)
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return ceiling
+	}
+	return time.Millisecond + time.Duration(binary.BigEndian.Uint64(random[:])%uint64(ceiling))
+}
+
+var conflictRetries atomic.Uint64
+
+func ConflictRetries() uint64 {
+	return conflictRetries.Load()
+}
 
 var (
 	_ syncsvc.Storage = (*Store)(nil)
@@ -23,11 +48,14 @@ var (
 )
 
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	gateWait time.Duration
 }
 
+const vaultCreationLockKey = `hashtextextended('sesame-sync3-vault-creation', 0)`
+
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, gateWait: 5 * time.Second}
 }
 
 func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
@@ -39,10 +67,11 @@ func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
 		if attempt == maxUpdateAttempts {
 			return fmt.Errorf("sync update still conflicted after %d attempts: %w", attempt, err)
 		}
+		conflictRetries.Add(1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(attempt) * time.Millisecond):
+		case <-time.After(retryDelay(attempt)):
 		}
 	}
 }
@@ -195,6 +224,9 @@ func (t *transaction) VaultByID(vaultID string) (syncsvc.Vault, error) {
 }
 
 func (t *transaction) InsertVault(vault syncsvc.Vault) error {
+	if err := t.exec(`SELECT pg_advisory_xact_lock_shared(` + vaultCreationLockKey + `)`); err != nil {
+		return err
+	}
 	return t.exec(`
 		INSERT INTO sesame_sync3_vaults (id, owner_key, current_revision, head_index, epoch, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -535,4 +567,66 @@ func (t *transaction) PurgeExpired(now time.Time) error {
 		return err
 	}
 	return t.exec(`DELETE FROM sesame_sync3_pairings WHERE expires_at <= $1`, now)
+}
+
+var _ syncsvc.OwnerKeyCheckStorage = (*Store)(nil)
+
+func (s *Store) BindOwnerKeyCheck(ctx context.Context, check string) (string, error) {
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO sesame_sync3_owner_key_check (id, digest) VALUES (TRUE, $1)
+		ON CONFLICT (id) DO NOTHING`, check); err != nil {
+		return "", fmt.Errorf("bind sync owner key check: %w", err)
+	}
+	var bound string
+	if err := s.db.QueryRowContext(ctx, `SELECT digest FROM sesame_sync3_owner_key_check WHERE id`).Scan(&bound); err != nil {
+		return "", fmt.Errorf("read sync owner key check: %w", err)
+	}
+	return bound, nil
+}
+
+var _ syncsvc.VaultCreationGate = (*Store)(nil)
+
+func (s *Store) PauseVaultCreation(ctx context.Context) (func(), error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, false)`, fmt.Sprintf("%dms", max(1, s.gateWait.Milliseconds()))); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+vaultCreationLockKey+`)`); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `RESET lock_timeout`); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var released bool
+			if err := conn.QueryRowContext(unlockCtx, `SELECT pg_advisory_unlock(`+vaultCreationLockKey+`)`).Scan(&released); err != nil || !released {
+				dropConn(conn)
+				return
+			}
+			_ = conn.Close()
+		})
+	}, nil
+}
+
+func dropConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
+func (s *Store) AnyVault(ctx context.Context) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_sync3_vaults)`).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check for sync vaults: %w", err)
+	}
+	return exists, nil
 }

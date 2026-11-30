@@ -303,6 +303,9 @@ func (a *api) secureMux(mux *http.ServeMux) http.Handler {
 				status = http.StatusInternalServerError
 			}
 			logRequest(request, loggedPattern, policy.audience, status, started)
+			if a.config.Metrics != nil {
+				a.config.Metrics.ObserveRequest(routeLabel(loggedPattern), status, time.Since(started))
+			}
 			if recovered != nil {
 				panic(http.ErrAbortHandler)
 			}
