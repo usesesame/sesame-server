@@ -325,6 +325,13 @@ func (a *api) deleteAccountSyncVault(ctx context.Context, accountID string) erro
 	return err
 }
 
+func (a *api) pauseVaultCreationForDeletion(ctx context.Context) (func(), error) {
+	if a.config.Sync == nil || syncOwnerPepperUsable(a.config.SyncOwnerPepper) {
+		return func() {}, nil
+	}
+	return a.config.Sync.PauseVaultCreation(ctx)
+}
+
 func (a *api) sweepDeletedAccountSyncVault(ctx context.Context, accountID string) {
 	if err := a.deleteAccountSyncVault(ctx, accountID); err != nil {
 		requestLog(ctx).Warn("Sesame Sync vault of a deleted account could not be removed", "error", err)

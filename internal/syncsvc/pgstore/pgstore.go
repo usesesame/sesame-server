@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,11 +24,14 @@ var (
 )
 
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	gateWait time.Duration
 }
 
+const vaultCreationLockKey = `hashtextextended('sesame-sync3-vault-creation', 0)`
+
 func New(db *sql.DB) *Store {
-	return &Store{db: db}
+	return &Store{db: db, gateWait: 5 * time.Second}
 }
 
 func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
@@ -195,6 +199,9 @@ func (t *transaction) VaultByID(vaultID string) (syncsvc.Vault, error) {
 }
 
 func (t *transaction) InsertVault(vault syncsvc.Vault) error {
+	if err := t.exec(`SELECT pg_advisory_xact_lock_shared(` + vaultCreationLockKey + `)`); err != nil {
+		return err
+	}
 	return t.exec(`
 		INSERT INTO sesame_sync3_vaults (id, owner_key, current_revision, head_index, epoch, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -550,6 +557,45 @@ func (s *Store) BindOwnerKeyCheck(ctx context.Context, check string) (string, er
 		return "", fmt.Errorf("read sync owner key check: %w", err)
 	}
 	return bound, nil
+}
+
+var _ syncsvc.VaultCreationGate = (*Store)(nil)
+
+func (s *Store) PauseVaultCreation(ctx context.Context) (func(), error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT set_config('lock_timeout', $1, false)`, fmt.Sprintf("%dms", max(1, s.gateWait.Milliseconds()))); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(`+vaultCreationLockKey+`)`); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, `RESET lock_timeout`); err != nil {
+		dropConn(conn)
+		return nil, fmt.Errorf("pause sync vault creation: %w", err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var released bool
+			if err := conn.QueryRowContext(unlockCtx, `SELECT pg_advisory_unlock(`+vaultCreationLockKey+`)`).Scan(&released); err != nil || !released {
+				dropConn(conn)
+				return
+			}
+			_ = conn.Close()
+		})
+	}, nil
+}
+
+func dropConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
 }
 
 func (s *Store) AnyVault(ctx context.Context) (bool, error) {

@@ -728,7 +728,7 @@ func openSyncOwnerPepper(ctx context.Context, binder syncOwnerKeyBinder, pepper 
 		}
 		fix := "restore the SESAME_SYNC_OWNER_PEPPER the stored vaults were saved with"
 		if !exists {
-			fix = "restore the earlier SESAME_SYNC_OWNER_PEPPER, or delete the row in sesame_sync3_owner_key_check because no synced vault exists"
+			fix = "restore the earlier SESAME_SYNC_OWNER_PEPPER, or stop every API process, confirm no synced vault exists, delete the row in sesame_sync3_owner_key_check and start every API process with the new value"
 		}
 		slog.Error("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER differs from the value this database first used", "vaultsExist", exists, "fix", fix)
 		return "", nil

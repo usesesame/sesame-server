@@ -132,9 +132,13 @@ These settings are optional or have a default:
   vaults exist and the value is missing, too short or different, account
   deletion, staff deletion and Delete synced vault in the account portal refuse
   with a 503. To recover, set the earlier value again and restart every API
-  process. If no vault exists yet, you can instead delete that row and restart
-  every API process with the new value. If the earlier value is lost while
-  vaults exist, those vaults cannot be matched to accounts again, and deletion
+  process. If no vault exists yet, stop every API process, confirm with
+  `SELECT EXISTS (SELECT 1 FROM sesame_sync3_vaults)` that no vault exists,
+  delete that row, and then start every API process with the new value. An API
+  process that still runs with the old value while the row is gone can create
+  a vault the new value cannot match, and the next start would then bind the
+  new value and let deletions leave that vault behind. If the earlier value is
+  lost while vaults exist, those vaults cannot be matched to accounts again, and deletion
   stays refused until the vault rows are removed by hand. A database that
   already held vaults before this check existed binds the value it next starts
   with, so an earlier change of the value stays undetected.

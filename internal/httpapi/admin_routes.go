@@ -108,6 +108,12 @@ func (a *api) adminUserDelete(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	defer release()
+	resume, err := a.pauseVaultCreationForDeletion(request.Context())
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The Sync vault could not be checked, so the account was kept. No change was committed.")
+		return
+	}
+	defer resume()
 	if err := a.deleteAccountSyncVault(request.Context(), accountID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The Sync vault could not be deleted, so the account was kept. No change was committed.")
 		return

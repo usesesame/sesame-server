@@ -176,6 +176,11 @@ func (e *syncHostEnv) deleteAccountAs(t *testing.T, sync *syncsvc.Service, accou
 
 func (e *syncHostEnv) deleteAccountWithPepperAs(t *testing.T, sync *syncsvc.Service, pepper, accountID string) *httptest.ResponseRecorder {
 	t.Helper()
+	return e.deleteAccountWith(t, sync, pepper, accountID, nil)
+}
+
+func (e *syncHostEnv) deleteAccountWith(t *testing.T, sync *syncsvc.Service, pepper, accountID string, wrap func(accounts.Store) accounts.Store) *httptest.ResponseRecorder {
+	t.Helper()
 	passwordHash, err := accounts.HashPassword(deletionTestPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +199,9 @@ func (e *syncHostEnv) deleteAccountWithPepperAs(t *testing.T, sync *syncsvc.Serv
 	config.Sync = sync
 	config.SyncOwnerPepper = pepper
 	config.RecentAuthDuration = time.Hour
+	if wrap != nil {
+		config.Accounts = wrap(config.Accounts)
+	}
 	deleting := &api{config: config, limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()}, routes: newRouteRegistry(), billingDeletions: make(chan struct{}, maxBillingDeletionsInFlight)}
 	body, err := json.Marshal(map[string]string{"password": deletionTestPassword})
 	if err != nil {
