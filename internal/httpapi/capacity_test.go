@@ -326,8 +326,8 @@ func TestRequestDeadlineAppliesOutsideStreamedRoutes(t *testing.T) {
 			t.Fatalf("%s = %d %s", path, response.Code, response.Body.String())
 		}
 	}
-	if remaining := deadlines["short"]; remaining <= requestDeadline-time.Second || remaining > requestDeadline {
-		t.Fatalf("short route deadline in %s, want about %s", remaining, requestDeadline)
+	if remaining := deadlines["short"]; remaining <= RequestDeadline-time.Second || remaining > RequestDeadline {
+		t.Fatalf("short route deadline in %s, want about %s", remaining, RequestDeadline)
 	}
 	if deadlines["stream"] != -1 {
 		t.Fatalf("streamed route had a deadline in %s", deadlines["stream"])

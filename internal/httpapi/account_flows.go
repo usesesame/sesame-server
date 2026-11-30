@@ -297,8 +297,12 @@ func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your account password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.Password)
@@ -893,9 +897,13 @@ func (a *api) sessionForRequest(response http.ResponseWriter, request *http.Requ
 	}
 	tokenHash := accounts.HashSessionToken(cookie.Value)
 	user, session, err := store.SessionForToken(request.Context(), tokenHash)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		a.clearSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return accounts.User{}, accounts.SessionInfo{}, nil, false
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return accounts.User{}, accounts.SessionInfo{}, nil, false
 	}
 	return user, session, tokenHash, true

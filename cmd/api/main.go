@@ -257,14 +257,7 @@ func main() {
 		defer backgroundJobs.Done()
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}()
-	server := &http.Server{
-		Addr:              env("SESAME_API_ADDR", "127.0.0.1:8787"),
-		Handler:           httpapi.New(config),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	server := newAPIServer(env("SESAME_API_ADDR", "127.0.0.1:8787"), httpapi.New(config))
 
 	shutdownDone := make(chan struct{})
 	go func() {
@@ -287,6 +280,17 @@ func main() {
 	}
 	stop()
 	<-shutdownDone
+}
+
+func newAPIServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              address,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      httpapi.RequestDeadline + 5*time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }
 
 func waitForBackgroundJobs(ctx context.Context, jobs *sync.WaitGroup) bool {

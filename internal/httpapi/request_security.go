@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"container/list"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/clientaddr"
@@ -52,9 +55,13 @@ func (a *api) userForRequest(response http.ResponseWriter, request *http.Request
 	} else {
 		user, err = a.config.Accounts.UserBySession(request.Context(), tokenHash)
 	}
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		a.clearSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return accounts.User{}, false
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return accounts.User{}, false
 	}
 	return user, true
@@ -114,7 +121,7 @@ func (a *api) allowRequest(response http.ResponseWriter, request *http.Request, 
 func (a *api) allowKeyed(response http.ResponseWriter, request *http.Request, key string, limit int, window time.Duration) bool {
 	allowed, retryAfter, err := a.consumeKeyed(request, key, limit, window)
 	if err != nil {
-		writeError(response, http.StatusServiceUnavailable, "rate_limit_unavailable", "The security check is temporarily unavailable.")
+		writeTemporarilyUnavailable(response, "rate_limit_unavailable", "The security check is temporarily unavailable.")
 		return false
 	}
 	if allowed {
@@ -344,6 +351,29 @@ func hashPassword(response http.ResponseWriter, request *http.Request, password 
 func writeTemporarilyUnavailable(response http.ResponseWriter, code, message string) {
 	response.Header().Set("Retry-After", strconv.Itoa(temporarilyUnavailableRetrySeconds))
 	writeError(response, http.StatusServiceUnavailable, code, message)
+}
+
+func writeLookupUnavailable(response http.ResponseWriter, request *http.Request, err error) {
+	requestLog(request.Context()).Error("Sesame account lookup failed", "route", routeLabel(request.Pattern), "errorClass", lookupErrorClass(err))
+	writeTemporarilyUnavailable(response, "service_unavailable", "Sesame cannot check that right now. Try again shortly.")
+}
+
+func lookupErrorClass(err error) string {
+	var postgresError *pgconn.PgError
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.As(err, &postgresError):
+		return "sqlstate_" + postgresError.Code
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 func writeError(response http.ResponseWriter, status int, code, message string) {

@@ -167,11 +167,15 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	admin, passwordHash, secret, lastUsedCounter, err := store.FindByEmail(request.Context(), email)
+	if err != nil && !errors.Is(err, adminstore.ErrNotFound) && !errors.Is(err, adminstore.ErrSecretUnreadable) {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
 	if err != nil {
 		// The response stays identical so it reveals nothing about whether the email exists.
 		if !errors.Is(err, adminstore.ErrNotFound) {
 			requestLog(request.Context()).Warn("admin sign-in could not read the account",
-				"reason", "the stored MFA secret did not decrypt, or the admin database is unreachable",
+				"reason", "the stored MFA secret did not decrypt",
 				"error", err)
 		}
 		if !spendDummyPassword(response, request) {
@@ -295,6 +299,10 @@ func (a *api) adminSessionForRequest(response http.ResponseWriter, request *http
 	}
 	tokenHash := adminstore.HashToken(cookie.Value)
 	account, authenticatedAt, err := store.AccountBySession(request.Context(), tokenHash)
+	if err != nil && !errors.Is(err, adminstore.ErrNotFound) {
+		writeLookupUnavailable(response, request, err)
+		return adminstore.Account{}, nil, time.Time{}, false
+	}
 	if err != nil {
 		a.clearAdminSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "admin_not_authenticated", "The admin session is invalid or expired.")

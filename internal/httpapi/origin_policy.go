@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -26,7 +29,7 @@ type routePolicy struct {
 	streamsBody      bool
 }
 
-const requestDeadline = 15 * time.Second
+const RequestDeadline = 15 * time.Second
 
 type routeRegistry struct {
 	policies  map[string]routePolicy
@@ -259,21 +262,63 @@ func (a *api) secureMux(mux *http.ServeMux) http.Handler {
 			loggedPattern = ""
 		}
 		if !policy.streamsBody {
-			ctx, cancel := context.WithTimeout(request.Context(), requestDeadline)
+			ctx, cancel := context.WithTimeout(request.Context(), RequestDeadline)
 			defer cancel()
 			request = request.WithContext(ctx)
 		}
 		completed := false
 		defer func() {
+			var recovered any
+			if !completed {
+				recovered = recover()
+			}
+			if recovered != nil && !isAbortPanic(recovered) {
+				location := panicLocation()
+				requestLog(request.Context()).Error("Sesame API request panicked", "route", routeLabel(loggedPattern), "panicType", fmt.Sprintf("%T", recovered),
+					"panicFunction", location.Function, "panicFile", location.File, "panicLine", location.Line)
+				if !recorder.committed() {
+					recorder.Header().Del("Set-Cookie")
+					recorder.Header().Del("Content-Length")
+					recorder.Header().Del("ETag")
+					recorder.Header().Set("Cache-Control", "no-store")
+					writeError(recorder, http.StatusInternalServerError, "internal_error", "Sesame could not complete that request.")
+					recovered = nil
+				}
+			}
 			status := recorder.statusCode()
 			if !completed && !recorder.committed() {
 				status = http.StatusInternalServerError
 			}
 			logRequest(request, loggedPattern, policy.audience, status, started)
+			if recovered != nil {
+				panic(http.ErrAbortHandler)
+			}
 		}()
 		a.dispatch(mux, response, request, pattern, policy, matched)
 		completed = true
 	})
+}
+
+func panicLocation() runtime.Frame {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	unwinding := false
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			unwinding = true
+		} else if unwinding && !strings.HasPrefix(frame.Function, "runtime.") {
+			return frame
+		}
+		if !more {
+			return runtime.Frame{Function: "unknown"}
+		}
+	}
+}
+
+func isAbortPanic(recovered any) bool {
+	err, isError := recovered.(error)
+	return isError && errors.Is(err, http.ErrAbortHandler)
 }
 
 func (a *api) dispatch(mux *http.ServeMux, response http.ResponseWriter, request *http.Request, pattern string, policy routePolicy, matched bool) {
