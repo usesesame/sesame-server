@@ -1,9 +1,11 @@
 package billing
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -417,7 +419,16 @@ func TestAWebhookAfterDeletionRefundsAWithdrawalSinceThePurchase(t *testing.T) {
 	if _, err := env.db.Exec(`DELETE FROM sesame_accounts WHERE id = $1`, account); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := env.db.Exec(`UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW() + INTERVAL '1 day'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_withdraw_orphan", Type: "customer.subscription.updated", SubscriptionID: "sub_withdraw_orphan"}); err != nil {
+		t.Fatal(err)
+	}
+	if env.provider.cancelCount("sub_withdraw_orphan") != 0 || len(env.provider.refundedSince("sub_withdraw_orphan")) != 0 {
+		t.Fatalf("the webhook moved money for a withdrawal the queue owns")
+	}
+	if _, err := env.store.RunPendingCancels(context.Background(), env.provider, 10); err != nil {
 		t.Fatal(err)
 	}
 	since := env.provider.refundedSince("sub_withdraw_orphan")
@@ -464,5 +475,46 @@ func TestTheStartFromTheProviderReplacesAndIsNeverErased(t *testing.T) {
 	}
 	if value := started(); !value.Time.Equal(second) {
 		t.Fatalf("a new start from the provider was not stored: %v", value)
+	}
+}
+
+type permanentRefusal struct{}
+
+func (permanentRefusal) Error() string    { return "fictional refusal" }
+func (permanentRefusal) Permanent() bool { return true }
+
+func TestARefusedOrMissingRefundNeverClosesTheWithdrawal(t *testing.T) {
+	for name, refusal := range map[string]error{"a dispute": permanentRefusal{}, "an unknown subscription": ErrSubscriptionGone} {
+		t.Run(name, func(t *testing.T) {
+			env := newCoreEnv(t)
+			account := env.account("withdraw-refused")
+			env.startedSubscription(account, "sub_refused", StatusActive, time.Now().UTC().Add(-time.Hour))
+			if _, err := env.withdraw(account); err != nil {
+				t.Fatal(err)
+			}
+			var captured bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+			defer slog.SetDefault(previous)
+			env.provider.refundErr = refusal
+			if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_refused"); err != nil {
+				t.Fatal(err)
+			}
+			if row := env.pending("sub_refused"); row.completed || !row.cancelDone {
+				t.Fatalf("after %s the row is %+v", name, row)
+			}
+			if !bytes.Contains(captured.Bytes(), []byte("level=ERROR")) || !bytes.Contains(captured.Bytes(), []byte("by hand")) {
+				t.Fatalf("a refused refund was not reported: %s", captured.String())
+			}
+			if state, _ := env.store.PlanState(context.Background(), account); !state.RefundPending {
+				t.Fatalf("the state says the refund was sent")
+			}
+		})
+	}
+}
+
+func TestTheWithdrawalDatesAreLithuanianDates(t *testing.T) {
+	if got := WithdrawalDate(time.Date(2026, 11, 29, 22, 30, 0, 0, time.UTC)); got != "30 November 2026" {
+		t.Fatalf("a purchase at 00:30 in Vilnius is dated %s", got)
 	}
 }

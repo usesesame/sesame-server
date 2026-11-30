@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 	_ "time/tzdata"
 )
@@ -39,6 +40,10 @@ func later(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+func WithdrawalDate(value time.Time) string {
+	return value.In(withdrawalZone).Format("2 January 2006")
 }
 
 type Withdrawal struct {
@@ -151,7 +156,10 @@ func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider
 			return false, false, err
 		}
 	}
-	if err := provider.RefundInvoicesPaidSince(ctx, subscriptionID, since); err != nil && !errors.Is(err, ErrSubscriptionGone) {
+	if err := provider.RefundInvoicesPaidSince(ctx, subscriptionID, since); err != nil {
+		if refusedForGood(err) {
+			slog.Error("Sesame billing could not refund a withdrawal because the provider refused it, so a person must refund it by hand", "error", SafeError(err))
+		}
 		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 			return false, false, err
 		}
@@ -161,6 +169,11 @@ func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider
 		return false, false, err
 	}
 	return true, true, tx.Commit()
+}
+
+func refusedForGood(err error) bool {
+	var refusal interface{ Permanent() bool }
+	return errors.Is(err, ErrSubscriptionGone) || (errors.As(err, &refusal) && refusal.Permanent())
 }
 
 func cancelled(ctx context.Context, provider Provider, subscriptionID string) bool {

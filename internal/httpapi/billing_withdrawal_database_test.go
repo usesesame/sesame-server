@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"usesesame.app/backend/internal/billing"
 )
 
 func withdrawalEnv(t *testing.T, sender EmailSender) *billingEnv {
@@ -59,8 +61,8 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 		t.Fatalf("billing state inside the window = %s", before.Body.String())
 	}
 	env.stripe.onCancel = func() {
-		if !accountLockHeldElsewhere(t, env.db, account.id) {
-			t.Errorf("Stripe was asked to cancel while webhooks for the account could run")
+		if accountLockHeldElsewhere(t, env.db, account.id) {
+			t.Errorf("Stripe was asked to cancel while the account lock kept webhooks and other tabs waiting")
 		}
 	}
 	withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil)
@@ -79,7 +81,7 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 	if env.withdrawalEvents(account.id) != 1 || env.withdrawalEmails(account.id) != 1 {
 		t.Fatalf("events %d emails %d", env.withdrawalEvents(account.id), env.withdrawalEmails(account.id))
 	}
-	if email := sender.sent[len(sender.sent)-1]; email.ActionURL != "" || strings.Contains(email.Body, "sub_") || strings.Contains(email.Body, "pi_") {
+	if email := sender.sent[len(sender.sent)-1]; email.ActionURL != "" || strings.Contains(email.Body, "sub_") || strings.Contains(email.Body, "pi_") || !strings.Contains(email.Body, billing.WithdrawalDate(time.Now())) {
 		t.Fatalf("the confirmation email holds a link or a provider id: %+v", email)
 	}
 	again := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil)

@@ -762,3 +762,33 @@ func TestARefundStripeAlreadyMadeCountsAsDone(t *testing.T) {
 		t.Fatalf("refund calls = %d", refunds)
 	}
 }
+
+func TestOnlyAStripeRefusalThatWillNotChangeIsPermanent(t *testing.T) {
+	for status, want := range map[int]bool{400: true, 402: true, 404: true, 409: false, 429: false, 500: false, 503: false} {
+		if got := (&APIError{Status: status}).Permanent(); got != want {
+			t.Fatalf("a %d answer is permanent = %t", status, got)
+		}
+	}
+}
+
+func TestAFailedRefundIsReportedAsAnError(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/refunds/re_failed":
+			return 200, `{"id":"re_failed","object":"refund","livemode":false,"status":"failed","payment_intent":"pi_failed"}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[]}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	if _, err := testClient(t, server).ResolveEvent(context.Background(), WebhookEvent{ID: "evt_refund_failed", Type: "refund.failed", ObjectID: "re_failed", ObjectKind: "refund"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(captured.String(), "level=ERROR") || !strings.Contains(captured.String(), "refund it another way") || strings.Contains(captured.String(), "pi_failed") {
+		t.Fatalf("a failed refund was logged as %q", captured.String())
+	}
+}

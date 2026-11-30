@@ -4,7 +4,6 @@
   import Icon from './Icon.svelte'
 
   export let withdrawUntil: string
-  export let amount = ''
   export let onChange: (state: BillingState, message?: string) => void
 
   let confirming = false
@@ -34,7 +33,7 @@
       error = billingFailure(reason)
       if (reason instanceof ApiError && (reason.code === 'withdrawal_period_over' || reason.code === 'withdrawal_not_available')) {
         confirming = false
-        try { onChange(await getBillingState(), error) } catch { /* the message above already says what happened */ }
+        await getBillingState().then((state) => onChange(state, error), () => undefined)
       }
     } finally {
       working = false
@@ -45,7 +44,7 @@
 {#if until}
   <div class="withdraw" role="group" aria-labelledby="withdraw-title">
     {#if confirming}
-      <p class="row-title" id="withdraw-title">{amount ? `Withdraw and get ${amount} back?` : 'Withdraw and get everything you paid back?'}</p>
+      <p class="row-title" id="withdraw-title">Withdraw and get everything you paid back?</p>
       <p class="group-note">Sesame Sync stops now, and your synced vault stays available to download.</p>
       <div class="button-row">
         <button class="button button-danger" type="button" on:click={withdraw} disabled={working}>{working ? 'Withdrawing…' : 'Withdraw'}</button>

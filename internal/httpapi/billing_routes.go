@@ -258,31 +258,12 @@ func (a *api) accountBillingWithdraw(response http.ResponseWriter, request *http
 		return
 	}
 	ctx := request.Context()
-	lock, err := a.config.Billing.LockAccount(ctx, user.ID, billingWithdrawalLockWait)
-	if err != nil {
-		writeBillingUnavailable(response)
-		return
-	}
-	defer lock.Release()
-	if exists, err := lock.AccountExists(ctx); err != nil {
-		writeBillingUnavailable(response)
-		return
-	} else if !exists {
+	withdrawal, err := a.recordWithdrawal(ctx, user)
+	switch {
+	case errors.Is(err, errBillingAccountGone):
 		a.clearSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
 		return
-	}
-	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
-	withdrawal, err := lock.Withdraw(ctx, a.config.Stripe.Name(), func(ctx context.Context, tx *sql.Tx, withdrawal billing.Withdrawal) error {
-		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: user.ID, Type: "billing_withdrawn", Label: "Sesame Sync"}); err != nil {
-			return err
-		}
-		if transactional && user.Email != "" {
-			return sender.SendAccountEmailTx(ctx, tx, withdrawalEmail(user.Email, withdrawal))
-		}
-		return nil
-	})
-	switch {
 	case errors.Is(err, billing.ErrWithdrawalPeriodOver):
 		writeError(response, http.StatusConflict, "withdrawal_period_over", "The 14 days to withdraw from this purchase are over.")
 		return
@@ -295,11 +276,6 @@ func (a *api) accountBillingWithdraw(response http.ResponseWriter, request *http
 		return
 	}
 	if withdrawal.Recorded {
-		if !transactional && a.config.EmailSender != nil && user.Email != "" {
-			if err := a.config.EmailSender.SendAccountEmail(ctx, withdrawalEmail(user.Email, withdrawal)); err != nil {
-				requestLog(ctx).Warn("Sesame billing could not send the withdrawal confirmation", "count", 1)
-			}
-		}
 		budget, cancel := context.WithTimeout(ctx, billingWithdrawalStripeBudget)
 		if err := a.config.Billing.FinishWithdrawal(ctx, budgetedProvider{inner: a.config.Stripe, budget: budget}, withdrawal.SubscriptionID); err != nil {
 			requestLog(ctx).Warn("Sesame billing left a withdrawal for the pending cancel queue", "error", billing.SafeError(err))
@@ -314,13 +290,44 @@ func (a *api) accountBillingWithdraw(response http.ResponseWriter, request *http
 	writeJSON(response, http.StatusAccepted, a.billingStateBody(state))
 }
 
+var errBillingAccountGone = errors.New("the account no longer exists")
+
+func (a *api) recordWithdrawal(ctx context.Context, user accounts.User) (billing.Withdrawal, error) {
+	lock, err := a.config.Billing.LockAccount(ctx, user.ID, billingWithdrawalLockWait)
+	if err != nil {
+		return billing.Withdrawal{}, err
+	}
+	defer lock.Release()
+	if exists, err := lock.AccountExists(ctx); err != nil {
+		return billing.Withdrawal{}, err
+	} else if !exists {
+		return billing.Withdrawal{}, errBillingAccountGone
+	}
+	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+	withdrawal, err := lock.Withdraw(ctx, a.config.Stripe.Name(), func(ctx context.Context, tx *sql.Tx, withdrawal billing.Withdrawal) error {
+		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: user.ID, Type: "billing_withdrawn", Label: "Sesame Sync"}); err != nil {
+			return err
+		}
+		if transactional && user.Email != "" {
+			return sender.SendAccountEmailTx(ctx, tx, withdrawalEmail(user.Email, withdrawal))
+		}
+		return nil
+	})
+	if err == nil && withdrawal.Recorded && !transactional && a.config.EmailSender != nil && user.Email != "" {
+		if err := a.config.EmailSender.SendAccountEmail(ctx, withdrawalEmail(user.Email, withdrawal)); err != nil {
+			requestLog(ctx).Warn("Sesame billing could not send the withdrawal confirmation", "count", 1)
+		}
+	}
+	return withdrawal, err
+}
+
 func withdrawalEmail(to string, withdrawal billing.Withdrawal) AccountEmail {
 	return AccountEmail{
 		Kind:    "billing-withdrawal",
 		To:      to,
 		Subject: "You withdrew from your Sesame Sync purchase",
-		Body: "We received your withdrawal on " + withdrawal.WithdrawnAt.UTC().Format("2 January 2006") +
-			" from the Sesame Sync plan you bought on " + withdrawal.StartedAt.UTC().Format("2 January 2006") +
+		Body: "We received your withdrawal on " + billing.WithdrawalDate(withdrawal.WithdrawnAt) +
+			" from the Sesame Sync plan you bought on " + billing.WithdrawalDate(withdrawal.StartedAt) +
 			". Sesame Sync stops for this account, and everything you paid for the plan goes back to the card you paid with. Your bank can take up to 10 days to show the refund. The vault on your devices is not affected.",
 		ExpiresAt: withdrawal.WithdrawnAt.Add(billingWithdrawalEmailKeep),
 	}

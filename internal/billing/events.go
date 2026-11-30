@@ -331,12 +331,19 @@ func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscript
 	if finished(view.Status) {
 		return releaseNothing, nil
 	}
-	var refund, completed bool
+	var refund, completed, withdrawal bool
 	var since time.Time
-	err := tx.QueryRowContext(ctx, `SELECT refund, completed, COALESCE(refund_since, created_at) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1`, subscriptionID).Scan(&refund, &completed, &since)
+	err := tx.QueryRowContext(ctx, `SELECT refund, completed, created_at, refund_since IS NOT NULL FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1`, subscriptionID).Scan(&refund, &completed, &since, &withdrawal)
 	wasBound := err == nil && !refund
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return releaseIgnored, err
+	}
+	if withdrawal && !completed {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW()
+			WHERE provider_subscription_id = (SELECT provider_subscription_id FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 FOR UPDATE SKIP LOCKED)
+		`, subscriptionID)
+		return releaseActed, err
 	}
 	if wasBound {
 		if completed {

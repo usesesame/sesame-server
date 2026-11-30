@@ -46,6 +46,10 @@ func (e *APIError) Error() string {
 
 func (e *APIError) SafeDescription() string { return e.Error() }
 
+func (e *APIError) Permanent() bool {
+	return e.Status >= 400 && e.Status < 500 && e.Status != http.StatusTooManyRequests && e.Status != http.StatusConflict
+}
+
 type Client struct {
 	config Config
 	http   *http.Client
