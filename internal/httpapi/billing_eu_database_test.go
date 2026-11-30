@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -64,5 +65,38 @@ func TestAMonthlySubscriptionStillEntitlesAndReportsItsInterval(t *testing.T) {
 	}
 	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"interval":"monthly"`) {
 		t.Fatalf("the state of a monthly subscription = %s", state.Body.String())
+	}
+}
+
+func TestTheRefusalStateFlipsWhenTheQueueFinishesTheRefund(t *testing.T) {
+	env := newBillingEnv(t)
+	account, session := env.verifiedAccount("billing-eu-flip")
+	started := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(started.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	checkout := body.URL[strings.LastIndex(body.URL, "/")+1:]
+	env.stripe.setCountry(checkout, "US")
+	env.stripe.setSubscription("sub_eu_flip", fakeSubscription{Status: "active", Account: account.id, Customer: "cus_eu_flip", PeriodEnd: time.Now().UTC().Add(365 * 24 * time.Hour), LatestInvoice: "in_eu_flip", Price: "price_fictionalYearly"})
+	env.stripe.completeCheckout(checkout, "sub_eu_flip")
+	env.stripe.refundsDown.Store(true)
+	if done := env.webhook("evt_eu_flip", "checkout.session.completed", "checkout.session", checkout, "", time.Now()); done.Code != http.StatusOK {
+		t.Fatalf("webhook = %d", done.Code)
+	}
+	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"refusalPending":true`) {
+		t.Fatalf("the state while the refund waits = %s", state.Body.String())
+	}
+	env.stripe.refundsDown.Store(false)
+	if _, err := env.db.Exec(`UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW() - INTERVAL '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.billing.RunPendingCancels(context.Background(), env.client, 10); err != nil {
+		t.Fatal(err)
+	}
+	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"refusalPending":false`) {
+		t.Fatalf("the state after the queue refunded = %s", state.Body.String())
 	}
 }

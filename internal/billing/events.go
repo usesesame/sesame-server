@@ -112,7 +112,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 		if err != nil {
 			return EventResult{}, err
 		}
-		if released == releaseNothing {
+		if released == releaseNothing || released == releaseQueued {
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if released == releaseIgnored {
@@ -133,7 +133,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 		if err != nil {
 			return EventResult{}, err
 		}
-		if released == releaseNothing {
+		if released == releaseNothing || released == releaseQueued {
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if released == releaseIgnored {
@@ -163,11 +163,11 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 			}
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
-		country, complete, err := provider.CheckoutCountry(ctx, session)
+		country, status, err := provider.CheckoutCountry(ctx, session)
 		if err != nil {
 			return EventResult{}, err
 		}
-		if !complete {
+		if !sessionDecided(status, view) {
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if !SellsTo(country) {
@@ -223,7 +223,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 				if err != nil {
 					return EventResult{}, err
 				}
-				if released == releaseNothing {
+				if released == releaseNothing || released == releaseQueued {
 					return commit(EventResult{Outcome: OutcomeIgnored})
 				}
 				if released == releaseIgnored {
@@ -359,6 +359,7 @@ const (
 	releaseIgnored releaseResult = iota
 	releaseNothing
 	releaseActed
+	releaseQueued
 )
 
 func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscriptionID string, view SubscriptionView, sessionID string) (releaseResult, error) {
@@ -373,7 +374,7 @@ func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscript
 		return releaseIgnored, err
 	}
 	if err == nil && refund && !completed {
-		return releaseActed, nudgeQueued(ctx, tx, subscriptionID)
+		return releaseQueued, nudgeQueued(ctx, tx, subscriptionID)
 	}
 	if withdrawal && !completed {
 		_, err := tx.ExecContext(ctx, `
@@ -441,9 +442,9 @@ func refusedBefore(ctx context.Context, q querier, subscriptionID string) (bool,
 
 func (s *Store) refuseOutsideEU(ctx context.Context, tx *sql.Tx, provider, accountID, subscriptionID string) error {
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_billing_refusals (provider_subscription_id, account_id, livemode) VALUES ($1, $2, $3)
+		INSERT INTO sesame_billing_refusals (provider_subscription_id, account_id, livemode, created_at) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (provider_subscription_id) DO NOTHING
-	`, subscriptionID, accountID, s.live); err != nil {
+	`, subscriptionID, accountID, s.live, s.now()); err != nil {
 		return err
 	}
 	return recordPendingCancelOn(ctx, tx, provider, subscriptionID, true, false)
@@ -452,7 +453,7 @@ func (s *Store) refuseOutsideEU(ctx context.Context, tx *sql.Tx, provider, accou
 func nudgeQueued(ctx context.Context, q querier, subscriptionID string) error {
 	_, err := q.ExecContext(ctx, `
 		UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW()
-		WHERE provider_subscription_id = (SELECT provider_subscription_id FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 AND NOT completed FOR UPDATE SKIP LOCKED)
+		WHERE provider_subscription_id = (SELECT provider_subscription_id FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 AND NOT completed AND attempts = 0 FOR UPDATE SKIP LOCKED)
 	`, subscriptionID)
 	return err
 }

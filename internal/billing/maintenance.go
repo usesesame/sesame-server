@@ -365,11 +365,20 @@ func recordCheckout(ctx context.Context, q querier, provider, accountID, session
 		WITH created AS (
 			INSERT INTO sesame_billing_created_checkouts (provider_session_id, provider) VALUES ($1, $2)
 			ON CONFLICT (provider_session_id) DO NOTHING
+		), seen AS (
+			INSERT INTO sesame_billing_checkout_generations (account_id, generation, last_checkout_at) VALUES ($3, 0, NOW())
+			ON CONFLICT (account_id) DO UPDATE SET last_checkout_at = NOW()
 		)
 		INSERT INTO sesame_billing_checkouts (provider_session_id, provider, account_id) VALUES ($1, $2, $3)
 		ON CONFLICT (provider_session_id) DO NOTHING
 	`, sessionID, provider, accountID)
 	return err
+}
+
+func (s *Store) QueuedOpen(ctx context.Context, subscriptionID string) (bool, error) {
+	var open bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 AND NOT completed)`, subscriptionID).Scan(&open)
+	return open, err
 }
 
 func openCheckouts(ctx context.Context, q querier, accountID string) ([]openSubscription, error) {
@@ -516,7 +525,9 @@ func (s *Store) runPendingCancel(ctx context.Context, provider Provider, only st
 		cancelErr = cancelAndRefundRenewals(ctx, provider, subscriptionID, createdAt)
 	}
 	if cancelErr != nil {
-		if refund && (refusedForGood(cancelErr) || now.Sub(createdAt) > withdrawalAlertAfter) {
+		if refund && errors.Is(cancelErr, errCancelNotConfirmed) && now.Sub(createdAt) > withdrawalAlertAfter {
+			slog.Error("Sesame billing has not managed to cancel a purchase it refused or could not bind for over three days. Cancel the subscription in the Stripe dashboard first, then the queue refunds it", "count", 1)
+		} else if refund && (refusedForGood(cancelErr) || now.Sub(createdAt) > withdrawalAlertAfter) {
 			slog.Error("Sesame billing keeps retrying a refund of a purchase it refused or could not bind, which the provider refused or which is over three days old. Refund the payment in the Stripe dashboard, which closes it on the next try, and never send the money another way", "error", SafeError(cancelErr))
 		}
 		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
@@ -667,7 +678,7 @@ func (s *Store) addRefusal(ctx context.Context, accountID string, state *PlanSta
 		FROM sesame_billing_refusals AS refusal
 		LEFT JOIN sesame_billing_pending_cancels AS pending ON pending.provider_subscription_id = refusal.provider_subscription_id
 		WHERE refusal.account_id = $1 AND refusal.livemode = $2 AND refusal.created_at > $3
-			AND NOT EXISTS (SELECT 1 FROM sesame_billing_checkouts AS checkout WHERE checkout.account_id = $1 AND checkout.created_at > refusal.created_at)
+			AND NOT EXISTS (SELECT 1 FROM sesame_billing_checkout_generations AS checkout WHERE checkout.account_id = $1 AND checkout.last_checkout_at > refusal.created_at)
 			AND NOT EXISTS (SELECT 1 FROM sesame_billing_subscriptions AS subscription WHERE subscription.account_id = $1 AND subscription.livemode = $2 AND subscription.updated_at > refusal.created_at)
 		ORDER BY refusal.created_at DESC
 		LIMIT 1

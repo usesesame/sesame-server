@@ -373,8 +373,8 @@ func TestAnOrphanEventLeavesAQueuedRefundToTheQueue(t *testing.T) {
 	}
 	env.provider.failCancel = false
 	refunds, cancels := len(env.provider.refunds), env.provider.cancelCount("sub_refused_deleted")
-	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_refused_deleted", Type: "customer.subscription.updated", SubscriptionID: "sub_refused_deleted"}); err != nil {
-		t.Fatal(err)
+	if result, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_refused_deleted", Type: "customer.subscription.updated", SubscriptionID: "sub_refused_deleted"}); err != nil || result.Outcome != OutcomeIgnored {
+		t.Fatalf("an event for a refused purchase of a deleted account = %+v %v", result, err)
 	}
 	if len(env.provider.refunds) != refunds || env.provider.cancelCount("sub_refused_deleted") != cancels {
 		t.Fatalf("an orphan event moved money for a refund the queue owns")
@@ -392,5 +392,82 @@ func TestTheRefusingEventMovesNoMoneyInsideItsTransaction(t *testing.T) {
 	}
 	if len(env.provider.cancels) != 0 || len(env.provider.refunds) != 0 {
 		t.Fatalf("the refusing event called Stripe while it held its locks")
+	}
+}
+
+func TestAnAbandonedCheckoutIsNeitherBoundNorRefused(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("eu-buyer-abandoned")
+	view := env.paidView(account, "sub_abandoned")
+	view.Status = StatusIncompleteExpired
+	env.provider.set(view)
+	env.provider.mu.Lock()
+	env.provider.sessionStatus = map[string]string{"cs_auto_sub_abandoned": SessionExpired}
+	env.provider.mu.Unlock()
+	result, err := env.handle(Event{ID: "evt_abandoned", Type: "customer.subscription.deleted", SubscriptionID: "sub_abandoned"})
+	if err != nil || result.Outcome != OutcomeIgnored || env.bound("sub_abandoned") || env.count(`SELECT COUNT(*) FROM sesame_billing_refusals`) != 0 {
+		t.Fatalf("an abandoned checkout = %+v %v", result, err)
+	}
+	live := env.account("outside-eu-expired-live")
+	env.paidView(live, "sub_expired_live")
+	env.provider.mu.Lock()
+	env.provider.sessionStatus["cs_auto_sub_expired_live"] = SessionExpired
+	env.provider.mu.Unlock()
+	if result, err := env.handle(Event{ID: "evt_expired_live", Type: "customer.subscription.updated", SubscriptionID: "sub_expired_live"}); err != nil || result.Rejection != RejectedOutsideEU {
+		t.Fatalf("a live subscription behind an expired session with no country = %+v %v", result, err)
+	}
+}
+
+func TestAStuckCancelIsReportedAsACancelNotARefund(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-stuck-cancel")
+	env.provider.failCancel = true
+	env.refuse(account, "sub_stuck_cancel")
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	env.store.now = func() time.Time { return time.Now().UTC().Add(4 * 24 * time.Hour) }
+	if _, err := env.store.RunPendingCancels(context.Background(), env.provider, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(captured.Bytes(), []byte("Cancel the subscription in the Stripe dashboard first")) || bytes.Contains(captured.Bytes(), []byte("Refund the payment in the Stripe dashboard")) {
+		t.Fatalf("a stuck cancel was reported as %s", captured.String())
+	}
+}
+
+func TestAnExpiredNewerCheckoutStillHidesTheOldRefusal(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-retry-abandoned")
+	env.refuse(account, "sub_retry_abandoned")
+	if err := env.store.RecordCheckout(context.Background(), "fake", account, "cs_retry_abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`DELETE FROM sesame_billing_checkouts WHERE provider_session_id = 'cs_retry_abandoned'`); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := env.store.PlanState(context.Background(), account); state.RefusedAt != nil {
+		t.Fatalf("the old refusal came back after the newer checkout expired")
+	}
+}
+
+func TestLaterEventsNeverCutTheBackoffShort(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-backoff")
+	env.provider.failLatest = true
+	env.refuse(account, "sub_backoff")
+	var due time.Time
+	if err := env.db.QueryRow(`SELECT next_attempt_at FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_backoff'`).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.handle(Event{ID: "evt_backoff_later", Type: "invoice.updated", SubscriptionID: "sub_backoff"}); err != nil {
+		t.Fatal(err)
+	}
+	var after time.Time
+	if err := env.db.QueryRow(`SELECT next_attempt_at FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_backoff'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !after.Equal(due) {
+		t.Fatalf("a later event moved the next try from %v to %v", due, after)
 	}
 }

@@ -184,7 +184,7 @@ func TestTwoPaidCheckoutsLeaveOneLiveSubscription(t *testing.T) {
 	env := newBillingEnv(t)
 	account, session := env.verifiedAccount("billing-http-twice")
 	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
-	if _, err := env.db.ExecContext(context.Background(), `INSERT INTO sesame_billing_checkout_generations (account_id, generation) VALUES ($1, 1)`, account.id); err != nil {
+	if _, err := env.db.ExecContext(context.Background(), `INSERT INTO sesame_billing_checkout_generations (account_id, generation) VALUES ($1, 1) ON CONFLICT (account_id) DO UPDATE SET generation = sesame_billing_checkout_generations.generation + 1`, account.id); err != nil {
 		t.Fatal(err)
 	}
 	second := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})

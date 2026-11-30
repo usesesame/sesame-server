@@ -56,7 +56,7 @@ type Provider interface {
 	CancelSubscription(context.Context, string) (SubscriptionView, error)
 	RefundLatestPayment(context.Context, string) error
 	ExpireCheckoutSession(context.Context, string) error
-	CheckoutCountry(context.Context, string) (string, bool, error)
+	CheckoutCountry(context.Context, string) (string, string, error)
 	RefundInvoicesPaidSince(context.Context, string, time.Time) error
 	ListSubscriptions(context.Context, string, string) ([]ListedSubscription, string, error)
 	CheckoutSessionOf(context.Context, string) (string, error)
@@ -139,6 +139,16 @@ var euCountries = map[string]bool{
 	"AT": true, "BE": true, "BG": true, "CY": true, "CZ": true, "DE": true, "DK": true, "EE": true, "ES": true,
 	"FI": true, "FR": true, "GR": true, "HR": true, "HU": true, "IE": true, "IT": true, "LT": true, "LU": true,
 	"LV": true, "MT": true, "NL": true, "PL": true, "PT": true, "RO": true, "SE": true, "SI": true, "SK": true,
+}
+
+const (
+	SessionComplete = "complete"
+	SessionExpired  = "expired"
+	SessionMissing  = "missing"
+)
+
+func sessionDecided(status string, view SubscriptionView) bool {
+	return status == SessionComplete || ((status == SessionExpired || status == SessionMissing) && live(view.Status))
 }
 
 func SellsTo(country string) bool {

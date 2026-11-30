@@ -51,7 +51,7 @@ func (p budgetedProvider) RefundInvoicesPaidSince(_ context.Context, id string, 
 	return p.inner.RefundInvoicesPaidSince(p.budget, id, since)
 }
 
-func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, bool, error) {
+func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, string, error) {
 	return p.inner.CheckoutCountry(p.budget, id)
 }
 
@@ -406,7 +406,10 @@ func (a *api) stripeWebhook(response http.ResponseWriter, request *http.Request)
 		logger.Warn("Sesame billing rejected a Stripe event", "type", event.Type, "reason", string(result.Rejection))
 	}
 	if result.Queued != "" {
-		if err := a.config.Billing.FinishQueued(request.Context(), budgetedProvider{inner: a.config.Stripe, budget: budget}, result.Queued); err != nil {
+		finishBudget, cancelFinish := context.WithTimeout(request.Context(), webhookStripeBudget)
+		err := a.config.Billing.FinishQueued(request.Context(), budgetedProvider{inner: a.config.Stripe, budget: finishBudget}, result.Queued)
+		cancelFinish()
+		if open, openErr := a.config.Billing.QueuedOpen(request.Context(), result.Queued); err != nil || openErr != nil || open {
 			logger.Warn("Sesame billing left a refused purchase for the pending cancel queue", "error", billing.SafeError(err))
 		}
 	}

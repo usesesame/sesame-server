@@ -6,3 +6,5 @@ CREATE TABLE IF NOT EXISTS sesame_billing_refusals (
 );
 
 CREATE INDEX IF NOT EXISTS sesame_billing_refusals_account_idx ON sesame_billing_refusals(account_id, created_at);
+
+ALTER TABLE sesame_billing_checkout_generations ADD COLUMN IF NOT EXISTS last_checkout_at TIMESTAMPTZ;

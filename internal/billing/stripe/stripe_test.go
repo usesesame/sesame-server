@@ -824,17 +824,10 @@ func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.
 		return 404, `{"error":{"code":"resource_missing"}}`
 	})
 	client := testClient(t, server)
-	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_open"); err != nil || complete || country != "" {
-		t.Fatalf("an open session = %q %t %v", country, complete, err)
-	}
-	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_done"); err != nil || !complete || country != "LT" {
-		t.Fatalf("a complete session = %q %t %v", country, complete, err)
-	}
-	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_expired"); err != nil || !complete || country != "" {
-		t.Fatalf("an expired session = %q %t %v", country, complete, err)
-	}
-	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_gone"); err != nil || !complete || country != "" {
-		t.Fatalf("a session Stripe does not have = %q %t %v", country, complete, err)
+	for session, want := range map[string][2]string{"cs_open": {"", "open"}, "cs_done": {"LT", "complete"}, "cs_expired": {"", "expired"}, "cs_gone": {"", "missing"}} {
+		if country, status, err := client.CheckoutCountry(context.Background(), session); err != nil || country != want[0] || status != want[1] {
+			t.Fatalf("%s = %q %q %v", session, country, status, err)
+		}
 	}
 	if _, _, err := client.CheckoutCountry(context.Background(), "cs_live"); err == nil {
 		t.Fatalf("a live session was read by a test server")
