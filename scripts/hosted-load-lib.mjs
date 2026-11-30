@@ -47,7 +47,7 @@ export class Recorder {
   }
 
   begin(now) {
-    this.started ??= now
+    this.started = this.started === null ? now : Math.min(this.started, now)
   }
 
   record(group, status, milliseconds, now) {
@@ -59,7 +59,7 @@ export class Recorder {
     this.statuses.set(key, (this.statuses.get(key) ?? 0) + 1)
   }
 
-  summary() {
+  summary(span = null) {
     const groups = {}
     let total = 0
     for (const [group, values] of [...this.samples].sort(([left], [right]) => left.localeCompare(right))) {
@@ -79,7 +79,9 @@ export class Recorder {
         statuses,
       }
     }
-    const seconds = this.started === null ? 0 : Math.max(0.001, (this.ended - this.started) / 1000)
+    const from = span ? span.from : this.started
+    const to = span ? span.to : this.ended
+    const seconds = from === null || total === 0 && !span ? 0 : Math.max(0.001, (to - from) / 1000)
     return { requests: total, seconds: round(seconds), perSecond: seconds === 0 ? 0 : round(total / seconds), groups }
   }
 }
@@ -134,7 +136,13 @@ export function markdownReport(result) {
       lines.push(`| ${group} | ${details.requests} | ${details.p50} | ${details.p95} | ${details.p99} | ${details.max} | ${statuses} |`)
     }
     lines.push('')
-    if (phase.server) lines.push(`API peak resident memory ${phase.server.peakRssMiB} MiB. Database peak ${phase.server.peakActive} active connections and ${phase.server.peakLockWaits} waiting on a lock. ${phase.server.rollbacks} transactions rolled back and ${phase.server.deadlocks} deadlocks.`, '')
+    if (phase.server) {
+      const memory = phase.server.peakRssMiB === null ? 'API memory was not measured.' : `API peak resident memory ${phase.server.peakRssMiB} MiB.`
+      const database = phase.server.peakActive === null
+        ? 'The database was not measured.'
+        : `Database peak ${phase.server.peakActive} active connections and ${phase.server.peakLockWaits} waiting on a lock. ${phase.server.rollbacks} transactions rolled back and ${phase.server.deadlocks} deadlocks.`
+      lines.push(`${memory} ${database}`, '')
+    }
     lines.push(phase.problems.length === 0 ? 'No unexpected status.' : `Unexpected: ${phase.problems.join('; ')}.`, '')
   }
   return `${lines.join('\n')}\n`

@@ -160,12 +160,16 @@ async function paced(rate, seconds, task) {
     running.push(task(index))
   }
   await Promise.all(running)
+  const remaining = started + seconds * 1000 - performance.now()
+  if (remaining > 0) await sleep(remaining)
 }
 
 function startSampler(stack, binaries) {
-  const child = spawn(binaries.pgsample, [], { env: { ...process.env, DATABASE_URL: stack.databaseUrl() }, stdio: ['ignore', 'pipe', 'ignore'] })
+  const child = spawn(binaries.pgsample, [], { env: { ...process.env, DATABASE_URL: stack.databaseUrl() }, stdio: ['ignore', 'pipe', 'pipe'] })
   let buffer = ''
+  let errors = ''
   const samples = []
+  child.stderr.on('data', (chunk) => { errors = `${errors}${chunk}`.slice(-2000) })
   child.stdout.on('data', (chunk) => {
     buffer += chunk
     for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
@@ -179,6 +183,9 @@ function startSampler(stack, binaries) {
       const from = samples.length
       return () => samples.slice(Math.max(0, from - 1))
     },
+    lastError() {
+      return errors.trim().split('\n').pop() ?? ''
+    },
     stop() {
       child.kill('SIGTERM')
     },
@@ -186,7 +193,12 @@ function startSampler(stack, binaries) {
 }
 
 function residentMiB(pid) {
-  const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+  let status
+  try {
+    status = readFileSync(`/proc/${pid}/status`, 'utf8')
+  } catch {
+    return null
+  }
   const match = status.match(/^VmRSS:\s+(\d+) kB/m)
   return match ? Math.round(Number(match[1]) / 1024) : null
 }
@@ -195,28 +207,37 @@ async function measure(stack, sampler, name, description, allowed, run) {
   const recorder = new Recorder()
   const read = sampler.window()
   let peakRss = residentMiB(stack.servers[0].pid)
-  const watcher = setInterval(() => { peakRss = Math.max(peakRss, residentMiB(stack.servers[0].pid) ?? 0) }, 200)
+  const watcher = setInterval(() => {
+    const current = residentMiB(stack.servers[0].pid)
+    if (current !== null) peakRss = Math.max(peakRss ?? 0, current)
+  }, 200)
+  const from = performance.now()
   try {
     await run(recorder)
   } finally {
     clearInterval(watcher)
   }
+  const to = performance.now()
   await sleep(1200)
   const samples = read()
   const first = samples[0]
   const last = samples.at(-1)
-  const summary = recorder.summary()
+  const summary = recorder.summary({ from, to })
+  const problems = unexpectedStatuses(summary, allowed)
+  const measured = samples.length >= 2
+  if (!measured) problems.push(`the database was not sampled during the phase${sampler.lastError() ? ` (${sampler.lastError()})` : ''}`)
+  if (peakRss === null) problems.push('the API memory could not be read during the phase')
   return {
     name,
     description,
     summary,
-    problems: unexpectedStatuses(summary, allowed),
+    problems,
     server: {
       peakRssMiB: peakRss,
-      peakActive: Math.max(0, ...samples.map((sample) => sample.active)),
-      peakLockWaits: Math.max(0, ...samples.map((sample) => sample.lockWaits)),
-      rollbacks: first && last ? last.xactRollback - first.xactRollback : null,
-      deadlocks: first && last ? last.deadlocks - first.deadlocks : null,
+      peakActive: measured ? Math.max(...samples.map((sample) => sample.active)) : null,
+      peakLockWaits: measured ? Math.max(...samples.map((sample) => sample.lockWaits)) : null,
+      rollbacks: measured ? last.xactRollback - first.xactRollback : null,
+      deadlocks: measured ? last.deadlocks - first.deadlocks : null,
     },
   }
 }
@@ -271,12 +292,31 @@ async function main(options, report) {
         const deadline = performance.now() + options.seconds * 1000
         const bytes = Math.floor(options['upload-mib'] * 1024 * 1024)
         let nextUploader = 0
+        const uploading = new Set()
+        const idleAccount = () => {
+          for (let step = 0; step < accounts.length; step += 1) {
+            const account = accounts[(nextUploader + step) % accounts.length]
+            if (!uploading.has(account)) {
+              nextUploader += step + 1
+              return account
+            }
+          }
+          return null
+        }
         await Promise.all([
           ...Array.from({ length: options.uploads }, async () => {
             while (performance.now() < deadline) {
-              const account = accounts[nextUploader % accounts.length]
-              nextUploader += 1
-              await timed(recorder, 'upload', () => upload(stack, account, randomBytes(bytes)))
+              const account = idleAccount()
+              if (account === null) {
+                await sleep(50)
+                continue
+              }
+              uploading.add(account)
+              try {
+                await timed(recorder, 'upload', () => upload(stack, account, randomBytes(bytes)))
+              } finally {
+                uploading.delete(account)
+              }
             }
           }),
           paced(baseRate, options.seconds, (index) => poll(stack, accounts[(index + options.uploads) % accounts.length], recorder)),
