@@ -320,7 +320,7 @@ func (a *api) recordWithdrawal(ctx context.Context, user accounts.User) (billing
 			return err
 		}
 		if a.config.Admin != nil {
-			if err := a.config.Admin.EndRefundKeepLicencesTx(ctx, tx, user.ID); err != nil {
+			if err := a.config.Admin.EndRefundLicencesTx(ctx, tx, user.ID); err != nil {
 				return err
 			}
 		}

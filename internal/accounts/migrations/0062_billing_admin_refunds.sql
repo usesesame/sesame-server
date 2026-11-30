@@ -5,8 +5,6 @@ CREATE TABLE IF NOT EXISTS sesame_billing_admin_refunds (
   action TEXT NOT NULL CHECK (action IN ('refund_keep', 'refund_end')),
   amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
   currency TEXT NOT NULL CHECK (currency ~ '^[a-z]{3}$'),
-  kept_licence_id TEXT,
-  kept_previous_end TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -21,3 +19,6 @@ ALTER TABLE sesame_email_outbox ADD CONSTRAINT sesame_email_outbox_kind_check CH
     'support-receipt', 'support-staff-notify',
     'billing-withdrawal', 'billing-refund'
 ));
+
+ALTER TABLE sesame_licences DROP CONSTRAINT IF EXISTS sesame_licences_source_check;
+ALTER TABLE sesame_licences ADD CONSTRAINT sesame_licences_source_check CHECK (source IN ('manual', 'billing', 'refund'));

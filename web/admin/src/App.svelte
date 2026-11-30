@@ -13,8 +13,8 @@
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
   type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean }
-  type RefundPreview = { payment: { invoiceId: string; status: string; amountMinor: number; refundableMinor: number; currency: string; paidAt?: string; disputed: boolean; alreadyRefunded: boolean }; periodEnd?: string; withdrawn: boolean; canKeepSync: boolean }
-  type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string; keepNoEnd?: boolean } }
+  type RefundPreview = { payment: { invoiceId: string; status: string; amountMinor: number; refundableMinor: number; currency: string; paidAt?: string; disputed: boolean; alreadyRefunded: boolean; refundablePayments: number }; periodEnd?: string; withdrawn: boolean; canKeepSync: boolean }
+  type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string } }
   const pageNames: Record<Page, string> = { overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases', plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System' }
   const roles: Role[] = ['super', 'support', 'ops', 'billing', 'readonly']
   let me: AdminAccount | null = null
@@ -457,6 +457,8 @@
     if (preview.withdrawn) return 'The person withdrew from this purchase, and the withdrawal refunds every payment.'
     if (payment.alreadyRefunded) return 'This payment was already refunded from the console.'
     if (payment.status !== 'paid' || payment.amountMinor <= 0) return 'The latest invoice has no payment to refund.'
+    if (payment.refundablePayments === 0) return 'The latest invoice has no payment Stripe can refund.'
+    if (payment.refundablePayments > 1) return 'This invoice was paid in more than one part, so refund it in the Stripe dashboard.'
     if (payment.disputed) return 'This payment is disputed, so it is returned through the dispute.'
     if (payment.refundableMinor <= 0) return 'Stripe shows this payment as refunded already.'
     return ''
@@ -469,9 +471,10 @@
   }
 
   function refundSentence(answer: RefundAnswer['refund']) {
+    if (answer.alreadyRefunded && answer.refundPending) return 'That payment is already being refunded, so nothing changed.'
     if (answer.alreadyRefunded) return 'That payment was already refunded, so nothing changed.'
     const amount = formatMinorAmount(answer.amountMinor, answer.currency)
-    const sync = answer.action !== 'refund_keep' ? 'Sync ends when Stripe confirms the cancel.' : answer.keepUntil ? `Sync keeps working until ${date(answer.keepUntil)}.` : 'Sync keeps working with no end date.'
+    const sync = answer.action !== 'refund_keep' ? 'The plan ends when Stripe confirms the cancel.' : `Sync keeps working until ${date(answer.keepUntil)}.`
     return answer.refundPending
       ? `The refund of ${amount} is recorded, and Sesame keeps asking Stripe until it goes through. ${sync}`
       : `Refunded ${amount}. ${sync}`
@@ -977,7 +980,7 @@
             <h3>Sync licences</h3>
             {#if selectedUser.licences?.length}
               {#each selectedUser.licences as licence (licence.id)}
-                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
+                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : licence.source === 'refund' ? 'Kept after a refund' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
               {/each}
             {:else}<p class="empty">No Sync licences.</p>{/if}
             {#if canWriteLicences}
@@ -1005,7 +1008,7 @@
                 <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason.trim() !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
                   <fieldset class="confirm-field refund-choice">
                     <legend>Sync after the refund</legend>
-                    <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has ended'}</label>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
                     <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End Sync now</label>
                   </fieldset>
                   <label class="confirm-field">Reason, shown only to staff<input bind:value={refundReason} maxlength="200" /></label>

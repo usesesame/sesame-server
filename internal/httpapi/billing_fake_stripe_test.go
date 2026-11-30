@@ -111,6 +111,7 @@ type fakeStripe struct {
 	refundKeys          map[string]bool
 	refundedOutside     map[string]int64
 	noPayments          map[string]bool
+	splitPayments       map[string]bool
 	keyRefused          atomic.Bool
 	disputedIntents     map[string]bool
 	sessionOf           map[string]string
@@ -363,6 +364,8 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
 	case request.Method == http.MethodGet && path == "/v1/invoices":
 		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
+	case path == "/v1/invoice_payments" && f.splitPayments[form.Get("invoice")]:
+		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_a"}},{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_b"}}]}`, form.Get("invoice"), form.Get("invoice")))
 	case path == "/v1/invoice_payments" && f.noPayments[form.Get("invoice")]:
 		f.write(response, 200, `{"object":"list","data":[]}`)
 	case path == "/v1/invoice_payments" && form.Get("invoice") != "":

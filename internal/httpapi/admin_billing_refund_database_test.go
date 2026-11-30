@@ -78,14 +78,24 @@ func (e *billingEnv) refundEmails(accountID string) int {
 	return e.count(`SELECT COUNT(*) FROM sesame_email_outbox WHERE kind = 'billing-refund' AND to_email = (SELECT email FROM sesame_accounts WHERE id = $1)`, accountID)
 }
 
-func (e *billingEnv) manualLicenceEnd(accountID string) (bool, *time.Time) {
+func (e *billingEnv) licenceEnd(accountID, source string) (bool, *time.Time) {
 	e.t.Helper()
 	var expires *time.Time
-	err := e.db.QueryRowContext(context.Background(), `SELECT expires_at FROM sesame_licences WHERE account_id = $1 AND source = 'manual' AND status = 'active'`, accountID).Scan(&expires)
+	err := e.db.QueryRowContext(context.Background(), `SELECT expires_at FROM sesame_licences WHERE account_id = $1 AND source = $2 AND status = 'active'`, accountID, source).Scan(&expires)
 	if err != nil {
 		return false, nil
 	}
 	return true, expires
+}
+
+func (e *billingEnv) manualLicenceEnd(accountID string) (bool, *time.Time) {
+	e.t.Helper()
+	return e.licenceEnd(accountID, "manual")
+}
+
+func (e *billingEnv) refundLicenceEnd(accountID string) (bool, *time.Time) {
+	e.t.Helper()
+	return e.licenceEnd(accountID, "refund")
 }
 
 func decodeRefund(t *testing.T, recorder *httptest.ResponseRecorder) refundAnswer {
@@ -159,16 +169,16 @@ func TestAnAdminRefundCanKeepSyncUntilThePaidPeriodEnds(t *testing.T) {
 	if hook := env.webhook("evt_refund_keep_cancel", "customer.subscription.deleted", "subscription", "sub_refund_keep", "", time.Now()); hook.Code != http.StatusOK || !env.canUpload(account) {
 		t.Fatalf("Sync stopped although it was kept until the paid period ends")
 	}
-	live, end := env.manualLicenceEnd(account.id)
+	live, end := env.refundLicenceEnd(account.id)
 	if !live || end == nil || end.Before(time.Now().Add(29*24*time.Hour)) {
-		t.Fatalf("the manual licence ends at %v", end)
+		t.Fatalf("the licence kept by the refund ends at %v", end)
 	}
 	if email := sender.sent[len(sender.sent)-1]; !strings.Contains(email.Body, "keeps working until") {
 		t.Fatalf("the keep email = %s", email.Body)
 	}
 }
 
-func TestKeepingSyncNeverShortensAManualLicence(t *testing.T) {
+func TestKeepingSyncNeverTouchesAManualGrant(t *testing.T) {
 	env, admin := refundEnv(t, &transactionalRecordingSender{})
 	account, session := env.verifiedAccount("billing-refund-longer-licence")
 	env.subscribeAt(account, session, "sub_refund_longer", time.Now().UTC().Add(-30*24*time.Hour))
@@ -176,14 +186,17 @@ func TestKeepingSyncNeverShortensAManualLicence(t *testing.T) {
 		t.Fatalf("grant = %d %s", granted.Code, granted.Body.String())
 	}
 	done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Goodwill"})
-	if done.Code != http.StatusOK || !strings.Contains(done.Body.String(), `"keepNoEnd":true`) || strings.Contains(done.Body.String(), "keepUntil") {
-		t.Fatalf("the answer for an open-ended licence = %d %s", done.Code, done.Body.String())
+	if done.Code != http.StatusOK || decodeRefund(t, done).Refund.KeepUntil == nil {
+		t.Fatalf("refund and keep = %d %s", done.Code, done.Body.String())
 	}
 	if live, end := env.manualLicenceEnd(account.id); !live || end != nil {
-		t.Fatalf("an open-ended manual licence was given the end %v", end)
+		t.Fatalf("the open-ended manual grant was changed to live=%t until %v", live, end)
 	}
-	if email := env.lastRefundEmail(account.id); strings.Contains(email, "until") || !strings.Contains(email, "keeps working") {
-		t.Fatalf("the email for an open-ended licence = %s", email)
+	if live, end := env.refundLicenceEnd(account.id); !live || end == nil {
+		t.Fatalf("the refund kept no licence of its own")
+	}
+	if email := env.lastRefundEmail(account.id); !strings.Contains(email, "keeps working until") {
+		t.Fatalf("the email = %s", email)
 	}
 }
 
@@ -323,8 +336,8 @@ func TestAnAdminRefundThatCannotQueueItsEmailChangesNothing(t *testing.T) {
 	if env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 || env.refundAudits(account.id) != 0 || env.count(`SELECT COUNT(*) FROM sesame_billing_admin_refunds`) != 0 || env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels`) != 0 {
 		t.Fatalf("a rolled back refund left something behind")
 	}
-	if live, _ := env.manualLicenceEnd(account.id); live {
-		t.Fatalf("a rolled back refund left a manual licence")
+	if live, _ := env.refundLicenceEnd(account.id); live {
+		t.Fatalf("a rolled back refund left a licence")
 	}
 }
 
@@ -365,13 +378,13 @@ func TestAWithdrawalAfterAnAdminRefundNeverPaysTheSamePaymentTwice(t *testing.T)
 	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
 		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
 	}
-	if live, _ := env.manualLicenceEnd(account.id); !live {
-		t.Fatalf("refund and keep left no manual licence")
+	if live, _ := env.refundLicenceEnd(account.id); !live {
+		t.Fatalf("refund and keep left no licence")
 	}
 	if withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil); withdrawn.Code != http.StatusAccepted {
 		t.Fatalf("withdraw after an admin refund = %d %s", withdrawn.Code, withdrawn.Body.String())
 	}
-	if live, _ := env.manualLicenceEnd(account.id); live {
+	if live, _ := env.refundLicenceEnd(account.id); live {
 		t.Fatalf("the licence kept by the refund outlived the withdrawal that says Sync stops")
 	}
 	if env.stripe.refundCount("pi_for_in_refund_then_withdraw") != 1 {
@@ -473,8 +486,8 @@ func TestAPaymentRefundedOrDisputedInStripeIsNotRefundedAgain(t *testing.T) {
 	if refused := env.refund(admin, disputed.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_disputed") {
 		t.Fatalf("a disputed payment = %d %s", refused.Code, refused.Body.String())
 	}
-	if live, _ := env.manualLicenceEnd(full.id); live {
-		t.Fatalf("a refused refund granted a manual licence")
+	if live, _ := env.refundLicenceEnd(full.id); live {
+		t.Fatalf("a refused refund kept a licence")
 	}
 	done := env.refund(admin, partial.id, map[string]string{"action": "refund_end", "reason": "Fictional"})
 	if done.Code != http.StatusOK || decodeRefund(t, done).Refund.AmountMinor != 600 || !strings.Contains(env.lastRefundEmail(partial.id), "6.00 EUR") {
@@ -493,7 +506,7 @@ func TestKeepingSyncUsesThePeriodStripeReportsNow(t *testing.T) {
 	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
 		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
 	}
-	if _, end := env.manualLicenceEnd(account.id); end == nil || !end.Equal(later) {
+	if _, end := env.refundLicenceEnd(account.id); end == nil || !end.Equal(later) {
 		t.Fatalf("the kept licence ends at %v, want the period Stripe reports, %v", end, later)
 	}
 }
@@ -524,25 +537,62 @@ func TestThePreviewNeedsThePermissionAndReportsMissingSubscriptions(t *testing.T
 	}
 }
 
-func TestAWithdrawalAfterARefundThatExtendedAGrantRestoresTheGrant(t *testing.T) {
+func TestAWithdrawalEndsOnlyTheLicenceARefundKept(t *testing.T) {
 	env, admin := refundEnv(t, &transactionalRecordingSender{})
-	account, session := env.verifiedAccount("billing-refund-extended-grant")
-	env.subscribeAt(account, session, "sub_refund_extended", time.Now().UTC().Add(-time.Hour))
-	grantEnd := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
-	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{"expiresAt": grantEnd}); granted.Code != http.StatusNoContent {
+	account, session := env.verifiedAccount("billing-refund-grant-kept")
+	env.subscribeAt(account, session, "sub_refund_grant_kept", time.Now().UTC().Add(-time.Hour))
+	first := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{"expiresAt": first}); granted.Code != http.StatusNoContent {
 		t.Fatalf("grant = %d %s", granted.Code, granted.Body.String())
 	}
 	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
 		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
 	}
-	if _, end := env.manualLicenceEnd(account.id); end == nil || !end.After(grantEnd) {
-		t.Fatalf("the refund did not extend the grant: %v", end)
+	if _, end := env.manualLicenceEnd(account.id); end == nil || !end.Equal(first) {
+		t.Fatalf("the refund changed the admin grant to %v", end)
+	}
+	second := time.Now().UTC().Add(40 * 24 * time.Hour).Truncate(time.Second)
+	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{"expiresAt": second}); granted.Code != http.StatusNoContent {
+		t.Fatalf("second grant = %d %s", granted.Code, granted.Body.String())
 	}
 	if withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil); withdrawn.Code != http.StatusAccepted {
 		t.Fatalf("withdraw = %d %s", withdrawn.Code, withdrawn.Body.String())
 	}
-	if live, end := env.manualLicenceEnd(account.id); !live || end == nil || !end.Equal(grantEnd) {
-		t.Fatalf("after the withdrawal the grant is live=%t until %v, want its own end %v", live, end, grantEnd)
+	if live, end := env.manualLicenceEnd(account.id); !live || end == nil || !end.Equal(second) {
+		t.Fatalf("after the withdrawal the admin grant is live=%t until %v, want %v", live, end, second)
+	}
+	if live, _ := env.refundLicenceEnd(account.id); live {
+		t.Fatalf("the licence the refund kept outlived the withdrawal")
+	}
+}
+
+func TestRefundAndEndLeavesAnAdminGrantAndSaysThePlanEnded(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-end-grant")
+	env.subscribeAt(account, session, "sub_refund_end_grant", time.Now().UTC().Add(-30*24*time.Hour))
+	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{}); granted.Code != http.StatusNoContent {
+		t.Fatalf("grant = %d %s", granted.Code, granted.Body.String())
+	}
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	if live, _ := env.manualLicenceEnd(account.id); !live {
+		t.Fatalf("refund and end revoked an admin grant")
+	}
+	if email := env.lastRefundEmail(account.id); strings.Contains(email, "Sync has ended") || !strings.Contains(email, "plan has ended") {
+		t.Fatalf("the email claims more than the refund did: %s", email)
+	}
+}
+
+func TestAnInvoicePaidInSeveralPartsIsLeftToStripe(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-split")
+	env.subscribeAt(account, session, "sub_refund_split", time.Now().UTC().Add(-30*24*time.Hour))
+	env.stripe.mu.Lock()
+	env.stripe.splitPayments = map[string]bool{"in_refund_split": true}
+	env.stripe.mu.Unlock()
+	if refused := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_split_payment") {
+		t.Fatalf("a split invoice = %d %s", refused.Code, refused.Body.String())
 	}
 }
 
@@ -601,5 +651,24 @@ func TestAStripeKeyThatMayNotReadPaymentsIsNamed(t *testing.T) {
 	env.stripe.keyRefused.Store(true)
 	if refused := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil); refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "billing_key_refused") {
 		t.Fatalf("a restricted key = %d %s", refused.Code, refused.Body.String())
+	}
+}
+
+func TestRefundAndEndRevokesTheLicenceAnEarlierRefundKept(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-keep-then-end")
+	env.subscribeAt(account, session, "sub_keep_then_end_a", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("first refund = %d %s", done.Code, done.Body.String())
+	}
+	if hook := env.webhook("evt_keep_then_end_a", "customer.subscription.deleted", "subscription", "sub_keep_then_end_a", "", time.Now()); hook.Code != http.StatusOK {
+		t.Fatalf("webhook = %d", hook.Code)
+	}
+	env.subscribeAt(account, session, "sub_keep_then_end_b", time.Now().UTC().Add(-time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("second refund = %d %s", done.Code, done.Body.String())
+	}
+	if live, _ := env.refundLicenceEnd(account.id); live {
+		t.Fatalf("refund and end left the licence an earlier refund kept")
 	}
 }

@@ -20,7 +20,7 @@ function admin(role: Role, permissions: Permission[]): AdminAccount {
 
 const person: User = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 
-const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false }, periodEnd: '2027-11-02T10:00:00Z', withdrawn: false, canKeepSync: true }
+const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false, refundablePayments: 1 }, periodEnd: '2027-11-02T10:00:00Z', withdrawn: false, canKeepSync: true }
 
 function mockApp(me: AdminAccount, billing = true, payment: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
   api.request.mockImplementation(async (path: string) => {
@@ -62,7 +62,7 @@ test('a refund needs a reason, offers both choices and sends the one picked', as
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
   await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/billing/refund', 'POST', { action: 'refund_end', reason: 'Charged twice', invoiceId: 'in_fictional0001' }))
-  expect(await screen.findByText('Refunded 10.00 EUR. Sync ends when Stripe confirms the cancel.')).toBeTruthy()
+  expect(await screen.findByText('Refunded 10.00 EUR. The plan ends when Stripe confirms the cancel.')).toBeTruthy()
 })
 
 test('a second click and a refund still waiting on Stripe each say so', async () => {
@@ -70,7 +70,8 @@ test('a second click and a refund still waiting on Stripe each say so', async ()
   const detail = await openUser()
   for (const [answer, sentence] of [
     [{ action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: true, refundPending: false }, 'That payment was already refunded, so nothing changed.'],
-    [{ action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: true }, 'The refund of 10.00 EUR is recorded, and Sesame keeps asking Stripe until it goes through. Sync ends when Stripe confirms the cancel.'],
+    [{ action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: true }, 'The refund of 10.00 EUR is recorded, and Sesame keeps asking Stripe until it goes through. The plan ends when Stripe confirms the cancel.'],
+    [{ action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: true, refundPending: true }, 'That payment is already being refunded, so nothing changed.'],
   ] as const) {
     api.mutate.mockResolvedValueOnce({ refund: answer })
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
@@ -102,6 +103,8 @@ test('a payment that cannot be refunded says why and offers no confirmation', as
     [{ alreadyRefunded: true }, 'This payment was already refunded from the console.'],
     [{ disputed: true }, 'This payment is disputed, so it is returned through the dispute.'],
     [{ refundableMinor: 0 }, 'Stripe shows this payment as refunded already.'],
+    [{ refundablePayments: 0 }, 'The latest invoice has no payment Stripe can refund.'],
+    [{ refundablePayments: 2 }, 'This invoice was paid in more than one part, so refund it in the Stripe dashboard.'],
   ] as const) {
     mockApp(admin('billing', ['users:read', 'licences:write']), true, payment)
     const detail = await openUser()
@@ -129,19 +132,22 @@ test('a withdrawn purchase offers no refund, and an ended period offers no keep'
   mockApp(admin('billing', ['users:read', 'licences:write']), true, {}, { canKeepSync: false })
   detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  const keep = await within(detail).findByRole('radio', { name: 'Keep Sync is not possible, because the paid period has ended' }) as HTMLInputElement
+  const keep = await within(detail).findByRole('radio', { name: 'Keep Sync is not possible, because the paid period has no end in the future' }) as HTMLInputElement
   expect(keep.disabled).toBe(true)
 })
 
-test('a licence with no end is reported as having no end', async () => {
+test('a licence kept by a refund is labelled as such', async () => {
   mockApp(admin('billing', ['users:read', 'licences:write']))
-  api.mutate.mockResolvedValue({ refund: { action: 'refund_keep', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false, keepNoEnd: true } })
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin: admin('billing', ['users:read', 'licences:write']), deploymentProfile: 'project', billing: true }
+    if (path === '/v1/admin/overview') return { overview: {} }
+    if (path.startsWith('/v1/admin/users?')) return { users: [person], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: { ...person, licences: [{ id: 'licence-refund', product: 'sync', source: 'refund', status: 'active', issuedAt: '2026-11-20T00:00:00Z', expiresAt: '2027-11-02T10:00:00Z' }] } }
+    return {}
+  })
   const detail = await openUser()
-  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  await fireEvent.click(await within(detail).findByRole('radio', { name: /Keep Sync until/ }))
-  await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'Fictional' } })
-  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
-  expect(await screen.findByText('Refunded 10.00 EUR. Sync keeps working with no end date.')).toBeTruthy()
+  expect(within(detail).getByText('Kept after a refund')).toBeTruthy()
+  expect(within(detail).queryByRole('button', { name: 'End Sync' })).toBeNull()
 })
 
 test('a payment that changed while the form was open is loaded again and the error stays in view', async () => {

@@ -50,7 +50,7 @@ func (e *APIError) SafeDescription() string { return e.Error() }
 
 func PermissionRefused(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusUnauthorized)
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
 }
 
 func (e *APIError) Permanent() bool {

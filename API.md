@@ -900,22 +900,23 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   refund, a pending cancel that cancels the subscription and refunds every
   invoice paid since that payment, the `user.billing.refund` audit entry with
   the action, reason, amount and currency, and the email to the person. With
-  `refund_keep` it also grants or extends a manual Sync licence until the end
-  of the paid period, and never shortens one. It then asks Stripe to cancel and
+  `refund_keep` it also grants or extends a Sync licence of the source
+  `refund` until the end of the paid period, and never shortens it. With
+  `refund_end` it revokes a `refund` licence that an earlier refund kept. It
+  never changes a manual licence an admin granted. It then asks Stripe to cancel and
   refund, and the billing maintenance loop retries until both are done. It
   answers `200` with
-  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?,keepNoEnd?}}`,
-  where `keepNoEnd` means an existing manual licence with no end already keeps
-  Sync. A payment already covered by an earlier refund from the console answers
+  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?}}`.
+  A payment already covered by an earlier refund from the console answers
   the same with `alreadyRefunded:true`, the action and amount of that refund,
   and changes nothing. A payment that is still marked disputed is refused, and
   Stripe keeps that mark after a dispute closes, so such a payment is refunded
   in the Stripe dashboard. A partly
   refunded payment is refunded for what is left, and `amountMinor` names that.
   The audit entry also holds the invoice and subscription ids and the time the
-  refund starts from. A later withdrawal of any purchase on the account ends a
-  licence that a refund created, and gives a licence that a refund extended
-  back its own end, or ends it if that end has passed. It answers
+  refund starts from. A later withdrawal of any purchase on the account
+  revokes the `refund` licence too. An invoice paid in more than one part
+  answers `409 refund_split_payment` and is refunded in the Stripe dashboard. It answers
   `404 billing_subscription_not_found` with no subscription,
   `409 refund_nothing_paid` when the latest invoice paid nothing,
   `409 refund_already_refunded` when Stripe shows it refunded,

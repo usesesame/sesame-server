@@ -56,7 +56,7 @@ func (a *api) adminBillingRefundPreview(response http.ResponseWriter, request *h
 		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The payment could not be checked.")
 		return
 	}
-	payment := map[string]any{"invoiceId": invoice.ID, "status": invoice.Status, "amountMinor": invoice.AmountPaid, "refundableMinor": preview.RefundableMinor, "currency": invoice.Currency, "disputed": invoice.Disputed, "alreadyRefunded": preview.AlreadyRefunded}
+	payment := map[string]any{"invoiceId": invoice.ID, "status": invoice.Status, "amountMinor": invoice.AmountPaid, "refundableMinor": preview.RefundableMinor, "currency": invoice.Currency, "disputed": invoice.Disputed, "alreadyRefunded": preview.AlreadyRefunded, "refundablePayments": invoice.RefundablePayments}
 	if !invoice.PaidAt.IsZero() {
 		payment["paidAt"] = invoice.PaidAt
 	}
@@ -142,6 +142,9 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 	case errors.Is(err, billing.ErrRefundAlreadyRefunded):
 		writeError(response, http.StatusConflict, "refund_already_refunded", "Stripe shows this payment as refunded already, so nothing was refunded.")
 		return
+	case errors.Is(err, billing.ErrRefundSplitPayment):
+		writeError(response, http.StatusConflict, "refund_split_payment", "This invoice was paid in more than one part, so refund it in the Stripe dashboard.")
+		return
 	case errors.Is(err, billing.ErrRefundDisputed):
 		writeError(response, http.StatusConflict, "refund_disputed", "The payment is disputed, so it is returned through the dispute and nothing was refunded.")
 		return
@@ -174,9 +177,7 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 	if kept.Until != nil {
 		body["keepUntil"] = kept.Until
 	}
-	if kept.NoEnd {
-		body["keepNoEnd"] = true
-	}
+
 	writeJSON(response, http.StatusOK, map[string]any{"refund": body})
 }
 
@@ -218,10 +219,8 @@ func refundEmail(to string, refund billing.AdminRefund, kept adminstore.KeptLice
 	body := "Sesame refunded " + amount + " for your Sesame Sync plan to the card you paid with. Your bank can take up to 10 days to show it."
 	if refund.Action == billing.RefundKeepSync && kept.Until != nil {
 		body += " Sesame Sync keeps working until " + billing.WithdrawalDate(*kept.Until) + ", and the plan does not renew."
-	} else if refund.Action == billing.RefundKeepSync {
-		body += " Sesame Sync keeps working, and the plan does not renew."
 	} else {
-		body += " Sesame Sync has ended for this account, and the plan does not renew. The vault on your devices is not affected."
+		body += " Your Sesame Sync plan has ended, and it does not renew. The vault on your devices is not affected."
 	}
 	return AccountEmail{Kind: "billing-refund", To: to, Subject: "Sesame refunded your Sync payment", Body: body, ExpiresAt: time.Now().UTC().Add(adminRefundEmailKeep)}
 }

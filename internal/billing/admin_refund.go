@@ -21,6 +21,7 @@ var (
 	ErrRefundUnknownAction    = errors.New("the refund action is not known")
 	ErrRefundAlreadyRefunded  = errors.New("Stripe shows this payment as refunded already")
 	ErrRefundDisputed         = errors.New("the payment is disputed, so it is returned through the dispute")
+	ErrRefundSplitPayment     = errors.New("the invoice was paid in more than one part")
 )
 
 type Invoice struct {
@@ -139,6 +140,9 @@ func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscr
 	}
 	if invoice.RefundablePayments == 0 {
 		return AdminRefund{}, ErrRefundNothingPaid
+	}
+	if invoice.RefundablePayments > 1 {
+		return AdminRefund{}, ErrRefundSplitPayment
 	}
 	if invoice.Disputed {
 		return AdminRefund{}, ErrRefundDisputed
