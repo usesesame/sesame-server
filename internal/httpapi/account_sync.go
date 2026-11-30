@@ -65,6 +65,10 @@ func (a *api) removeAccountSyncVault(response http.ResponseWriter, request *http
 		return
 	}
 	if !a.accountSyncConfigured() {
+		if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
+			writeTemporarilyUnavailable(response, "sync_vault_unavailable", "Your synced vault could not be deleted. Try again shortly.")
+			return
+		}
 		response.WriteHeader(http.StatusNoContent)
 		return
 	}

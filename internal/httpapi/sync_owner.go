@@ -18,3 +18,9 @@ func syncOwnerKey(pepper, accountID string) string {
 	mac.Write([]byte(accountID))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
+
+func SyncOwnerKeyCheck(pepper string) string {
+	mac := hmac.New(sha256.New, []byte(pepper))
+	mac.Write([]byte("sesame-sync-owner-check-v1\x00"))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}

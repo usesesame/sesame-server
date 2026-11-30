@@ -301,8 +301,21 @@ func (a *api) syncEntitled(response http.ResponseWriter, request *http.Request, 
 	return false
 }
 
+var errSyncVaultUnreachable = errors.New("synced vaults exist, but Sync has no usable owner key secret to find this account's vault")
+
 func (a *api) deleteAccountSyncVault(ctx context.Context, accountID string) error {
-	if a.config.Sync == nil || !syncOwnerPepperUsable(a.config.SyncOwnerPepper) {
+	if a.config.Sync == nil {
+		return nil
+	}
+	if !syncOwnerPepperUsable(a.config.SyncOwnerPepper) {
+		exists, err := a.config.Sync.HasVaults(ctx)
+		if err != nil {
+			return err
+		}
+		if exists {
+			requestLog(ctx).Error("Sesame could not delete a synced vault because synced vaults exist and SESAME_SYNC_OWNER_PEPPER is missing, too short or not the one they were saved with")
+			return errSyncVaultUnreachable
+		}
 		return nil
 	}
 	err := a.config.Sync.AdminReset(ctx, syncOwnerKey(a.config.SyncOwnerPepper, accountID))
@@ -310,6 +323,13 @@ func (a *api) deleteAccountSyncVault(ctx context.Context, accountID string) erro
 		return nil
 	}
 	return err
+}
+
+func (a *api) pauseVaultCreationForDeletion(ctx context.Context) (func(), error) {
+	if a.config.Sync == nil || syncOwnerPepperUsable(a.config.SyncOwnerPepper) {
+		return func() {}, nil
+	}
+	return a.config.Sync.PauseVaultCreation(ctx)
 }
 
 func (a *api) sweepDeletedAccountSyncVault(ctx context.Context, accountID string) {

@@ -702,6 +702,21 @@ func TestAFailedVaultDeletionLeavesTheSubscriptionAlone(t *testing.T) {
 	}
 }
 
+func TestADeletionThatCannotFindTheVaultLeavesTheSubscriptionAlone(t *testing.T) {
+	env := newBillingEnv(t)
+	account, session := env.verifiedAccount("billing-http-vault-unfound")
+	env.subscribe(account, session, "sub_vault_unfound")
+	if created := env.createVault(account, "vaultBillingUnfound1"); created.Code != http.StatusCreated {
+		t.Fatalf("create vault = %d %s", created.Code, created.Body.String())
+	}
+	if deleted := env.deleteAccountWithPepperAs(t, env.api.config.Sync, "", account.id); deleted.Code != http.StatusServiceUnavailable || deleted.Header().Get("Retry-After") != "" {
+		t.Fatalf("delete without a pepper = %d with Retry-After %q", deleted.Code, deleted.Header().Get("Retry-After"))
+	}
+	if env.stripe.status("sub_vault_unfound") != "active" || env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels`) != 0 {
+		t.Fatalf("a deletion that could not find the vault cancelled the subscription")
+	}
+}
+
 func TestAnUnknownPriceGrantsNothing(t *testing.T) {
 	env := newBillingEnv(t)
 	account, _ := env.verifiedAccount("billing-http-price")

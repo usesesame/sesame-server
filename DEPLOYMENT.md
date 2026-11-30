@@ -126,7 +126,22 @@ These settings are optional or have a default:
   Generate it with `openssl rand -hex 32`, and set it before the first vault
   exists, because a different value later no longer finds the existing vaults.
   A deployment that already holds Sync vaults cannot adopt it, because no
-  rekey path exists.
+  rekey path exists. The first start with a usable value stores a check
+  derived from it in `sesame_sync3_owner_key_check`. If a later start has a
+  different value, Sync stays closed and the log names the fix. While Sync
+  vaults exist and the value is missing, too short or different, account
+  deletion, staff deletion and Delete synced vault in the account portal refuse
+  with a 503. To recover, set the earlier value again and restart every API
+  process. If no vault exists yet, stop every API process, confirm with
+  `SELECT EXISTS (SELECT 1 FROM sesame_sync3_vaults)` that no vault exists,
+  delete that row, and then start every API process with the new value. An API
+  process that still runs with the old value while the row is gone can create
+  a vault the new value cannot match, and the next start would then bind the
+  new value and let deletions leave that vault behind. If the earlier value is
+  lost while vaults exist, those vaults cannot be matched to accounts again, and deletion
+  stays refused until the vault rows are removed by hand. A database that
+  already held vaults before this check existed binds the value it next starts
+  with, so an earlier change of the value stays undetected.
 - `SESAME_CHROME_EXTENSION_ID` is the Chrome Web Store id of the published
   extension, 32 letters from a to p. `GET /v1/extensions` builds the store
   address from it, so the website cannot link a listing the server was not
@@ -518,6 +533,79 @@ A lost database loses accounts. A lost `SESAME_ADMIN_ENCRYPTION_KEY` locks
 every administrator out while the database stays perfectly intact, which is
 the harder failure to recover from. Back up `deploy/compose/.env.production`
 separately, somewhere other than this host.
+
+### Nightly backups and the off-site copy
+
+`npm run deploy:release -- backup` takes one backup outside a deploy. It
+writes the encrypted dump and an age-encrypted copy of `.env.production`
+under `deploy/state/backups/scheduled/` as `sesame-<stamp>.sql.gz.age` and
+`sesame-<stamp>.env.age`, and it keeps the newest 14 of each unless
+`SESAME_BACKUP_KEEP` says otherwise. It never deletes the backups a deploy
+takes. A deploy or a rollback holds `deploy/state/operation.lock` while it
+runs, and a backup holds it only while it dumps the database and copies the
+env file, so an upload to a slow bucket never blocks a rollback. A second
+backup refuses to start while `deploy/state/backup.lock` is held. Both are
+kernel locks that end when their process ends. The run also stops before
+dumping when less than 1 GiB, or three times the largest earlier dump, is
+free next to the backups.
+
+When the four `SESAME_BACKUP_OFFSITE_` settings are set, every scheduled file
+that has not been uploaded yet goes to an S3-compatible bucket at another
+provider. A file counts as uploaded only when the bucket answers 200, and a
+file that has not been uploaded is never pruned, so a failed upload is tried
+again on the next run. The upload uses `curl --aws-sigv4`, gives curl the key
+on standard input and sends the MD5 of each file in `Content-MD5`, which S3
+buckets check against what they receive. Setting only some of the four stops
+the run before it dumps anything.
+
+```bash
+SESAME_BACKUP_OFFSITE_URL=https://s3.example-provider.test/sesame-backups/production
+SESAME_BACKUP_OFFSITE_REGION=eu-example-1
+SESAME_BACKUP_OFFSITE_ACCESS_KEY_ID=...
+SESAME_BACKUP_OFFSITE_SECRET_ACCESS_KEY=...
+```
+
+Turn on versioning and object lock for the bucket, with a retention of at
+least 90 days, and give the host's key the narrowest permission the provider
+offers, with no delete where the provider has that. Without versioning, an
+upload under an existing name replaces the old copy, so a compromised host
+could overwrite every copy. With object lock it only adds a version, and the
+copies already sent stay. A single upload is limited to 5 GB on most
+S3-compatible services. If you change `SESAME_BACKUP_OFFSITE_URL`, delete the
+`.uploaded` files in `deploy/state/backups/scheduled/` so the backups still
+on the host go to the new bucket. The files are
+encrypted to your age recipients, so the provider cannot read them either.
+
+`SESAME_BACKUP_PING_URL` is called after a good run and
+`SESAME_BACKUP_FAILURE_PING_URL` after a failed one. Point them at a
+heartbeat check that expects one ping a day, so a dead host raises an alert
+too.
+
+The units run with the system `PATH`, so `node`, `age`, `curl`, `flock` and
+the `docker compose` plugin must be installed system-wide, not under `/root`.
+The host checkout must be at a release that has the `backup` mode. Install the
+timer once, as root on the host:
+
+```bash
+install -m 0644 deploy/compose/systemd/sesame-backup.service deploy/compose/systemd/sesame-backup-failed.service deploy/compose/systemd/sesame-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl start sesame-backup.service
+journalctl -u sesame-backup.service -n 20
+systemctl enable --now sesame-backup.timer
+```
+
+The first `start` runs one backup straight away so you can read its result
+before enabling the timer. The timer runs at 03:30 UTC with up to 15
+minutes of random delay, and it catches up after the host was off. If the
+unit fails, `sesame-backup-failed.service` sends the failure ping as well,
+so a failed run that reports itself pings twice. A malformed ping address
+stops both units before they can ping, and the missing daily success ping is
+then the only alert.
+
+To restore from the bucket, download the newest pair with your own
+credentials rather than the host's, then follow the restore steps above with
+the `.sql.gz.age` file, and decrypt the `.env.age` file with the same
+identity to get the secrets back.
 
 Restore one backup at least quarterly: decrypt it with the identity, load it
 into a scratch database, and check the schema version and a known account row.
