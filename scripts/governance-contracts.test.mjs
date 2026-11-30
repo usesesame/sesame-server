@@ -248,8 +248,8 @@ test('the verify command refuses to run without a test database', () => {
 
 test('the server job leaves the plain Go test run to the race run', () => {
   const scripts = JSON.parse(read('package.json')).scripts
-  assert.equal(scripts['test:race'], scripts.test.replace('test ./...', 'test -race ./...'), 'the race run must cover the same packages and flags as the plain run')
-  assert.equal(scripts.test, 'node ./scripts/run-go.mjs test ./...')
+  assert.equal(scripts['test:race'], scripts.test.replace('test -p 1 ./...', 'test -race -p 1 ./...'), 'the race run must cover the same packages and flags as the plain run')
+  assert.equal(scripts.test, 'node ./scripts/run-go.mjs test -p 1 ./...', 'the packages share one test database, so they must run one at a time')
   assert.equal(scripts.ci, 'npm run ci:checks && npm run test && npm run test:fuzz', 'the local command keeps the plain run')
   const commands = workflowRunSteps('server').map((step) => step.command)
   assert.deepEqual(commands, ['npm run ci:checks', 'npm run test:fuzz', 'npm run test:race', 'npm run hosted:smoke', 'npm run hosted:upgrade', 'npm run vuln:check'])
