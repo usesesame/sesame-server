@@ -166,6 +166,8 @@ These settings are optional or have a default:
   keep working. A purchase from outside the EU is refunded after the charge.
   If the account's Radar plan includes custom rules, a rule on
   `:card_country:` can refuse cards issued outside the EU before the charge.
+  Set the Stripe customer portal so it offers no switch to another price,
+  because a switch to the monthly price would bring monthly back.
   The
   key must start with `sk_test_`, `rk_test_`, `sk_live_`, or `rk_live_`, the
   webhook secret with `whsec_`, and each price with `price_`. Use a test key,

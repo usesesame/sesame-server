@@ -422,3 +422,12 @@ test('a paused purchase inside the 14 days can be withdrawn, and a withdrawn pau
   open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Withdrawal received' })).toBeTruthy()
 })
+
+test('a purchase refused for a billing address outside the EU says it was refunded and stops waiting for Stripe', async () => {
+  serve({ state: 'none', cancelAtPeriodEnd: false, refusedAt: '2026-12-03T10:00:00Z' })
+  open({ path: '/account/billing?checkout=complete' })
+  expect(await screen.findByText('Your payment was refunded.')).toBeTruthy()
+  expect(screen.getByText(`Sesame Sync is sold only to people whose billing address is in an EU country, so the payment from ${longDate('2026-12-03T10:00:00Z')} was refunded to your card. It can take up to 10 days to show.`)).toBeTruthy()
+  expect(screen.queryByText('We are confirming your payment with Stripe.')).toBeNull()
+  expect(screen.queryByText('Your Sesame Sync plan is active.')).toBeNull()
+})

@@ -35,7 +35,7 @@ const (
 	RejectedUnknownAccount  Rejection = "the subscription names an account that does not exist, so it is being cancelled and refunded"
 	RejectedCheckoutAccount Rejection = "the checkout and the subscription name different accounts"
 	RejectedBoundElsewhere  Rejection = "the subscription is bound to another account"
-	RejectedOutsideEU       Rejection = "the purchase has a billing country outside the EU, so it was cancelled and refunded"
+	RejectedOutsideEU       Rejection = "the purchase has a billing country outside the EU, so it is being cancelled and refunded"
 )
 
 type EventResult struct {
@@ -152,15 +152,24 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 			slog.Info("Sesame billing ignored a subscription this database did not create for an account it has", "count", 1)
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
-		country, err := provider.CheckoutCountry(ctx, session)
+		refused, err := refusedBefore(ctx, tx, event.SubscriptionID)
 		if err != nil {
 			return EventResult{}, err
 		}
-		if !SellsTo(country) {
-			if _, err := releaseOrphan(ctx, tx, provider, event.SubscriptionID, view, session); err != nil {
+		if !refused {
+			country, complete, err := provider.CheckoutCountry(ctx, session)
+			if err != nil {
 				return EventResult{}, err
 			}
-			slog.Warn("Sesame billing cancelled and refunded a purchase whose billing address is outside the EU", "count", 1)
+			if !complete {
+				return commit(EventResult{Outcome: OutcomeIgnored})
+			}
+			refused = !SellsTo(country)
+		}
+		if refused {
+			if err := s.refuseOutsideEU(ctx, tx, provider, accountID, event.SubscriptionID); err != nil {
+				return EventResult{}, err
+			}
 			return commit(EventResult{Outcome: OutcomeRejected, Rejection: RejectedOutsideEU})
 		}
 	}
@@ -404,14 +413,49 @@ func cancelAndRefundRenewals(ctx context.Context, provider Provider, subscriptio
 	return nil
 }
 
+var errCancelNotConfirmed = errors.New("the provider did not confirm the cancel")
+
 func cancelAndRefund(ctx context.Context, provider Provider, subscriptionID string) error {
+	if !cancelled(ctx, provider, subscriptionID) {
+		return errCancelNotConfirmed
+	}
 	if err := provider.RefundLatestPayment(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
 		return err
 	}
-	if _, err := provider.CancelSubscription(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
+	return nil
+}
+
+func refusedBefore(ctx context.Context, q querier, subscriptionID string) (bool, error) {
+	var refused bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_refusals WHERE provider_subscription_id = $1)`, subscriptionID).Scan(&refused)
+	return refused, err
+}
+
+func (s *Store) refuseOutsideEU(ctx context.Context, tx *sql.Tx, provider Provider, accountID, subscriptionID string) error {
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_billing_refusals (provider_subscription_id, account_id, livemode) VALUES ($1, $2, $3)
+		ON CONFLICT (provider_subscription_id) DO NOTHING
+	`, subscriptionID, accountID, s.live)
+	if err != nil {
 		return err
 	}
-	return nil
+	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW()
+			WHERE provider_subscription_id = (SELECT provider_subscription_id FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 AND NOT completed FOR UPDATE SKIP LOCKED)
+		`, subscriptionID)
+		return err
+	}
+	done := cancelAndRefund(ctx, provider, subscriptionID) == nil
+	if done {
+		slog.Warn("Sesame billing cancelled and refunded a purchase whose billing address is outside the EU", "count", 1)
+	} else {
+		slog.Warn("Sesame billing queued the cancel and refund of a purchase whose billing address is outside the EU", "count", 1)
+	}
+	return recordPendingCancelOn(ctx, tx, provider.Name(), subscriptionID, true, done)
 }
 
 func claimedAccount(event Event, stored string, view SubscriptionView) (string, Rejection) {

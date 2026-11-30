@@ -106,6 +106,7 @@ type fakeStripe struct {
 	missingPrice        atomic.Bool
 	db                  *sql.DB
 	countries           map[string]string
+	openSessions        map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
 	refunded            []string
@@ -294,7 +295,11 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		if session.Subscription != "" {
 			subscription = fmt.Sprintf("%q", session.Subscription)
 		}
-		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"subscription":%s,"client_reference_id":%q,%s}`, id, subscription, session.Reference, f.customerDetailsIn(f.countryOf(id))))
+		status, details := "complete", f.customerDetailsIn(f.countryOf(id))
+		if f.openSessions[id] {
+			status, details = "open", `"customer_details":null`
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"status":%q,"subscription":%s,"client_reference_id":%q,%s}`, id, status, subscription, session.Reference, details))
 	case strings.HasPrefix(path, "/v1/invoices/"):
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"customer_email":%q,"parent":{"subscription_details":{"subscription":%q}}}`, id, canaryBillingEmail, f.invoices[id]))
 	case strings.HasPrefix(path, "/v1/charges/"):

@@ -605,12 +605,22 @@ type PlanState struct {
 	WithdrawUntil     *time.Time
 	WithdrawnAt       *time.Time
 	RefundPending     bool
+	RefusedAt         *time.Time
 }
 
 func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, error) {
 	current, err := currentSubscription(ctx, s.db, accountID, s.live, false)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PlanState{State: PlanNone}, nil
+		state := PlanState{State: PlanNone}
+		var refused sql.NullTime
+		if err := s.db.QueryRowContext(ctx, `SELECT MAX(created_at) FROM sesame_billing_refusals WHERE account_id = $1 AND livemode = $2`, accountID, s.live).Scan(&refused); err != nil {
+			return PlanState{}, err
+		}
+		if refused.Valid {
+			value := refused.Time.UTC()
+			state.RefusedAt = &value
+		}
+		return state, nil
 	}
 	if err != nil {
 		return PlanState{}, err

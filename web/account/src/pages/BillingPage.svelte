@@ -64,10 +64,10 @@
   function applyState(state: BillingState) {
     plan = state
     if (!confirming) return
-    if (state.state === 'active' || state.state === 'payment_due') {
+    if (state.state === 'active' || state.state === 'payment_due' || state.refusedAt) {
       confirming = false
       slow = false
-      confirmed = state.state === 'active'
+      confirmed = state.state === 'active' && !state.refusedAt
       loadError = ''
       window.history.replaceState(window.history.state, '', '/account/billing')
       return
@@ -256,6 +256,9 @@
     {:else}
       <section class="group" aria-labelledby="billing-start-title">
         <h2 class="section-title" id="billing-start-title">{plan.state === 'ended' ? 'Your plan has ended' : 'Sesame Sync'}</h2>
+        {#if plan.refusedAt}
+          <Notice kind="warn" title="Your payment was refunded." body={`Sesame Sync is sold only to people whose billing address is in an EU country, so the payment from ${formatDate(plan.refusedAt)} was refunded to your card. It can take up to 10 days to show.`} />
+        {/if}
         {#if plan.state === 'ended' && plan.withdrawnAt}
           <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
           <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>

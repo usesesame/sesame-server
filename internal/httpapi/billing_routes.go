@@ -51,7 +51,7 @@ func (p budgetedProvider) RefundInvoicesPaidSince(_ context.Context, id string, 
 	return p.inner.RefundInvoicesPaidSince(p.budget, id, since)
 }
 
-func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, error) {
+func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, bool, error) {
 	return p.inner.CheckoutCountry(p.budget, id)
 }
 
@@ -242,6 +242,9 @@ func (a *api) billingStateBody(state billing.PlanState) map[string]any {
 	}
 	if state.WithdrawUntil != nil && state.Provider == a.config.Stripe.Name() {
 		body["withdrawUntil"] = state.WithdrawUntil
+	}
+	if state.RefusedAt != nil {
+		body["refusedAt"] = state.RefusedAt
 	}
 	if state.WithdrawnAt != nil {
 		body["withdrawnAt"] = state.WithdrawnAt

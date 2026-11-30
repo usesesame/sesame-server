@@ -193,3 +193,89 @@ func TestTheRefusedCountryIsNeitherLoggedNorStored(t *testing.T) {
 		}
 	}
 }
+
+func TestARefusedPurchaseThatIsAlreadyCancelledIsStillRefunded(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-cancelled")
+	view := env.paidView(account, "sub_outside_cancelled")
+	view.Status = StatusCanceled
+	env.provider.set(view)
+	env.provider.setCountry("cs_auto_sub_outside_cancelled", "US")
+	result, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_outside_cancelled", Type: "invoice.paid", SubscriptionID: "sub_outside_cancelled"})
+	if err != nil || result.Rejection != RejectedOutsideEU {
+		t.Fatalf("a cancelled purchase from outside the EU = %+v %v", result, err)
+	}
+	if !env.provider.refunded("sub_outside_cancelled") || env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_outside_cancelled' AND completed`) != 1 {
+		t.Fatalf("a refused purchase that was already cancelled kept its payment")
+	}
+}
+
+func TestARefusedPurchaseIsCancelledEvenWhenItsRefundIsRefused(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-disputed")
+	env.paidView(account, "sub_outside_disputed")
+	env.provider.setCountry("cs_auto_sub_outside_disputed", "GB")
+	env.provider.failLatest = true
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_outside_disputed", Type: "customer.subscription.created", SubscriptionID: "sub_outside_disputed"}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(captured.Bytes(), []byte("queued the cancel and refund")) || bytes.Contains(captured.Bytes(), []byte("billing cancelled and refunded")) {
+		t.Fatalf("the log claims a refund that was not made: %s", captured.String())
+	}
+	if env.provider.cancelCount("sub_outside_disputed") != 1 {
+		t.Fatalf("a refused purchase whose refund failed was not cancelled, so it would renew")
+	}
+	if env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_outside_disputed' AND refund AND NOT completed`) != 1 {
+		t.Fatalf("the refund that failed was not left to the queue")
+	}
+}
+
+func TestNoCountryDecisionIsMadeBeforeTheCheckoutIsComplete(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("eu-buyer-in-3ds")
+	view := env.paidView(account, "sub_in_3ds")
+	view.Status = StatusIncomplete
+	env.provider.set(view)
+	env.provider.mu.Lock()
+	env.provider.openSessions = map[string]bool{"cs_auto_sub_in_3ds": true}
+	env.provider.mu.Unlock()
+	result, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_in_3ds_1", Type: "customer.subscription.created", SubscriptionID: "sub_in_3ds"})
+	if err != nil || result.Outcome != OutcomeIgnored {
+		t.Fatalf("an event during 3D Secure = %+v %v", result, err)
+	}
+	if env.bound("sub_in_3ds") || len(env.provider.cancels) != 0 || len(env.provider.refunds) != 0 || env.count(`SELECT COUNT(*) FROM sesame_billing_refusals`) != 0 {
+		t.Fatalf("a checkout still in progress was decided")
+	}
+	env.provider.mu.Lock()
+	env.provider.openSessions = nil
+	env.provider.mu.Unlock()
+	view.Status = StatusActive
+	env.provider.set(view)
+	if result, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_in_3ds_2", Type: "checkout.session.completed", SubscriptionID: "sub_in_3ds", CheckoutSessionID: "cs_auto_sub_in_3ds", ReferenceAccountID: account}); err != nil || result.Outcome != OutcomeApplied || !env.bound("sub_in_3ds") {
+		t.Fatalf("the completed checkout = %+v %v", result, err)
+	}
+}
+
+func TestEventsAfterARefusalAskStripeNothing(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-quiet")
+	env.paidView(account, "sub_outside_quiet")
+	env.provider.setCountry("cs_auto_sub_outside_quiet", "CH")
+	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_outside_quiet_1", Type: "customer.subscription.created", SubscriptionID: "sub_outside_quiet"}); err != nil {
+		t.Fatal(err)
+	}
+	calls, refunds := env.provider.countryCalls, len(env.provider.refunds)
+	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_outside_quiet_2", Type: "customer.subscription.updated", SubscriptionID: "sub_outside_quiet"}); err != nil {
+		t.Fatal(err)
+	}
+	if env.provider.countryCalls != calls || len(env.provider.refunds) != refunds || env.provider.cancelCount("sub_outside_quiet") != 1 {
+		t.Fatalf("a later event looked the country up again or moved money again")
+	}
+	if state, err := env.store.PlanState(context.Background(), account); err != nil || state.State != PlanNone || state.RefusedAt == nil {
+		t.Fatalf("the state after a refusal = %+v %v", state, err)
+	}
+}

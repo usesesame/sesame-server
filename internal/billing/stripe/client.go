@@ -434,9 +434,10 @@ func (c *Client) CancelSubscription(ctx context.Context, id string) (billing.Sub
 	return c.view(object)
 }
 
-func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string, error) {
+func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string, bool, error) {
 	var session struct {
-		Livemode        bool `json:"livemode"`
+		Livemode        bool   `json:"livemode"`
+		Status          string `json:"status"`
 		CustomerDetails struct {
 			Address struct {
 				Country string `json:"country"`
@@ -444,12 +445,15 @@ func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string,
 		} `json:"customer_details"`
 	}
 	if err := c.fetch(ctx, "/v1/checkout/sessions/", sessionID, nil, &session); err != nil {
-		return "", err
+		if missing(err) {
+			return "", true, nil
+		}
+		return "", false, err
 	}
 	if session.Livemode != c.config.Live {
-		return "", errModeMismatch
+		return "", false, errModeMismatch
 	}
-	return session.CustomerDetails.Address.Country, nil
+	return session.CustomerDetails.Address.Country, session.Status == "complete", nil
 }
 
 func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {

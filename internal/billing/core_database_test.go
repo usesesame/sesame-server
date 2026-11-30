@@ -39,6 +39,8 @@ type fakeProvider struct {
 	failRefund    bool
 	refundErr     error
 	countries     map[string]string
+	openSessions  map[string]bool
+	failLatest    bool
 	countryFails  bool
 	countryCalls  int
 }
@@ -155,7 +157,7 @@ func (p *fakeProvider) CancelSubscription(_ context.Context, id string) (Subscri
 func (p *fakeProvider) RefundLatestPayment(_ context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.down {
+	if p.down || p.failLatest {
 		return errors.New("fictional provider outage")
 	}
 	p.refunds = append(p.refunds, id)
@@ -171,17 +173,20 @@ func (p *fakeProvider) CheckoutSessionOf(_ context.Context, id string) (string, 
 	return p.sessionOf[id], nil
 }
 
-func (p *fakeProvider) CheckoutCountry(_ context.Context, session string) (string, error) {
+func (p *fakeProvider) CheckoutCountry(_ context.Context, session string) (string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.countryCalls++
 	if p.down || p.countryFails {
-		return "", errors.New("fictional provider outage")
+		return "", false, errors.New("fictional provider outage")
+	}
+	if p.openSessions[session] {
+		return "", false, nil
 	}
 	if country, ok := p.countries[session]; ok {
-		return country, nil
+		return country, true, nil
 	}
-	return "LT", nil
+	return "LT", true, nil
 }
 
 func (p *fakeProvider) createdBy(id, session string) {

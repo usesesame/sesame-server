@@ -56,7 +56,7 @@ type Provider interface {
 	CancelSubscription(context.Context, string) (SubscriptionView, error)
 	RefundLatestPayment(context.Context, string) error
 	ExpireCheckoutSession(context.Context, string) error
-	CheckoutCountry(context.Context, string) (string, error)
+	CheckoutCountry(context.Context, string) (string, bool, error)
 	RefundInvoicesPaidSince(context.Context, string, time.Time) error
 	ListSubscriptions(context.Context, string, string) ([]ListedSubscription, string, error)
 	CheckoutSessionOf(context.Context, string) (string, error)

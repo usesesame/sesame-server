@@ -50,7 +50,7 @@ func TestAPurchaseWithABillingAddressOutsideTheEUGetsNoSyncAndIsRefunded(t *test
 	if env.canUpload(account) || env.stripe.status("sub_eu_outside") != "canceled" || !env.stripe.refundedFor("in_eu_outside") {
 		t.Fatalf("a purchase from outside the EU kept Sync or was not cancelled and refunded")
 	}
-	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"state":"none"`) {
+	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"state":"none"`) || !strings.Contains(state.Body.String(), `"refusedAt"`) {
 		t.Fatalf("the billing state after the refusal = %s", state.Body.String())
 	}
 }

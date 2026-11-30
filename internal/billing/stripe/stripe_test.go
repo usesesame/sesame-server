@@ -806,3 +806,35 @@ func TestTheMonthlyPriceStillEntitlesAndNamesItsInterval(t *testing.T) {
 		t.Fatalf("the intervals of the configured prices are lost")
 	}
 }
+
+func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/checkout/sessions/cs_open":
+			return 200, `{"id":"cs_open","livemode":false,"status":"open","customer_details":null}`
+		case "/v1/checkout/sessions/cs_done":
+			return 200, `{"id":"cs_done","livemode":false,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
+		case "/v1/checkout/sessions/cs_live":
+			return 200, `{"id":"cs_live","livemode":true,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
+		case "/v1/checkout/sessions/cs_broken":
+			return 500, `{"error":{"type":"api_error"}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_open"); err != nil || complete || country != "" {
+		t.Fatalf("an open session = %q %t %v", country, complete, err)
+	}
+	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_done"); err != nil || !complete || country != "LT" {
+		t.Fatalf("a complete session = %q %t %v", country, complete, err)
+	}
+	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_gone"); err != nil || !complete || country != "" {
+		t.Fatalf("a session Stripe does not have = %q %t %v", country, complete, err)
+	}
+	if _, _, err := client.CheckoutCountry(context.Background(), "cs_live"); err == nil {
+		t.Fatalf("a live session was read by a test server")
+	}
+	if _, _, err := client.CheckoutCountry(context.Background(), "cs_broken"); err == nil {
+		t.Fatalf("an outage was read as an answer")
+	}
+}
