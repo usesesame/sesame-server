@@ -116,6 +116,7 @@
   $: canSupport = me?.role === 'super' || me?.role === 'support'
   $: canWriteLicences = me?.permissions.includes('licences:write') ?? false
   $: liveManualLicence = selectedUser?.licences?.find((licence) => licence.source === 'manual' && isLiveLicence(licence)) ?? null
+  $: liveEndableLicence = selectedUser?.licences?.find((licence) => (licence.source === 'manual' || licence.source === 'refund') && isLiveLicence(licence)) ?? null
   $: canViewSupport = canSupport || me?.role === 'readonly'
   $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
   $: needs = overviewNeeds(overview, canViewSupport)
@@ -980,12 +981,12 @@
             <h3>Sync licences</h3>
             {#if selectedUser.licences?.length}
               {#each selectedUser.licences as licence (licence.id)}
-                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : licence.source === 'refund' ? 'Kept after a refund' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
+                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : licence.source === 'refund' ? 'Kept after a refund' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && (licence.source === 'manual' || licence.source === 'refund') && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
               {/each}
             {:else}<p class="empty">No Sync licences.</p>{/if}
             {#if canWriteLicences}
-              {#if pending === 'licence-end' && liveManualLicence}
-                <ConfirmRow message={`End the manual Sync licence for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
+              {#if pending === 'licence-end' && liveEndableLicence}
+                <ConfirmRow message={`End the Sync licences granted by hand or kept after a refund for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'licence-grant'}
                 <ConfirmRow tone="change" message={`Grant Sesame Sync to ${selectedUser.email} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
                   <label class="confirm-field">End date, optional<input type="date" bind:value={licenceEnd} /></label>
@@ -1009,7 +1010,7 @@
                   <fieldset class="confirm-field refund-choice">
                     <legend>Sync after the refund</legend>
                     <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
-                    <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End Sync now</label>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End the plan now</label>
                   </fieldset>
                   <label class="confirm-field">Reason, shown only to staff<input bind:value={refundReason} maxlength="200" /></label>
                 </ConfirmRow>

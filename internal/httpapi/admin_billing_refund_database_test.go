@@ -11,6 +11,7 @@ import (
 	"time"
 
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/billing"
 )
 
 type refundAnswer struct {
@@ -670,5 +671,59 @@ func TestRefundAndEndRevokesTheLicenceAnEarlierRefundKept(t *testing.T) {
 	}
 	if live, _ := env.refundLicenceEnd(account.id); live {
 		t.Fatalf("refund and end left the licence an earlier refund kept")
+	}
+}
+
+func TestASecondKeepNeverShortensTheKeptLicence(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-keep-twice")
+	env.subscribeAt(account, session, "sub_keep_twice_a", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("first refund = %d %s", done.Code, done.Body.String())
+	}
+	_, first := env.refundLicenceEnd(account.id)
+	if hook := env.webhook("evt_keep_twice_a", "customer.subscription.deleted", "subscription", "sub_keep_twice_a", "", time.Now()); hook.Code != http.StatusOK {
+		t.Fatalf("webhook = %d", hook.Code)
+	}
+	env.subscribeAt(account, session, "sub_keep_twice_b", time.Now().UTC().Add(-time.Hour))
+	env.stripe.mu.Lock()
+	env.stripe.subs["sub_keep_twice_b"].PeriodEnd = time.Now().UTC().Add(5 * 24 * time.Hour)
+	env.stripe.mu.Unlock()
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("second refund = %d %s", done.Code, done.Body.String())
+	}
+	if _, second := env.refundLicenceEnd(account.id); first == nil || second == nil || !second.Equal(*first) {
+		t.Fatalf("the kept licence moved from %v to %v", first, second)
+	}
+}
+
+func TestAnAdminCanEndALicenceARefundKept(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-end-kept")
+	env.subscribeAt(account, session, "sub_refund_end_kept", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	if ended := env.adminCall(admin, time.Now().UTC(), http.MethodDelete, "/v1/admin/users/"+account.id+"/sync-licence", nil); ended.Code != http.StatusNoContent {
+		t.Fatalf("end = %d %s", ended.Code, ended.Body.String())
+	}
+	if live, _ := env.refundLicenceEnd(account.id); live {
+		t.Fatalf("the admin could not end the licence a refund kept")
+	}
+}
+
+func TestASwitchToTheOtherModeEndsALicenceATestRefundKept(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-mode-switch")
+	env.subscribeAt(account, session, "sub_refund_mode_switch", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	live := billing.NewStore(env.db, "price_fictionalMonthly", "price_fictionalYearly").WithLiveMode(true)
+	if _, err := live.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := env.refundLicenceEnd(account.id); kept {
+		t.Fatalf("a licence kept by a test-mode refund survived the switch to live keys")
 	}
 }

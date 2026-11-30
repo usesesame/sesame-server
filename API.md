@@ -874,10 +874,11 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is
-  `manual` or `billing`, and no provider reference is returned.
+  `manual`, `billing` or `refund`, and no provider reference is returned. A
+  `refund` licence keeps Sync after a refund from the console.
 - `POST /v1/admin/users/{accountID}/sync-licence` with `{expiresAt?}` grants
   the account a Sync licence by hand, or moves the end of the one it has, and
-  `DELETE` on the same path revokes that licence. Both need the `billing` or
+  `DELETE` on the same path revokes that licence and any `refund` licence. Both need the `billing` or
   `super` role and a fresh step-up, write `user.sync_licence.grant` or
   `user.sync_licence.end` to the audit chain in the same transaction, and
   answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
@@ -886,7 +887,7 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   answers `404 admin_record_not_found`.
 - `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
   and returns
-  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded},periodEnd?,withdrawn,canKeepSync}`
+  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded,refundablePayments},periodEnd?,withdrawn,canKeepSync}`
   for the latest invoice of the account's current subscription, read from
   Stripe, so the console can show the payment before anyone refunds it.
 - `POST /v1/admin/users/{accountID}/billing/refund` with

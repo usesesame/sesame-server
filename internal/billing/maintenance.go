@@ -252,7 +252,35 @@ func (s *Store) endOtherModeLicences(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return s.endOtherModeRefundLicences(ctx)
+}
+
+func (s *Store) endOtherModeRefundLicences(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', 'mode_switch', true)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_licences AS licence SET status = 'revoked', receipt_reference = 'mode_switch'
+		WHERE licence.product = $2 AND licence.source = 'refund' AND licence.status IN ('pending', 'active', 'grace_period')
+			AND EXISTS (
+				SELECT 1 FROM sesame_billing_admin_refunds AS refund
+				JOIN sesame_billing_subscriptions AS subscription ON subscription.provider_subscription_id = refund.provider_subscription_id
+				WHERE refund.account_id = licence.account_id AND refund.action = 'refund_keep' AND subscription.livemode <> $1
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM sesame_billing_admin_refunds AS refund
+				JOIN sesame_billing_subscriptions AS subscription ON subscription.provider_subscription_id = refund.provider_subscription_id
+				WHERE refund.account_id = licence.account_id AND refund.action = 'refund_keep' AND subscription.livemode = $1
+			)
+	`, s.live, syncProduct); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) otherModeAccounts(ctx context.Context) ([]string, error) {

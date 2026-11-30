@@ -58,7 +58,7 @@ func (s *Store) EndSyncLicence(ctx context.Context, actor Account, accountID, ip
 		}
 		return affected(tx.ExecContext(ctx, `
 			UPDATE sesame_licences SET status = 'revoked', receipt_reference = $3
-			WHERE account_id = $1 AND product = $2 AND source = 'manual' AND status IN ('pending', 'active', 'grace_period')
+			WHERE account_id = $1 AND product = $2 AND source IN ('manual', 'refund') AND status IN ('pending', 'active', 'grace_period')
 		`, accountID, syncProduct, "admin:"+actor.ID))
 	})
 }
@@ -126,7 +126,7 @@ func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Acc
 	}
 	var kept KeptLicence
 	if refund.KeepUntil.IsZero() {
-		if err := endRefundLicences(ctx, tx, accountID, "admin_refund_end"); err != nil {
+		if err := endRefundLicences(ctx, tx, accountID, "admin_refund_end", "admin:"+actor.ID); err != nil {
 			return KeptLicence{}, err
 		}
 	} else {
@@ -141,17 +141,17 @@ func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Acc
 }
 
 func (s *Store) EndRefundLicencesTx(ctx context.Context, tx *sql.Tx, accountID string) error {
-	return endRefundLicences(ctx, tx, accountID, "withdrawal")
+	return endRefundLicences(ctx, tx, accountID, "withdrawal", "withdrawal")
 }
 
-func endRefundLicences(ctx context.Context, tx *sql.Tx, accountID, reason string) error {
+func endRefundLicences(ctx context.Context, tx *sql.Tx, accountID, reason, reference string) error {
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', $1, true)`, reason); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
-		UPDATE sesame_licences SET status = 'revoked'
+		UPDATE sesame_licences SET status = 'revoked', receipt_reference = $3
 		WHERE account_id = $1 AND product = $2 AND source = 'refund' AND status IN ('pending', 'active', 'grace_period')
-	`, accountID, syncProduct)
+	`, accountID, syncProduct, reference)
 	return err
 }
 
