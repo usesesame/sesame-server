@@ -59,6 +59,11 @@ test.each([
   expect(matchHelp(HELP_ENTRIES, category as never, text)[0]?.id).toBe(id)
 })
 
+test('the delete account answer says the synced vault and its linked devices go with the account', () => {
+  const entry = HELP_ENTRIES.find((item) => item.id === 'delete-account')
+  expect(entry?.answer).toBe('The bottom of the Overview page has Delete account. It deletes your sessions, eligibility, licences, desktop links and the synced vault with its linked devices. Local vaults are untouched.')
+})
+
 test('text that is just a complaint about something else finds nothing', () => {
   expect(matchHelp(HELP_ENTRIES, 'bug', 'The window flickers when I resize it on my monitor')).toEqual([])
   expect(matchHelp(HELP_ENTRIES, 'general', 'Please add a dark theme for the lock screen')).toEqual([])

@@ -96,7 +96,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
     categories: ['account', 'general'],
     keywords: ['delete account', 'delete my account', 'remove my account', 'close my account'],
     title: 'Deleting your website account',
-    answer: 'The bottom of the Overview page has Delete account. It deletes your sessions, eligibility, licences and desktop links. Local vaults are untouched.',
+    answer: 'The bottom of the Overview page has Delete account. It deletes your sessions, eligibility, licences, desktop links and the synced vault with its linked devices. Local vaults are untouched.',
     link: { label: 'Open your account', path: '/account' },
   },
   {
