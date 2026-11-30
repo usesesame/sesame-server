@@ -637,6 +637,28 @@ same id as the line, and any handler error line for that request carries it
 too. The line is INFO, except a response with status 500 or higher, which is
 ERROR, and the `/livez`, `/readyz`, and `/healthz` probes, which are DEBUG.
 
+
+### Metrics
+
+Set `SESAME_METRICS_ADDR` to serve counters at `/metrics` on a listener of
+its own, in the Prometheus text format. It is off when the value is empty,
+and the public API port never serves it. Inside the container set
+`SESAME_METRICS_ADDR=0.0.0.0:9101` and publish the port to the host's
+loopback only, as `127.0.0.1:9101:9101`, so a collector on the host can read
+it and nothing outside can.
+
+The counters are:
+
+- `sesame_http_requests_total` and `sesame_http_request_seconds_total`, by
+  route pattern and status class
+- `sesame_db_open_connections`, `sesame_db_in_use_connections`,
+  `sesame_db_max_open_connections`, `sesame_db_waits_total` and
+  `sesame_db_wait_seconds_total`, for the `accounts` and `admin` pools. A
+  rising wait count means requests are queueing for a database connection.
+- `sesame_sync_conflict_retries_total`, the Sync updates retried after a
+  serialization conflict or deadlock
+- `sesame_go_goroutines`, `sesame_go_heap_bytes` and `sesame_go_memory_bytes`
+
 The hourly maintenance run logs `purged delivered email outbox records` and
 `purged failed email outbox records` with a `count` field only when it removed
 rows. A failed purge logs a warning instead:

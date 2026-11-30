@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/netip"
@@ -31,6 +32,7 @@ import (
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/buildinfo"
 	"usesesame.app/backend/internal/httpapi"
+	"usesesame.app/backend/internal/metrics"
 	"usesesame.app/backend/internal/notifications"
 	"usesesame.app/backend/internal/releases"
 	"usesesame.app/backend/internal/syncsvc"
@@ -284,6 +286,15 @@ func main() {
 		defer backgroundJobs.Done()
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}()
+	var adminStats func() sql.DBStats
+	if adminService != nil {
+		adminStats = adminService.PoolStats
+	}
+	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats)
+	if err != nil {
+		slog.Error("Sesame API metrics could not start", "error", err)
+		os.Exit(1)
+	}
 	server := newAPIServer(env("SESAME_API_ADDR", "127.0.0.1:8787"), httpapi.New(config))
 
 	shutdownDone := make(chan struct{})
@@ -294,6 +305,9 @@ func main() {
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			slog.Error("API shutdown failed", "error", err)
+		}
+		if metricsServer != nil {
+			_ = metricsServer.Shutdown(shutdown)
 		}
 		if !waitForBackgroundJobs(shutdown, &backgroundJobs) {
 			slog.Error("Sesame API background jobs did not stop before the shutdown deadline")
@@ -307,6 +321,38 @@ func main() {
 	}
 	stop()
 	<-shutdownDone
+}
+
+func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats) (*http.Server, error) {
+	if address == "" {
+		return nil, nil
+	}
+	registry := metrics.New()
+	registry.AddPool("accounts", accountStats)
+	if adminStats != nil {
+		registry.AddPool("admin", adminStats)
+	}
+	registry.AddCounter("sesame_sync_conflict_retries_total", "Sync updates retried after a serialization conflict or deadlock.", pgstore.ConflictRetries)
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	config.Metrics = registry
+	server := &http.Server{
+		Handler:           registry.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("Sesame API metrics stopped", "error", err)
+		}
+	}()
+	slog.Info("Sesame API metrics listening", "address", listener.Addr().String())
+	server.Addr = listener.Addr().String()
+	return server, nil
 }
 
 func newAPIServer(address string, handler http.Handler) *http.Server {

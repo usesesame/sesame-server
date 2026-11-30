@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,6 +34,12 @@ func retryDelay(attempt int) time.Duration {
 		return ceiling
 	}
 	return time.Millisecond + time.Duration(binary.BigEndian.Uint64(random[:])%uint64(ceiling))
+}
+
+var conflictRetries atomic.Uint64
+
+func ConflictRetries() uint64 {
+	return conflictRetries.Load()
 }
 
 var (
@@ -60,6 +67,7 @@ func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
 		if attempt == maxUpdateAttempts {
 			return fmt.Errorf("sync update still conflicted after %d attempts: %w", attempt, err)
 		}
+		conflictRetries.Add(1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

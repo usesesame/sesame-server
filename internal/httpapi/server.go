@@ -29,7 +29,12 @@ const (
 	desktopLinkTTL    = 10 * time.Minute
 )
 
+type RequestObserver interface {
+	ObserveRequest(route string, status int, elapsed time.Duration)
+}
+
 type Config struct {
+	Metrics           RequestObserver
 	Version           string
 	Commit            string
 	DeploymentProfile DeploymentProfile
