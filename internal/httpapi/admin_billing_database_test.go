@@ -219,10 +219,10 @@ func TestASlowStripeKeepsTheStoredFactsWithinTheBudget(t *testing.T) {
 	env, admin := refundEnv(t, &transactionalRecordingSender{})
 	account, session := env.verifiedAccount("billing-facts-slow")
 	env.subscribeAt(account, session, "sub_facts_slow", time.Now().UTC().Add(-time.Hour))
-	env.stripe.invoiceDelay = 10 * time.Second
+	env.stripe.invoiceDelay.Store(int64(10 * time.Second))
 	started := time.Now()
 	recorder, facts := env.billingFacts(admin, account.id)
-	env.stripe.invoiceDelay = 0
+	env.stripe.invoiceDelay.Store(0)
 	if recorder.Code != http.StatusOK || !facts.Billing.InvoicesUnavailable || time.Since(started) > 8*time.Second {
 		t.Fatalf("a slow Stripe = %d after %s: %s", recorder.Code, time.Since(started), recorder.Body.String())
 	}

@@ -36,6 +36,8 @@ var errModeMismatch error = failure("the Stripe object comes from the other mode
 
 var ErrModeMismatch = errModeMismatch
 
+var errUnreadableAnswer error = failure("the Stripe answer could not be read")
+
 var ErrInvalidInvoice error = failure("the Stripe invoice is not valid")
 
 type APIError struct {
@@ -224,7 +226,7 @@ func (c *Client) call(ctx context.Context, method, path string, form url.Values,
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes {
-		return failure("the Stripe answer could not be read")
+		return errUnreadableAnswer
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		var failure struct {
@@ -245,7 +247,7 @@ func (c *Client) call(ctx context.Context, method, path string, form url.Values,
 		return &APIError{Status: response.StatusCode, Code: code, Param: param}
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return failure("the Stripe answer could not be read")
+		return errUnreadableAnswer
 	}
 	return nil
 }
@@ -621,7 +623,7 @@ func (c *Client) RecentInvoices(ctx context.Context, subscriptionID string) ([]b
 		} `json:"data"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/v1/invoices", query, "", &page); err != nil {
-		if err == failure("the Stripe answer could not be read") {
+		if errors.Is(err, errUnreadableAnswer) {
 			return nil, ErrInvalidInvoice
 		}
 		return nil, err

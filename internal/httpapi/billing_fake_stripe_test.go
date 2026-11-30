@@ -119,7 +119,7 @@ type fakeStripe struct {
 	invoicesMissing     atomic.Bool
 	invoicesRevoked     atomic.Bool
 	invoicesGarbled     atomic.Bool
-	invoiceDelay        time.Duration
+	invoiceDelay        atomic.Int64
 	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
@@ -229,9 +229,9 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.checkoutArrived.Add(1)
 		<-f.checkoutGate
 	}
-	if request.Method == http.MethodGet && request.URL.Path == "/v1/invoices" && f.invoiceDelay > 0 {
+	if delay := time.Duration(f.invoiceDelay.Load()); request.Method == http.MethodGet && request.URL.Path == "/v1/invoices" && delay > 0 {
 		select {
-		case <-time.After(f.invoiceDelay):
+		case <-time.After(delay):
 		case <-request.Context().Done():
 			return
 		}
