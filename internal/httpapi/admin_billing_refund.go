@@ -60,7 +60,7 @@ func (a *api) adminBillingRefundPreview(response http.ResponseWriter, request *h
 	if !invoice.PaidAt.IsZero() {
 		payment["paidAt"] = invoice.PaidAt
 	}
-	body := map[string]any{"payment": payment}
+	body := map[string]any{"payment": payment, "withdrawn": preview.Withdrawn, "canKeepSync": preview.CanKeepSync}
 	if !invoice.PeriodEnd.IsZero() {
 		body["periodEnd"] = invoice.PeriodEnd
 	}
@@ -84,6 +84,9 @@ func (a *api) latestRefundableInvoice(response http.ResponseWriter, request *htt
 	switch {
 	case errors.Is(err, billing.ErrSubscriptionGone):
 		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "Stripe has no such subscription, so nothing was refunded.")
+		return "", billing.Invoice{}, false
+	case stripe.PermissionRefused(err):
+		writeError(response, http.StatusServiceUnavailable, "billing_key_refused", "The Stripe key may not read invoices, invoice payments or payment intents, so nothing was refunded.")
 		return "", billing.Invoice{}, false
 	case errors.Is(err, stripe.ErrModeMismatch):
 		writeError(response, http.StatusConflict, "refund_wrong_mode", "The payment belongs to the other Stripe mode, so nothing was refunded.")
@@ -128,7 +131,7 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
-	refund, err := a.recordAdminRefund(ctx, actor, accountID, input.Action, reason, subscriptionID, input.InvoiceID, invoice, a.adminIPHash(request))
+	refund, kept, err := a.recordAdminRefund(ctx, actor, accountID, input.Action, reason, subscriptionID, input.InvoiceID, invoice, a.adminIPHash(request))
 	switch {
 	case errors.Is(err, billing.ErrRefundNoSubscription), errors.Is(err, billing.ErrAccountNotFound):
 		writeError(response, http.StatusNotFound, "billing_subscription_not_found", "This account has no subscription to refund.")
@@ -168,29 +171,34 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 		pending = true
 	}
 	body := map[string]any{"action": refund.Action, "amountMinor": refund.AmountMinor, "currency": refund.Currency, "alreadyRefunded": !refund.Recorded, "refundPending": pending}
-	if !refund.KeepUntil.IsZero() {
-		body["keepUntil"] = refund.KeepUntil
+	if kept.Until != nil {
+		body["keepUntil"] = kept.Until
+	}
+	if kept.NoEnd {
+		body["keepNoEnd"] = true
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"refund": body})
 }
 
-func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, accountID, action, reason, subscriptionID, expectedInvoice string, invoice billing.Invoice, ipHash string) (billing.AdminRefund, error) {
+func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, accountID, action, reason, subscriptionID, expectedInvoice string, invoice billing.Invoice, ipHash string) (billing.AdminRefund, adminstore.KeptLicence, error) {
+	var kept adminstore.KeptLicence
 	lock, err := a.config.Billing.LockAccount(ctx, accountID, adminRefundLockWait)
 	if err != nil {
-		return billing.AdminRefund{}, err
+		return billing.AdminRefund{}, kept, err
 	}
 	defer lock.Release()
 	email, err := lock.AccountEmail(ctx)
 	if err != nil {
-		return billing.AdminRefund{}, err
+		return billing.AdminRefund{}, kept, err
 	}
 	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
 	var message AccountEmail
 	refund, err := lock.RefundLatest(ctx, a.config.Stripe.Name(), action, subscriptionID, expectedInvoice, invoice, func(ctx context.Context, tx *sql.Tx, refund billing.AdminRefund) error {
-		kept, err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason, InvoiceID: refund.InvoiceID, SubscriptionID: refund.SubscriptionID, Since: refund.Since}, ipHash)
+		recorded, err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason, InvoiceID: refund.InvoiceID, SubscriptionID: refund.SubscriptionID, Since: refund.Since}, ipHash)
 		if err != nil {
 			return err
 		}
+		kept = recorded
 		message = refundEmail(email, refund, kept)
 		if !transactional || email == "" {
 			return nil
@@ -202,14 +210,14 @@ func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, a
 			requestLog(ctx).Warn("Sesame billing could not send the refund email", "count", 1)
 		}
 	}
-	return refund, err
+	return refund, kept, err
 }
 
-func refundEmail(to string, refund billing.AdminRefund, kept *time.Time) AccountEmail {
+func refundEmail(to string, refund billing.AdminRefund, kept adminstore.KeptLicence) AccountEmail {
 	amount := formatMinorAmount(refund.AmountMinor, refund.Currency)
 	body := "Sesame refunded " + amount + " for your Sesame Sync plan to the card you paid with. Your bank can take up to 10 days to show it."
-	if refund.Action == billing.RefundKeepSync && kept != nil {
-		body += " Sesame Sync keeps working until " + billing.WithdrawalDate(*kept) + ", and the plan does not renew."
+	if refund.Action == billing.RefundKeepSync && kept.Until != nil {
+		body += " Sesame Sync keeps working until " + billing.WithdrawalDate(*kept.Until) + ", and the plan does not renew."
 	} else if refund.Action == billing.RefundKeepSync {
 		body += " Sesame Sync keeps working, and the plan does not renew."
 	} else {

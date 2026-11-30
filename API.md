@@ -886,7 +886,7 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   answers `404 admin_record_not_found`.
 - `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
   and returns
-  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded},periodEnd?}`
+  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded},periodEnd?,withdrawn,canKeepSync}`
   for the latest invoice of the account's current subscription, read from
   Stripe, so the console can show the payment before anyone refunds it.
 - `POST /v1/admin/users/{accountID}/billing/refund` with
@@ -904,12 +904,18 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   of the paid period, and never shortens one. It then asks Stripe to cancel and
   refund, and the billing maintenance loop retries until both are done. It
   answers `200` with
-  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?}}`.
-  A payment already covered by a refund from the console or a withdrawal
-  answers the same with `alreadyRefunded:true` and changes nothing. A partly
+  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?,keepNoEnd?}}`,
+  where `keepNoEnd` means an existing manual licence with no end already keeps
+  Sync. A payment already covered by an earlier refund from the console answers
+  the same with `alreadyRefunded:true`, the action and amount of that refund,
+  and changes nothing. A payment that is still marked disputed is refused, and
+  Stripe keeps that mark after a dispute closes, so such a payment is refunded
+  in the Stripe dashboard. A partly
   refunded payment is refunded for what is left, and `amountMinor` names that.
   The audit entry also holds the invoice and subscription ids and the time the
-  refund starts from. A later withdrawal ends a licence that the refund kept. It answers
+  refund starts from. A later withdrawal of any purchase on the account ends a
+  licence that a refund created, and gives a licence that a refund extended
+  back its own end, or ends it if that end has passed. It answers
   `404 billing_subscription_not_found` with no subscription,
   `409 refund_nothing_paid` when the latest invoice paid nothing,
   `409 refund_already_refunded` when Stripe shows it refunded,
@@ -917,8 +923,9 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   invoice of the other Stripe mode,
   `409 refund_already_withdrawn` after a withdrawal,
   `409 refund_no_paid_period` for `refund_keep` when the paid period has ended,
-  and `503 billing_unavailable` when Stripe cannot be read, and then nothing is
-  recorded. The admin identity from `GET /v1/admin/auth/me` carries
+  `503 billing_key_refused` when the Stripe key may not read invoices, invoice
+  payments or payment intents, and `503 billing_unavailable` when Stripe cannot
+  be read, and then nothing is recorded. The admin identity from `GET /v1/admin/auth/me` carries
   `billing:true` when billing is on, so the console shows the action only then.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
   own admin session. Send exactly one of `password` or `code`; the code is a

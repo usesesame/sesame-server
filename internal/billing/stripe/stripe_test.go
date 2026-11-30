@@ -857,7 +857,7 @@ func TestTheLatestInvoiceIsReadWithItsAmountAndRefusedFromTheOtherMode(t *testin
 	})
 	client := testClient(t, server)
 	invoice, err := client.LatestInvoice(context.Background(), "sub_paid")
-	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC(), RefundedMinor: 250, Disputed: true}) {
+	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC(), RefundedMinor: 250, Disputed: true, RefundablePayments: 1}) {
 		t.Fatalf("the latest invoice = %+v %v", invoice, err)
 	}
 	for _, id := range []string{"sub_live_invoice", "sub_bad_currency"} {

@@ -18,7 +18,7 @@ func TestARefundTheQueueAlreadyCoversIsNotRecordedTwice(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Release()
-		recorded, err := lock.RefundLatest(context.Background(), "fake", RefundEndSync, "sub_two_invoices", invoice, Invoice{ID: invoice, Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: paid, PeriodEnd: time.Now().UTC().Add(time.Hour)}, nil)
+		recorded, err := lock.RefundLatest(context.Background(), "fake", RefundEndSync, "sub_two_invoices", invoice, Invoice{ID: invoice, Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: paid, PeriodEnd: time.Now().UTC().Add(time.Hour), RefundablePayments: 1}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

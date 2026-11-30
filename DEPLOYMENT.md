@@ -166,6 +166,11 @@ These settings are optional or have a default:
   keep working. A purchase from outside the EU is refunded after the charge.
   If the account's Radar plan includes custom rules, a rule on
   `:card_country:` can refuse cards issued outside the EU before the charge.
+  A restricted `rk_` key needs write access to Checkout Sessions, the customer
+  portal, Subscriptions and Refunds, and read access to Customers, Invoices,
+  Invoice Payments, Payment Intents, Charges and Disputes. That is an inference
+  from the calls the API makes. Stripe's own names for the permissions are the
+  ones to check.
   Set the Stripe customer portal so it offers no switch to another price,
   because a switch to the monthly price would bring monthly back.
   The

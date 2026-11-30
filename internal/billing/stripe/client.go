@@ -48,6 +48,11 @@ func (e *APIError) Error() string {
 
 func (e *APIError) SafeDescription() string { return e.Error() }
 
+func PermissionRefused(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusUnauthorized)
+}
+
 func (e *APIError) Permanent() bool {
 	return e.Status >= 400 && e.Status < 500 && e.Status != http.StatusTooManyRequests && e.Status != http.StatusConflict
 }
@@ -526,16 +531,17 @@ func (c *Client) LatestInvoice(ctx context.Context, subscriptionID string) (bill
 	if invoice.Status != "paid" {
 		return invoice, nil
 	}
-	refunded, disputed, err := c.invoiceCharge(ctx, latest.ID)
+	refunded, disputed, payments, err := c.invoiceCharge(ctx, latest.ID)
 	if err != nil {
 		return billing.Invoice{}, err
 	}
 	invoice.RefundedMinor = refunded
 	invoice.Disputed = disputed
+	invoice.RefundablePayments = payments
 	return invoice, nil
 }
 
-func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bool, error) {
+func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bool, int, error) {
 	query := url.Values{}
 	query.Set("invoice", invoiceID)
 	query.Set("limit", "10")
@@ -548,10 +554,11 @@ func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bo
 		} `json:"data"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/v1/invoice_payments", query, "", &payments); err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	var refunded int64
 	disputed := false
+	count := 0
 	for _, payment := range payments.Data {
 		intent := idOf(payment.Payment.PaymentIntent)
 		if payment.Status != "paid" || intent == "" {
@@ -567,15 +574,16 @@ func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bo
 		expand := url.Values{}
 		expand.Set("expand[]", "latest_charge")
 		if err := c.fetch(ctx, "/v1/payment_intents/", intent, expand, &object); err != nil {
-			return 0, false, err
+			return 0, false, 0, err
 		}
 		if object.Livemode != c.config.Live {
-			return 0, false, errModeMismatch
+			return 0, false, 0, errModeMismatch
 		}
 		refunded += object.LatestCharge.AmountRefunded
 		disputed = disputed || object.LatestCharge.Disputed
+		count++
 	}
-	return refunded, disputed, nil
+	return refunded, disputed, count, nil
 }
 
 func (c *Client) RefundLatestPayment(ctx context.Context, subscriptionID string) error {

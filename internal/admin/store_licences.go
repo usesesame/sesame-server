@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -118,22 +117,33 @@ type BillingRefund struct {
 
 const refundKeepReference = "refund_keep:"
 
-func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Account, accountID string, refund BillingRefund, ipHash string) (*time.Time, error) {
+type KeptLicence struct {
+	Until *time.Time
+	NoEnd bool
+}
+
+func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Account, accountID string, refund BillingRefund, ipHash string) (KeptLicence, error) {
 	detail := map[string]any{
 		"action": refund.Action, "reason": refund.Reason, "amountMinor": refund.AmountMinor, "currency": refund.Currency,
 		"invoiceId": refund.InvoiceID, "subscriptionId": refund.SubscriptionID, "refundsPaidSince": refund.Since.UTC().Format(time.RFC3339),
 	}
-	var kept *time.Time
+	var kept KeptLicence
 	if !refund.KeepUntil.IsZero() {
-		end, err := keepSyncLicenceUntil(ctx, tx, actor, accountID, refund.KeepUntil.UTC())
+		licenceID, end, previous, changed, err := keepSyncLicenceUntil(ctx, tx, actor, accountID, refund.KeepUntil.UTC())
 		if err != nil {
-			return nil, err
+			return KeptLicence{}, err
 		}
-		kept = end
-		if end != nil {
-			detail["keepUntil"] = end.UTC().Format(time.RFC3339)
-		} else {
+		if end == nil {
+			kept.NoEnd = true
 			detail["keepUntil"] = "no end"
+		} else {
+			kept.Until = end
+			detail["keepUntil"] = end.UTC().Format(time.RFC3339)
+		}
+		if changed {
+			if _, err := tx.ExecContext(ctx, `UPDATE sesame_billing_admin_refunds SET kept_licence_id = $2, kept_previous_end = $3 WHERE provider_invoice_id = $1`, refund.InvoiceID, licenceID, previous); err != nil {
+				return KeptLicence{}, err
+			}
 		}
 	}
 	return kept, insertAudit(ctx, tx, actor, "user.billing.refund", "account", accountID, detail, ipHash)
@@ -143,51 +153,67 @@ func (s *Store) EndRefundKeepLicencesTx(ctx context.Context, tx *sql.Tx, account
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', 'withdrawal', true)`); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE sesame_licences SET status = 'revoked'
-		WHERE account_id = $1 AND product = $2 AND source = 'manual' AND status IN ('pending', 'active', 'grace_period') AND receipt_reference LIKE $3
-	`, accountID, syncProduct, refundKeepReference+"%")
+	var licenceID string
+	var previous sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+		SELECT refund.kept_licence_id, refund.kept_previous_end
+		FROM sesame_billing_admin_refunds AS refund
+		JOIN sesame_licences AS licence ON licence.id = refund.kept_licence_id
+		WHERE refund.account_id = $1 AND licence.status IN ('pending', 'active', 'grace_period') AND licence.receipt_reference LIKE $2
+		ORDER BY refund.created_at ASC
+		LIMIT 1
+		FOR UPDATE OF licence
+	`, accountID, refundKeepReference+"%").Scan(&licenceID, &previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if previous.Valid && previous.Time.After(time.Now().UTC()) {
+		_, err = tx.ExecContext(ctx, `UPDATE sesame_licences SET expires_at = $2, receipt_reference = 'admin:restored-after-withdrawal' WHERE id = $1`, licenceID, previous.Time)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_licences SET status = 'revoked' WHERE id = $1`, licenceID)
 	return err
 }
 
-func keepSyncLicenceUntil(ctx context.Context, tx *sql.Tx, actor Account, accountID string, until time.Time) (*time.Time, error) {
+func keepSyncLicenceUntil(ctx context.Context, tx *sql.Tx, actor Account, accountID string, until time.Time) (string, *time.Time, *time.Time, bool, error) {
 	if err := lockAccountForLicence(ctx, tx, accountID); err != nil {
-		return nil, err
+		return "", nil, nil, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', 'admin_refund_keep', true)`); err != nil {
-		return nil, err
+		return "", nil, nil, false, err
 	}
-	var licenceID, reference string
+	var licenceID string
 	var expiresAt sql.NullTime
 	err := tx.QueryRowContext(ctx, `
-		SELECT id, expires_at, COALESCE(receipt_reference, '') FROM sesame_licences
+		SELECT id, expires_at FROM sesame_licences
 		WHERE account_id = $1 AND product = $2 AND source = 'manual' AND status IN ('pending', 'active', 'grace_period')
 		FOR UPDATE
-	`, accountID, syncProduct).Scan(&licenceID, &expiresAt, &reference)
+	`, accountID, syncProduct).Scan(&licenceID, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		id, idErr := newID()
 		if idErr != nil {
-			return nil, idErr
+			return "", nil, nil, false, idErr
 		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO sesame_licences (id, account_id, product, status, source, expires_at, receipt_reference)
 			VALUES ($1, $2, $3, 'active', 'manual', $4, $5)
 		`, id, accountID, syncProduct, until, refundKeepReference+actor.ID)
-		return &until, err
+		return id, &until, nil, true, err
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, nil, false, err
 	}
 	if !expiresAt.Valid {
-		return nil, nil
+		return licenceID, nil, nil, false, nil
 	}
 	if !expiresAt.Time.Before(until) {
 		end := expiresAt.Time.UTC()
-		return &end, nil
+		return licenceID, &end, nil, false, nil
 	}
-	if !strings.HasPrefix(reference, refundKeepReference) {
-		reference = "admin:" + actor.ID
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE sesame_licences SET expires_at = $2, receipt_reference = $3 WHERE id = $1`, licenceID, until, reference)
-	return &until, err
+	previous := expiresAt.Time.UTC()
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_licences SET expires_at = $2, receipt_reference = $3 WHERE id = $1`, licenceID, until, refundKeepReference+actor.ID)
+	return licenceID, &until, &previous, true, err
 }

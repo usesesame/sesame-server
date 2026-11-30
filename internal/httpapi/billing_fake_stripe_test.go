@@ -110,6 +110,8 @@ type fakeStripe struct {
 	openSessions        map[string]bool
 	refundKeys          map[string]bool
 	refundedOutside     map[string]int64
+	noPayments          map[string]bool
+	keyRefused          atomic.Bool
 	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
@@ -324,6 +326,8 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case strings.HasPrefix(path, "/v1/charges/"):
 		charge := f.charges[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"charge","livemode":false,"payment_intent":%q,"amount_refunded":%d,"refunded":%t,"billing_details":{"email":%q,"name":%q},%s}`, id, charge.PaymentIntent, charge.Refunded, charge.Full, canaryBillingEmail, canaryName, f.customerDetails()))
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/") && f.keyRefused.Load():
+		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
 	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/"):
 		refunded := f.refundedOutside[id]
 		for _, intent := range f.refunded {
@@ -359,6 +363,8 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
 	case request.Method == http.MethodGet && path == "/v1/invoices":
 		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
+	case path == "/v1/invoice_payments" && f.noPayments[form.Get("invoice")]:
+		f.write(response, 200, `{"object":"list","data":[]}`)
 	case path == "/v1/invoice_payments" && form.Get("invoice") != "":
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"id":"inpay_fake","invoice":%q,"status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_for_%s"}}]}`, form.Get("invoice"), form.Get("invoice")))
 	case path == "/v1/invoice_payments":

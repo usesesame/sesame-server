@@ -24,14 +24,15 @@ var (
 )
 
 type Invoice struct {
-	ID            string
-	Status        string
-	AmountPaid    int64
-	Currency      string
-	PaidAt        time.Time
-	PeriodEnd     time.Time
-	RefundedMinor int64
-	Disputed      bool
+	ID                 string
+	Status             string
+	AmountPaid         int64
+	Currency           string
+	PaidAt             time.Time
+	PeriodEnd          time.Time
+	RefundedMinor      int64
+	Disputed           bool
+	RefundablePayments int
 }
 
 type AdminRefund struct {
@@ -57,6 +58,8 @@ type RefundPreview struct {
 	Invoice         Invoice
 	RefundableMinor int64
 	AlreadyRefunded bool
+	Withdrawn       bool
+	CanKeepSync     bool
 }
 
 func refundable(invoice Invoice) int64 {
@@ -73,7 +76,15 @@ func coveredByQueue(ctx context.Context, q querier, subscriptionID string, invoi
 }
 
 func (s *Store) PreviewRefund(ctx context.Context, subscriptionID string, invoice Invoice) (RefundPreview, error) {
-	preview := RefundPreview{Invoice: invoice, RefundableMinor: refundable(invoice)}
+	preview := RefundPreview{Invoice: invoice, RefundableMinor: refundable(invoice), CanKeepSync: invoice.PeriodEnd.After(s.now())}
+	var withdrawn bool
+	if err := s.db.QueryRowContext(ctx, `SELECT withdrawn_at IS NOT NULL FROM sesame_billing_subscriptions WHERE provider_subscription_id = $1`, subscriptionID).Scan(&withdrawn); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return RefundPreview{}, err
+	}
+	preview.Withdrawn = withdrawn
+	if invoice.RefundablePayments == 0 {
+		preview.RefundableMinor = 0
+	}
 	if invoice.ID == "" || invoice.PaidAt.IsZero() {
 		return preview, nil
 	}
@@ -116,7 +127,18 @@ func (l *AccountLock) RefundLatest(ctx context.Context, provider, action, subscr
 		return AdminRefund{}, err
 	}
 	if covered {
+		var storedAction string
+		var storedAmount int64
+		err := tx.QueryRowContext(ctx, `SELECT action, amount_minor FROM sesame_billing_admin_refunds WHERE provider_invoice_id = $1`, invoice.ID).Scan(&storedAction, &storedAmount)
+		if err == nil {
+			refund.Action, refund.AmountMinor = storedAction, storedAmount
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return AdminRefund{}, err
+		}
 		return refund, nil
+	}
+	if invoice.RefundablePayments == 0 {
+		return AdminRefund{}, ErrRefundNothingPaid
 	}
 	if invoice.Disputed {
 		return AdminRefund{}, ErrRefundDisputed

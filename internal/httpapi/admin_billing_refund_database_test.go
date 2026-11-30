@@ -175,8 +175,9 @@ func TestKeepingSyncNeverShortensAManualLicence(t *testing.T) {
 	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{}); granted.Code != http.StatusNoContent {
 		t.Fatalf("grant = %d %s", granted.Code, granted.Body.String())
 	}
-	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Goodwill"}); done.Code != http.StatusOK {
-		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Goodwill"})
+	if done.Code != http.StatusOK || !strings.Contains(done.Body.String(), `"keepNoEnd":true`) || strings.Contains(done.Body.String(), "keepUntil") {
+		t.Fatalf("the answer for an open-ended licence = %d %s", done.Code, done.Body.String())
 	}
 	if live, end := env.manualLicenceEnd(account.id); !live || end != nil {
 		t.Fatalf("an open-ended manual licence was given the end %v", end)
@@ -520,5 +521,85 @@ func TestThePreviewNeedsThePermissionAndReportsMissingSubscriptions(t *testing.T
 	env.stripe.mu.Unlock()
 	if gone := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil); gone.Code != http.StatusNotFound {
 		t.Fatalf("a subscription Stripe no longer has = %d %s", gone.Code, gone.Body.String())
+	}
+}
+
+func TestAWithdrawalAfterARefundThatExtendedAGrantRestoresTheGrant(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-extended-grant")
+	env.subscribeAt(account, session, "sub_refund_extended", time.Now().UTC().Add(-time.Hour))
+	grantEnd := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	if granted := env.adminCall(admin, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+account.id+"/sync-licence", map[string]any{"expiresAt": grantEnd}); granted.Code != http.StatusNoContent {
+		t.Fatalf("grant = %d %s", granted.Code, granted.Body.String())
+	}
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	if _, end := env.manualLicenceEnd(account.id); end == nil || !end.After(grantEnd) {
+		t.Fatalf("the refund did not extend the grant: %v", end)
+	}
+	if withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil); withdrawn.Code != http.StatusAccepted {
+		t.Fatalf("withdraw = %d %s", withdrawn.Code, withdrawn.Body.String())
+	}
+	if live, end := env.manualLicenceEnd(account.id); !live || end == nil || !end.Equal(grantEnd) {
+		t.Fatalf("after the withdrawal the grant is live=%t until %v, want its own end %v", live, end, grantEnd)
+	}
+}
+
+func TestASecondClickReportsTheRefundThatWasMade(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-echo")
+	env.subscribeAt(account, session, "sub_refund_echo", time.Now().UTC().Add(-30*24*time.Hour))
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional"}); done.Code != http.StatusOK {
+		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
+	}
+	again := decodeRefund(t, env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}))
+	if !again.Refund.AlreadyRefunded || again.Refund.Action != "refund_keep" || again.Refund.AmountMinor != 1000 {
+		t.Fatalf("a second click reported %+v", again.Refund)
+	}
+}
+
+func TestAnInvoiceWithNoRefundablePaymentIsRefused(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-no-payment")
+	env.subscribeAt(account, session, "sub_refund_no_payment", time.Now().UTC().Add(-30*24*time.Hour))
+	env.stripe.mu.Lock()
+	env.stripe.noPayments = map[string]bool{"in_refund_no_payment": true}
+	env.stripe.mu.Unlock()
+	if refused := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "Fictional"}); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "refund_nothing_paid") {
+		t.Fatalf("an invoice paid outside Stripe = %d %s", refused.Code, refused.Body.String())
+	}
+	if env.refundAudits(account.id) != 0 || env.refundEmails(account.id) != 0 {
+		t.Fatalf("a refund of nothing was audited or emailed")
+	}
+}
+
+func TestThePreviewSaysWhatTheServerWouldRefuse(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	withdrawn, withdrawnSession := env.verifiedAccount("billing-refund-preview-withdrawn")
+	env.subscribeAt(withdrawn, withdrawnSession, "sub_preview_withdrawn", time.Now().UTC().Add(-time.Hour))
+	if done := env.web(http.MethodPost, "/v1/account/billing/withdraw", withdrawnSession, nil); done.Code != http.StatusAccepted {
+		t.Fatalf("withdraw = %d", done.Code)
+	}
+	if preview := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+withdrawn.id+"/billing/refund", nil); !strings.Contains(preview.Body.String(), `"withdrawn":true`) {
+		t.Fatalf("the preview of a withdrawn purchase = %s", preview.Body.String())
+	}
+	ended, endedSession := env.verifiedAccount("billing-refund-preview-ended")
+	env.subscribeAt(ended, endedSession, "sub_preview_ended", time.Now().UTC().Add(-400*24*time.Hour))
+	env.stripe.mu.Lock()
+	env.stripe.subs["sub_preview_ended"].PeriodEnd = time.Now().UTC().Add(-time.Hour)
+	env.stripe.mu.Unlock()
+	if preview := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+ended.id+"/billing/refund", nil); !strings.Contains(preview.Body.String(), `"canKeepSync":false`) {
+		t.Fatalf("the preview after the paid period = %s", preview.Body.String())
+	}
+}
+
+func TestAStripeKeyThatMayNotReadPaymentsIsNamed(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-refund-key")
+	env.subscribeAt(account, session, "sub_refund_key", time.Now().UTC().Add(-30*24*time.Hour))
+	env.stripe.keyRefused.Store(true)
+	if refused := env.adminCall(admin, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+account.id+"/billing/refund", nil); refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "billing_key_refused") {
+		t.Fatalf("a restricted key = %d %s", refused.Code, refused.Body.String())
 	}
 }

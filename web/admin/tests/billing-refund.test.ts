@@ -20,11 +20,11 @@ function admin(role: Role, permissions: Permission[]): AdminAccount {
 
 const person: User = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 
-const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false }, periodEnd: '2027-11-02T10:00:00Z' }
+const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false }, periodEnd: '2027-11-02T10:00:00Z', withdrawn: false, canKeepSync: true }
 
-function mockApp(me: AdminAccount, billing = true, payment: Record<string, unknown> = {}) {
+function mockApp(me: AdminAccount, billing = true, payment: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
   api.request.mockImplementation(async (path: string) => {
-    if (path === '/v1/admin/users/user-test/billing/refund') return { ...preview, payment: { ...preview.payment, ...payment } }
+    if (path === '/v1/admin/users/user-test/billing/refund') return { ...preview, ...extra, payment: { ...preview.payment, ...payment } }
     if (path === '/v1/admin/auth/me') return { admin: me, deploymentProfile: 'project', billing }
     if (path === '/v1/admin/overview') return { overview: {} }
     if (path.startsWith('/v1/admin/users?')) return { users: [person], total: 1 }
@@ -117,4 +117,42 @@ test('a partly refunded payment names what is left', async () => {
   const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
   expect(await within(detail).findByText(/of which 6\.00 EUR is left to refund/)).toBeTruthy()
+})
+
+test('a withdrawn purchase offers no refund, and an ended period offers no keep', async () => {
+  mockApp(admin('billing', ['users:read', 'licences:write']), true, {}, { withdrawn: true })
+  let detail = await openUser()
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  expect(await within(detail).findByText('The person withdrew from this purchase, and the withdrawal refunds every payment.')).toBeTruthy()
+  expect(within(detail).queryByRole('button', { name: 'Refund payment' })).toBeNull()
+  cleanup()
+  mockApp(admin('billing', ['users:read', 'licences:write']), true, {}, { canKeepSync: false })
+  detail = await openUser()
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  const keep = await within(detail).findByRole('radio', { name: 'Keep Sync is not possible, because the paid period has ended' }) as HTMLInputElement
+  expect(keep.disabled).toBe(true)
+})
+
+test('a licence with no end is reported as having no end', async () => {
+  mockApp(admin('billing', ['users:read', 'licences:write']))
+  api.mutate.mockResolvedValue({ refund: { action: 'refund_keep', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false, keepNoEnd: true } })
+  const detail = await openUser()
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  await fireEvent.click(await within(detail).findByRole('radio', { name: /Keep Sync until/ }))
+  await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'Fictional' } })
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
+  expect(await screen.findByText('Refunded 10.00 EUR. Sync keeps working with no end date.')).toBeTruthy()
+})
+
+test('a payment that changed while the form was open is loaded again and the error stays in view', async () => {
+  const { APIError } = await import('../src/lib/api')
+  mockApp(admin('billing', ['users:read', 'licences:write']))
+  api.mutate.mockRejectedValue(new APIError('The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.', 409, 'refund_payment_changed'))
+  const detail = await openUser()
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  await fireEvent.click(await within(detail).findByRole('radio', { name: 'End Sync now' }))
+  await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'Fictional' } })
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
+  expect(await screen.findByText('The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.')).toBeTruthy()
+  await waitFor(() => expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing/refund')).toHaveLength(2))
 })
