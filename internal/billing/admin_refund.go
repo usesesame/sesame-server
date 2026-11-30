@@ -19,7 +19,7 @@ var (
 	ErrRefundAlreadyWithdrawn = errors.New("the purchase was withdrawn, which refunds every payment")
 	ErrRefundNoPaidPeriod     = errors.New("the paid period has no end in the future, so Sync cannot be kept until it ends")
 	ErrRefundUnknownAction    = errors.New("the refund action is not known")
-	ErrRefundAlreadyRefunded  = errors.New("Stripe shows this payment as refunded already")
+	ErrRefundAlreadyRefunded  = errors.New("the provider shows this payment as refunded already")
 	ErrRefundDisputed         = errors.New("the payment is disputed, so it is returned through the dispute")
 	ErrRefundSplitPayment     = errors.New("the invoice was paid in more than one part")
 )

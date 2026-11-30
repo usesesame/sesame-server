@@ -21,6 +21,7 @@ const titles: Record<string, string> = {
   download_ticket_issued: 'Created a download link',
   download_redeemed: 'Downloaded Sesame',
   billing_withdrawn: 'Withdrew from the Sesame Sync purchase',
+  billing_refunded: 'Sesame refunded a Sync payment',
 }
 
 const genericLabels = new Set(['', 'Sesame account', 'Sesame desktop', 'Passkey', 'Browser', 'Verified private-beta download', 'Sesame Sync'])

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
@@ -200,6 +201,9 @@ func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, a
 			return err
 		}
 		kept = recorded
+		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: accountID, Type: "billing_refunded", Label: "Sesame Sync"}); err != nil {
+			return err
+		}
 		message = refundEmail(email, refund, kept)
 		if !transactional || email == "" {
 			return nil

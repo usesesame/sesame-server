@@ -124,7 +124,7 @@ func TestAnAdminRefundAndEndCancelsRefundsAuditsAndEmailsOnce(t *testing.T) {
 	if env.stripe.status("sub_refund_end") != "canceled" || env.stripe.refundCount("pi_for_in_refund_end") != 1 {
 		t.Fatalf("the subscription was not cancelled and refunded once")
 	}
-	if env.refundAudits(account.id) != 1 || env.refundEmails(account.id) != 1 {
+	if env.refundAudits(account.id) != 1 || env.refundEmails(account.id) != 1 || env.count(`SELECT COUNT(*) FROM sesame_account_events WHERE account_id = $1 AND event_type = 'billing_refunded'`, account.id) != 1 {
 		t.Fatalf("audit %d emails %d", env.refundAudits(account.id), env.refundEmails(account.id))
 	}
 	email := sender.sent[len(sender.sent)-1]
