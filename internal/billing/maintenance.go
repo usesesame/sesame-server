@@ -492,7 +492,7 @@ func (s *Store) runPendingCancel(ctx context.Context, provider Provider, only st
 		return false, false, err
 	}
 	if refundSince.Valid {
-		return s.runWithdrawal(ctx, tx, provider, subscriptionID, attempts, cancelDone, refundSince.Time)
+		return s.runWithdrawal(ctx, tx, provider, subscriptionID, attempts, cancelDone, refundSince.Time, createdAt)
 	}
 	var bound bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_subscriptions WHERE provider_subscription_id = $1)`, subscriptionID).Scan(&bound); err != nil {

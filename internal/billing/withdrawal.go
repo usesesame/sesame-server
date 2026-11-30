@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	WithdrawalDays     = 14
-	withdrawalTimeZone = "Europe/Vilnius"
-	paidBeforeStart    = 24 * time.Hour
+	WithdrawalDays       = 14
+	withdrawalTimeZone   = "Europe/Vilnius"
+	paidBeforeStart      = 24 * time.Hour
+	withdrawalAlertAfter = 72 * time.Hour
 )
 
 var (
@@ -143,10 +144,14 @@ func (s *Store) FinishWithdrawal(ctx context.Context, provider Provider, subscri
 	return err
 }
 
-func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider, subscriptionID string, attempts int, cancelDone bool, since time.Time) (bool, bool, error) {
+func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider, subscriptionID string, attempts int, cancelDone bool, since, createdAt time.Time) (bool, bool, error) {
 	now := s.now()
+	late := now.Sub(createdAt) > withdrawalAlertAfter
 	if !cancelDone {
 		if !cancelled(ctx, provider, subscriptionID) {
+			if late {
+				slog.Error("Sesame billing has not managed to cancel a withdrawn subscription for over three days, and the refund is due within 14 days of the withdrawal", "count", 1)
+			}
 			if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 				return false, false, err
 			}
@@ -157,8 +162,8 @@ func (s *Store) runWithdrawal(ctx context.Context, tx *sql.Tx, provider Provider
 		}
 	}
 	if err := provider.RefundInvoicesPaidSince(ctx, subscriptionID, since); err != nil {
-		if refusedForGood(err) {
-			slog.Error("Sesame billing could not refund a withdrawal because the provider refused it, so a person must refund it by hand", "error", SafeError(err))
+		if refusedForGood(err) || late {
+			slog.Error("Sesame billing keeps retrying a withdrawal refund that the provider refused or that is over three days old. Refund the payment in the Stripe dashboard, which closes the withdrawal on the next try, and never send the money another way", "error", SafeError(err))
 		}
 		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 			return false, false, err

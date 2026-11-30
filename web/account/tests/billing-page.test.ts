@@ -330,7 +330,7 @@ test('a purchase inside the 14 days offers a withdrawal under the one primary ac
   expect(buttons.filter((button) => button.className === 'button')).toHaveLength(1)
 })
 
-test('withdrawing asks once with the amount, can be kept, and then shows the withdrawal and its refund', async () => {
+test('withdrawing asks once, can be kept, and then shows the withdrawal and its refund', async () => {
   let state: BillingState = withdrawable
   serve(() => json(200, state), {
     'POST /v1/account/billing/withdraw': () => {

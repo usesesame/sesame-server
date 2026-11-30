@@ -480,7 +480,7 @@ func TestTheStartFromTheProviderReplacesAndIsNeverErased(t *testing.T) {
 
 type permanentRefusal struct{}
 
-func (permanentRefusal) Error() string    { return "fictional refusal" }
+func (permanentRefusal) Error() string   { return "fictional refusal" }
 func (permanentRefusal) Permanent() bool { return true }
 
 func TestARefusedOrMissingRefundNeverClosesTheWithdrawal(t *testing.T) {
@@ -503,7 +503,7 @@ func TestARefusedOrMissingRefundNeverClosesTheWithdrawal(t *testing.T) {
 			if row := env.pending("sub_refused"); row.completed || !row.cancelDone {
 				t.Fatalf("after %s the row is %+v", name, row)
 			}
-			if !bytes.Contains(captured.Bytes(), []byte("level=ERROR")) || !bytes.Contains(captured.Bytes(), []byte("by hand")) {
+			if !bytes.Contains(captured.Bytes(), []byte("level=ERROR")) || !bytes.Contains(captured.Bytes(), []byte("Stripe dashboard")) {
 				t.Fatalf("a refused refund was not reported: %s", captured.String())
 			}
 			if state, _ := env.store.PlanState(context.Background(), account); !state.RefundPending {
@@ -516,5 +516,60 @@ func TestARefusedOrMissingRefundNeverClosesTheWithdrawal(t *testing.T) {
 func TestTheWithdrawalDatesAreLithuanianDates(t *testing.T) {
 	if got := WithdrawalDate(time.Date(2026, 11, 29, 22, 30, 0, 0, time.UTC)); got != "30 November 2026" {
 		t.Fatalf("a purchase at 00:30 in Vilnius is dated %s", got)
+	}
+}
+
+func TestAWebhookNeverWaitsForAWithdrawalRowTheQueueHolds(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("withdraw-held-row")
+	env.startedSubscription(account, "sub_held_row", StatusActive, time.Now().UTC().Add(-time.Hour))
+	if _, err := env.withdraw(account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`DELETE FROM sesame_accounts WHERE id = $1`, account); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := env.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.Exec(`SELECT 1 FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_held_row' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_held_row", Type: "customer.subscription.updated", SubscriptionID: "sub_held_row"}); err != nil {
+		t.Fatalf("a webhook waited for the row the queue holds: %v", err)
+	}
+	if env.provider.cancelCount("sub_held_row") != 0 || len(env.provider.refundedSince("sub_held_row")) != 0 {
+		t.Fatalf("the webhook moved money for a held withdrawal")
+	}
+}
+
+func TestAWithdrawalStuckForThreeDaysIsReported(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("withdraw-stuck")
+	env.startedSubscription(account, "sub_stuck", StatusActive, time.Now().UTC().Add(-time.Hour))
+	if _, err := env.withdraw(account); err != nil {
+		t.Fatal(err)
+	}
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	env.provider.down = true
+	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(captured.Bytes(), []byte("level=ERROR")) {
+		t.Fatalf("a fresh outage was reported as stuck: %s", captured.String())
+	}
+	env.store.now = func() time.Time { return time.Now().UTC().Add(4 * 24 * time.Hour) }
+	if _, err := env.store.RunPendingCancels(context.Background(), env.provider, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(captured.Bytes(), []byte("level=ERROR")) || !bytes.Contains(captured.Bytes(), []byte("over three days")) {
+		t.Fatalf("a withdrawal stuck for four days was not reported: %s", captured.String())
 	}
 }

@@ -32,7 +32,7 @@ type Rejection string
 
 const (
 	RejectedNoAccount       Rejection = "the subscription names no account"
-	RejectedUnknownAccount  Rejection = "the subscription names an account that does not exist, so it was cancelled and refunded"
+	RejectedUnknownAccount  Rejection = "the subscription names an account that does not exist, so it is being cancelled and refunded"
 	RejectedCheckoutAccount Rejection = "the checkout and the subscription name different accounts"
 	RejectedBoundElsewhere  Rejection = "the subscription is bound to another account"
 )
