@@ -886,15 +886,20 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
 - `GET /v1/admin/users/{accountID}/billing` needs `users:read`, exists only
-  when billing is on, writes `user.billing.read` to the audit chain, and
-  returns
-  `{billing:{plan,refunds:[{action,amountMinor,currency,createdAt}],invoices:[{id,number,status,amountDueMinor,amountPaidMinor,currency,createdAt,paidAt?}],invoicesUnavailable}}`.
+  when billing is on, allows each admin 60 reads a minute and then answers
+  `429`, writes `user.billing.read` to the audit chain, and returns
+  `{billing:{plan,subscriptions,refusals,refunds,invoices,invoicesUnavailable,invoicesProblem?}}`.
   `plan` has the fields of `GET /v1/account/billing` plus `status`,
-  `startedAt` and `firstFailureAt`. The last five invoices of the account's
-  Stripe customer are read from Stripe for each request and never stored. When
-  Stripe cannot be read in four seconds, the stored facts are still returned
-  with `invoicesUnavailable:true`. The answer holds no card data, billing
-  email, name, address, customer, payment intent or charge id.
+  `startedAt` and `firstFailureAt`. `subscriptions` and `refusals` are the ten
+  newest of this mode, each with whether its refund is still queued, and
+  `refunds` are the ten newest refunds made from the console. `invoices` are
+  the five newest invoices of the current subscription and up to two more,
+  read from Stripe for each request and never stored. When they cannot be
+  read within four seconds, the stored facts are still returned with
+  `invoicesUnavailable:true` and `invoicesProblem` set to `unreachable`,
+  `key_refused`, `refused`, `other_mode` or `invalid`. The answer holds no card
+  data, billing email, name, address, subscription, customer, payment intent
+  or charge id.
 - `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
   and returns
   `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded,refundablePayments},periodEnd?,withdrawn,canKeepSync}`

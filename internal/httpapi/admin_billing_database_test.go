@@ -202,6 +202,9 @@ func TestEachInvoiceProblemIsNamed(t *testing.T) {
 		{"the other mode", "other_mode", func() { env.stripe.liveInvoices.Store(true) }, func() { env.stripe.liveInvoices.Store(false) }},
 		{"a malformed invoice", "invalid", func() { env.stripe.badInvoiceNumbers.Store(true) }, func() { env.stripe.badInvoiceNumbers.Store(false) }},
 		{"an outage", "unreachable", func() { env.stripe.setDown(true) }, func() { env.stripe.setDown(false) }},
+		{"an unknown subscription", "refused", func() { env.stripe.invoicesMissing.Store(true) }, func() { env.stripe.invoicesMissing.Store(false) }},
+		{"a revoked key", "key_refused", func() { env.stripe.invoicesRevoked.Store(true) }, func() { env.stripe.invoicesRevoked.Store(false) }},
+		{"an unreadable body", "invalid", func() { env.stripe.invoicesGarbled.Store(true) }, func() { env.stripe.invoicesGarbled.Store(false) }},
 	} {
 		tc.set()
 		_, facts := env.billingFacts(admin, account.id)
@@ -241,5 +244,23 @@ func TestReadingBillingFactsHasABudgetPerAdmin(t *testing.T) {
 	}
 	if _, err := env.db.Exec(`DELETE FROM sesame_rate_limits WHERE key LIKE '%admin-billing-read%'`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheCurrentPlansInvoicesAreAlwaysListed(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-facts-current-first")
+	env.subscribeAt(account, session, "sub_facts_current", time.Now().UTC().Add(-time.Hour))
+	if _, err := env.db.Exec(`UPDATE sesame_billing_subscriptions SET updated_at = NOW() - INTERVAL '30 days' WHERE provider_subscription_id = 'sub_facts_current'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"sub_facts_old_a", "sub_facts_old_b", "sub_facts_old_c"} {
+		if _, err := env.db.Exec(`INSERT INTO sesame_billing_subscriptions (provider_subscription_id, provider, account_id, livemode, status) VALUES ($1, 'stripe', $2, FALSE, 'canceled')`, id, account.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, facts := env.billingFacts(admin, account.id)
+	if len(facts.Billing.Invoices) != 1 || facts.Billing.InvoicesUnavailable {
+		t.Fatalf("the current plan's invoice is missing: %+v %s", facts.Billing.Invoices, facts.Billing.InvoicesProblem)
 	}
 }

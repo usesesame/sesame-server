@@ -86,6 +86,10 @@ func (a *api) adminUserBilling(response http.ResponseWriter, request *http.Reque
 func (a *api) adminInvoices(ctx context.Context, facts billing.AdminBillingFacts) ([]map[string]any, string) {
 	ids := []string{}
 	seen := map[string]bool{}
+	if facts.CurrentID != "" {
+		seen[facts.CurrentID] = true
+		ids = append(ids, facts.CurrentID)
+	}
 	for _, item := range facts.Subscriptions {
 		if !seen[item.ID] && len(ids) < adminInvoiceSubscriptions {
 			seen[item.ID] = true
@@ -106,8 +110,10 @@ func (a *api) adminInvoices(ctx context.Context, facts billing.AdminBillingFacts
 		if err != nil {
 			problem := "unreachable"
 			switch {
-			case stripe.PermissionRefused(err):
+			case stripe.PermissionRefused(err) || stripe.APIStatus(err) == http.StatusUnauthorized:
 				problem = "key_refused"
+			case stripe.APIStatus(err) >= 400 && stripe.APIStatus(err) < 500 && stripe.APIStatus(err) != http.StatusTooManyRequests:
+				problem = "refused"
 			case errors.Is(err, stripe.ErrModeMismatch):
 				problem = "other_mode"
 				requestLog(ctx).Error("Sesame billing found an invoice of the other Stripe mode for an account", "count", 1)

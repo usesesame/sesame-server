@@ -218,7 +218,8 @@ test('labels follow the plan state, and earlier withdrawals, refusals and the in
   expect(within(detail).getByText('Withdrawn, refund still queued')).toBeTruthy()
   expect(within(detail).getByText('Withdrawn, refund sent')).toBeTruthy()
   expect(within(detail).getByText('Refused outside the EU, refund sent')).toBeTruthy()
-  expect(within(detail).getByText('The Stripe key may not read invoices, so the invoices are not shown.')).toBeTruthy()
+  expect(within(detail).getByText('Stripe did not accept the key or its permission to read invoices, so the invoices are not shown.')).toBeTruthy()
+  expect(within(detail).getByText('Cancelled')).toBeTruthy()
 })
 
 test('the panel loads again after a refund from the console', async () => {
@@ -245,4 +246,45 @@ test('the panel loads again after a refund from the console', async () => {
   await screen.findByText(/^Refunded 10\.00 EUR\./)
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing')).toHaveLength(2)
+})
+
+test('a tripped limit says so and offers to try again', async () => {
+  const { APIError } = await import('../src/lib/api')
+  let calls = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-test', 'tester@example.invalid')], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: person('user-test', 'tester@example.invalid') }
+    if (path === '/v1/admin/users/user-test/billing') {
+      calls += 1
+      if (calls === 1) throw new APIError('Try again later.', 429, 'too_many_attempts')
+      return { billing: facts }
+    }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  expect(await screen.findByText('Billing facts were opened too often. Try again in a minute.')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('FIC-0001')).toBeTruthy()
+})
+
+test('an ended plan names its paid period and an unpaid plan says when it started', async () => {
+  for (const [plan, label] of [
+    [{ state: 'ended', cancelAtPeriodEnd: false, currentPeriodEnd: '2099-01-01T00:00:00Z' }, 'Paid period ends'],
+    [{ state: 'incomplete', cancelAtPeriodEnd: false, startedAt: '2026-11-02T10:00:00Z' }, 'Started'],
+  ] as const) {
+    mockApp((path) => {
+      if (path.startsWith('/v1/admin/users?')) return { users: [person('user-test', 'tester@example.invalid')], total: 1 }
+      if (path === '/v1/admin/users/user-test') return { user: person('user-test', 'tester@example.invalid') }
+      if (path === '/v1/admin/users/user-test/billing') return { billing: { ...facts, plan } }
+      return {}
+    })
+    render(App)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+    await fireEvent.click(await screen.findByText('tester@example.invalid'))
+    expect(await screen.findByText(label)).toBeTruthy()
+    cleanup()
+    api.request.mockReset()
+  }
 })

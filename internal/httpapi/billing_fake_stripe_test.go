@@ -116,6 +116,9 @@ type fakeStripe struct {
 	liveInvoices        atomic.Bool
 	badInvoiceNumbers   atomic.Bool
 	invoicesRefused     atomic.Bool
+	invoicesMissing     atomic.Bool
+	invoicesRevoked     atomic.Bool
+	invoicesGarbled     atomic.Bool
 	invoiceDelay        time.Duration
 	disputedIntents     map[string]bool
 	sessionOf           map[string]string
@@ -377,6 +380,12 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, `{"object":"list","has_more":false,"data":[]}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices" && f.endlessInvoices.Load():
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesMissing.Load():
+		f.write(response, 404, `{"error":{"type":"invalid_request_error","code":"resource_missing"}}`)
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesRevoked.Load():
+		f.write(response, 401, `{"error":{"type":"invalid_request_error"}}`)
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesGarbled.Load():
+		f.write(response, 200, `{"data":[{"id":"in_garbled","amount_due":"ten"}]}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices" && f.invoicesRefused.Load():
 		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices":

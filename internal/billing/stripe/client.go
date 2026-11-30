@@ -50,6 +50,14 @@ func (e *APIError) Error() string {
 
 func (e *APIError) SafeDescription() string { return e.Error() }
 
+func APIStatus(err error) int {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status
+	}
+	return 0
+}
+
 func PermissionRefused(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
@@ -613,6 +621,9 @@ func (c *Client) RecentInvoices(ctx context.Context, subscriptionID string) ([]b
 		} `json:"data"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/v1/invoices", query, "", &page); err != nil {
+		if err == failure("the Stripe answer could not be read") {
+			return nil, ErrInvalidInvoice
+		}
 		return nil, err
 	}
 	invoices := make([]billing.InvoiceSummary, 0, len(page.Data))
@@ -621,7 +632,7 @@ func (c *Client) RecentInvoices(ctx context.Context, subscriptionID string) ([]b
 			return nil, errModeMismatch
 		}
 		if err := validID(item.ID); err != nil {
-			return nil, err
+			return nil, ErrInvalidInvoice
 		}
 		if !currencyPattern.MatchString(item.Currency) || !invoiceNumberPattern.MatchString(item.Number) || !invoiceStatusPattern.MatchString(item.Status) {
 			return nil, ErrInvalidInvoice

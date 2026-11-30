@@ -34,6 +34,7 @@ type AdminRefusal struct {
 
 type AdminBillingFacts struct {
 	Plan           PlanState
+	CurrentID      string
 	Status         string
 	StartedAt      *time.Time
 	FirstFailureAt *time.Time
@@ -84,6 +85,7 @@ func (s *Store) AdminBilling(ctx context.Context, accountID string) (AdminBillin
 		return AdminBillingFacts{}, err
 	}
 	if err == nil {
+		facts.CurrentID = current.id
 		facts.Status = current.status
 		facts.StartedAt = optionalTime(current.startedAt)
 		facts.FirstFailureAt = optionalTime(current.firstFailure)
