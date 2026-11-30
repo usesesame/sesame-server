@@ -1,0 +1,15 @@
+[Unit]
+Description=Report a failed Sesame backup to the heartbeat check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sesame/sesame-server
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/usr/bin/node scripts/deploy-release.mjs backup-failed
+UMask=0077
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

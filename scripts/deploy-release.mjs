@@ -1,13 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fileIO } from './deploy-io.mjs'
 import { attestationArgs, BACKUP_COMPLETE_MARKER, classifyDeployment, deployRelease, parseBackupRecipients, parseRelease, pgDumpArguments, readDeployedState, rehearsalEnvFile, rollbackRelease, writeEncryptedBackup } from './deploy-release-lib.mjs'
+import { acquireLock, fileDigests, makePrivateDirectory, readHead, readPingSettings, runCurl, runScheduledBackup, sendPing } from './scheduled-backup-lib.mjs'
 import { parseEnvText } from './setup-lib.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -15,6 +16,9 @@ const stateRoot = join(repoRoot, 'deploy', 'state')
 const prodCompose = join(repoRoot, 'deploy', 'compose', 'compose.prod.yaml')
 const candidateCompose = join(repoRoot, 'deploy', 'compose', 'compose.candidate-check.yaml')
 const prodEnvPath = join(repoRoot, 'deploy', 'compose', '.env.production')
+const scheduledBackupDir = join(stateRoot, 'backups', 'scheduled')
+const operationLock = join(stateRoot, 'operation.lock')
+const backupLock = join(stateRoot, 'backup.lock')
 const scratchDatabase = 'sesame-deploy-rehearsal-db'
 const scratchPrevious = 'sesame-deploy-rehearsal-prev'
 const scratchPostgresImage = 'postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2'
@@ -86,18 +90,62 @@ async function main(args) {
   const [selected, ...rest] = positional
   if (selected === 'status' && rest.length === 0) return status()
   if (selected === 'plan' && rest.length === 1) return plan(rest[0])
+  if (selected === 'backup' && rest.length === 0) return withLock(backupLock, 'backup', () => scheduledBackup())
+  if (selected === 'backup-failed' && rest.length === 0) return reportBackupFailure()
   if (selected === 'deploy' && rest.length === 1) {
     const release = parseRelease(await readFile(resolve(rest[0])))
-    const result = await deployRelease(io, { root: stateRoot, prodEnvPath, release })
+    const result = await withLock(operationLock, 'deploy', () => deployRelease(io, { root: stateRoot, prodEnvPath, release }))
     process.stdout.write(`Deployed ${result.deployed}. Backup: ${result.backup.file} (sha256 ${result.backup.sha256}).\n`)
     return
   }
   if (selected === 'rollback' && rest.length <= 1) {
-    const result = await rollbackRelease(io, { root: stateRoot, prodEnvPath, targetVersion: rest[0] ?? undefined })
+    const result = await withLock(operationLock, 'rollback', () => rollbackRelease(io, { root: stateRoot, prodEnvPath, targetVersion: rest[0] ?? undefined }))
     process.stdout.write(`Rolled back to ${result.rolledBack} from ${result.from}.\n`)
     return
   }
-  throw new Error('Usage: deploy-release.mjs <plan|deploy|rollback|status> [server-release.json] [version] [--wait-timeout seconds]')
+  throw new Error('Usage: deploy-release.mjs <plan|deploy|rollback|status|backup|backup-failed> [server-release.json] [version] [--wait-timeout seconds]')
+}
+
+async function withLock(path, holder, run) {
+  await makePrivateDirectory(stateRoot)
+  const release = await acquireLock(path, { holder })
+  try {
+    return await run()
+  } finally {
+    await release()
+  }
+}
+
+async function scheduledBackup() {
+  const env = parseEnvText(await readFile(prodEnvPath, 'utf8'))
+  const ping = readPingSettings(env)
+  const result = await runScheduledBackup({
+    now: () => new Date().toISOString(),
+    makePrivateDirectory: (path) => makePrivateDirectory(path),
+    listDir: (path) => readdir(path),
+    unlink: (path) => fileIO.unlink(path),
+    readHead: (path, length) => readHead(path, length),
+    fileSize: async (path) => (await stat(path)).size,
+    freeBytes: async (path) => { const info = await statfs(path); return info.bavail * info.bsize },
+    withDumpLock: (run) => withLock(operationLock, 'backup dump', run),
+    takeBackup: (destination, recipients) => takeStreamingBackup(destination, recipients),
+    encryptEnvFile: (staging, recipients) => encryptBackupWithAge(createReadStream(prodEnvPath), staging, recipients),
+    fileDigests: (path) => fileDigests(path),
+    upload: (config) => runCurl(config),
+    writeMarker: (path, text) => writeFile(path, text, { flag: 'wx', mode: 0o600 }),
+    ping: (config) => runCurl(config),
+  }, { dir: scheduledBackupDir, env, ping })
+  const summary = `Scheduled backup ${result.stamp ?? 'not started'}: wrote ${result.files.length} files, uploaded ${result.uploaded.length}, pruned ${result.pruned.length}, off-site ${result.offsite}.`
+  process.stdout.write(`${summary}\n`)
+  if (result.pingError) process.stderr.write(`The heartbeat ping failed: ${result.pingError}\n`)
+  if (!result.ok) throw new Error(`The scheduled backup failed: ${result.error}`)
+}
+
+async function reportBackupFailure() {
+  const ping = readPingSettings(parseEnvText(await readFile(prodEnvPath, 'utf8')))
+  const problem = await sendPing({ ping: (config) => runCurl(config) }, ping, false)
+  if (problem) throw new Error(`The failure ping did not go out: ${problem}`)
+  process.stdout.write(ping?.failure ? 'Sent the backup failure ping.\n' : 'No failure ping address is set.\n')
 }
 
 function spawnDump({ stripOwnership = false } = {}) {
@@ -113,7 +161,7 @@ async function takeStreamingBackup(destination, recipients) {
       encrypt: (source, staging) => encryptBackupWithAge(source, staging, recipients),
       confirmSource: async () => {
         const code = await outcome.exited
-        if (outcome.error || code !== 0) throw new Error(`The pre-deployment pg_dump failed${outcome.stderr ? `: ${lastLine(outcome.stderr)}` : '.'}`)
+        if (outcome.error || code !== 0) throw new Error(`The backup pg_dump failed${outcome.stderr ? `: ${lastLine(outcome.stderr)}` : '.'}`)
       },
     })
   } catch (error) {

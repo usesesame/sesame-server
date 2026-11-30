@@ -180,8 +180,8 @@ export async function writeEncryptedBackup(source, destination, { recipients, en
     if (!result || typeof result.sha256 !== 'string' || !Number.isFinite(result.bytes)) {
       throw new Error('The backup encryption step did not report the encrypted digest and size.')
     }
-    if (result.bytes < 1024) throw new Error('The pre-deployment backup is not a usable gzip dump.')
-    if (!prefix.includes(BACKUP_MARKER)) throw new Error('The pre-deployment backup does not contain a PostgreSQL dump.')
+    if (result.bytes < 1024) throw new Error('The database backup is not a usable gzip dump.')
+    if (!prefix.includes(BACKUP_MARKER)) throw new Error('The database backup does not contain a PostgreSQL dump.')
     await link(staging, destination)
     return { sha256: result.sha256, bytes: result.bytes }
   } finally {
