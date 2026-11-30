@@ -663,7 +663,7 @@
       </section>
       <section class="group danger-zone" aria-labelledby="delete-title">
         <h2 class="section-title" id="delete-title">Delete website account</h2>
-        <p class="group-note">Deletes sessions, eligibility, licences, and desktop links. Local vaults are untouched.</p>
+        <p class="group-note">Deletes sessions, eligibility, licences, desktop links, and the synced vault with its linked devices. Local vaults are untouched.</p>
         {#if !deleteOpen}
           <button class="button button-danger-text button-flush" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>
         {:else}

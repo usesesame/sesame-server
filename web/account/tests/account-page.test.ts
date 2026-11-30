@@ -430,6 +430,7 @@ test('delete account opens the typed confirmation and keeps the password and DEL
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
   await screen.findByText('Signed in as')
+  expect(screen.getByText('Deletes sessions, eligibility, licences, desktop links, and the synced vault with its linked devices. Local vaults are untouched.')).toBeTruthy()
   const open = screen.getByRole('button', { name: 'Delete account' })
   expect(open.className).toContain('button-danger-text')
   await fireEvent.click(open)
