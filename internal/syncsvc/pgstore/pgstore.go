@@ -2,8 +2,10 @@ package pgstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -16,7 +18,22 @@ import (
 	"usesesame.app/backend/internal/syncsvc"
 )
 
-const maxUpdateAttempts = 5
+const (
+	maxUpdateAttempts = 8
+	maxRetryDelay     = 250 * time.Millisecond
+)
+
+func retryDelay(attempt int) time.Duration {
+	ceiling := maxRetryDelay
+	if attempt < 7 {
+		ceiling = min(maxRetryDelay, time.Duration(4<<attempt)*time.Millisecond)
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return ceiling
+	}
+	return time.Millisecond + time.Duration(binary.BigEndian.Uint64(random[:])%uint64(ceiling))
+}
 
 var (
 	_ syncsvc.Storage = (*Store)(nil)
@@ -46,7 +63,7 @@ func (s *Store) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Duration(attempt) * time.Millisecond):
+		case <-time.After(retryDelay(attempt)):
 		}
 	}
 }
