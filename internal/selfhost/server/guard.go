@@ -170,6 +170,9 @@ func (s *server) allowKey(w http.ResponseWriter, r *http.Request, key string, li
 	}
 	decision, err := s.cfg.Store.RateLimit(r.Context(), key, limit, window)
 	if err != nil {
+		if s.answeredStorageFull(w, r, err) {
+			return false
+		}
 		requestLog(r.Context()).Error("Sesame server rate limit check failed", "error", err)
 		writeError(w, http.StatusServiceUnavailable, "rate_limit_unavailable", "The security check is temporarily unavailable.")
 		return false

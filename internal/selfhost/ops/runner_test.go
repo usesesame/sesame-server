@@ -16,6 +16,7 @@ import (
 
 	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/selfhost"
+	"usesesame.app/backend/internal/selfhost/storetest"
 )
 
 type fakeClock struct{ now time.Time }
@@ -443,5 +444,51 @@ func TestExportFailsOnClosedStore(t *testing.T) {
 	_ = inst.store.Close()
 	if err := Export(context.Background(), inst.store, &bytes.Buffer{}); !errors.Is(err, selfhost.ErrClosed) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+type fullDiskSnapshotter struct{}
+
+func (fullDiskSnapshotter) Backup(context.Context, string) error {
+	return fmt.Errorf("database snapshot failed: %w", storetest.NoSpaceError())
+}
+
+func TestRunnerRecordsAFullDiskAsTheCauseOfAFailedBackup(t *testing.T) {
+	inst := newInstance(t, "Ada", false)
+	var reported []error
+	runner := &Runner{
+		DataDir:  inst.dir,
+		Interval: time.Hour,
+		Options:  []Option{WithSnapshotter(fullDiskSnapshotter{})},
+		Recorder: inst.store.RecordBackup,
+		Failure:  func(err error) { reported = append(reported, err); inst.store.RecordBackupFailure(err) },
+	}
+	if _, err := runner.RunOnce(context.Background()); !selfhost.IsStorageFull(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(reported) != 1 || !selfhost.IsStorageFull(reported[0]) {
+		t.Fatalf("reported = %v", reported)
+	}
+	info, err := inst.store.System(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.StorageFullOnBackup {
+		t.Fatal("the store does not name the full disk as the cause of the failed backup")
+	}
+
+	runner.Options = nil
+	if _, err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 {
+		t.Fatalf("a successful backup reported a failure: %v", reported)
+	}
+	info, err = inst.store.System(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.StorageFullOnBackup {
+		t.Fatal("a successful backup did not clear the cause")
 	}
 }

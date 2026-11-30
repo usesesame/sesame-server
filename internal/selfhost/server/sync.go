@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/selfhost"
 	"usesesame.app/backend/internal/syncsvc"
+	"usesesame.app/backend/internal/syncv3http"
 )
 
 const syncProtocolVersion = 3
@@ -40,7 +42,18 @@ var syncLimits = map[string]syncLimit{
 	"reset":           {10, 3},
 }
 
-const syncUnavailableRetrySeconds = "5"
+const (
+	syncUnavailableRetrySeconds = "5"
+	syncRoutePrefix             = "/v1/sync/"
+)
+
+func isSyncRoute(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, syncRoutePrefix)
+}
+
+func writeSyncServerFull(w http.ResponseWriter) {
+	syncv3http.WriteServerFull(w)
+}
 
 func (s *server) syncEnabled(ctx context.Context) bool {
 	enabled, err := s.syncSwitchedOn(ctx)
@@ -201,6 +214,9 @@ func (s *server) syncReset(w http.ResponseWriter, r *http.Request, session selfh
 	if err := s.cfg.Sync.AdminReset(r.Context(), kind+":"+id); err != nil {
 		if errors.Is(err, syncsvc.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "That person has no synced vault.")
+			return
+		}
+		if s.answeredStorageFull(w, r, err) {
 			return
 		}
 		requestLog(r.Context()).Error("Sesame server could not reset a synced vault", "error", err)

@@ -669,6 +669,28 @@ func TestUnknownServiceErrorIsHidden(t *testing.T) {
 	}
 }
 
+func TestAFullServerAnswersInsufficientStorageWithoutDetail(t *testing.T) {
+	f := newFixture(t)
+	owner := newDevice(deviceAID, "a")
+	entry := syncproto.SignDeviceListEntry(owner.key, syncproto.DeviceListEntry{
+		VaultID: testVaultID, Index: 1, Kind: syncproto.EntryCreate,
+		SignerDeviceID: owner.id, SubjectDeviceID: owner.id,
+		SubjectSigningKey: owner.signingKey(), SubjectPackageKey: testPackageKey,
+		SealedLabel: encodeBase64(bytes.Repeat([]byte{1}, 48)), EpochAfter: 1,
+	})
+	f.storage.fail = fmt.Errorf("%w: write /srv/sesame-fictional/sesame.db-wal: no space left on device", syncsvc.ErrStorageFull)
+
+	recorder := f.signedJSON(owner, http.MethodPost, "/v1/sync/vault", map[string]any{"entry": entry})
+	expectStatus(t, recorder, http.StatusInsufficientStorage)
+	want := `{"error":{"code":"sync_server_full","message":"This server has run out of storage space."}}` + "\n"
+	if recorder.Body.String() != want {
+		t.Fatalf("body %q, want %q", recorder.Body.String(), want)
+	}
+
+	f.storage.fail = errors.New("database is locked at /srv/sesame-fictional/sesame.db")
+	expectStatus(t, f.signedJSON(owner, http.MethodPost, "/v1/sync/vault", map[string]any{"entry": entry}), http.StatusServiceUnavailable)
+}
+
 func (f *fixture) checkpoint(d device, observedAt uint64) syncproto.Checkpoint {
 	f.t.Helper()
 	list := f.verifiedList(d)
