@@ -32,6 +32,7 @@ type Runner struct {
 	Keep     int
 	Options  []Option
 	Recorder func(ctx context.Context, at time.Time) error
+	Failure  func(err error)
 	Logger   *slog.Logger
 }
 
@@ -113,12 +114,11 @@ func (r *Runner) RunOnce(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := BackupDir(r.DataDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	path, manifest, err := writeNamed(ctx, r.DataDir, dir, scheduledPrefix, cfg)
+	path, manifest, err := r.write(ctx, cfg)
 	if err != nil {
+		if r.Failure != nil && ctx.Err() == nil {
+			r.Failure(err)
+		}
 		return "", err
 	}
 	var problems []error
@@ -127,10 +127,18 @@ func (r *Runner) RunOnce(ctx context.Context) (string, error) {
 			problems = append(problems, fmt.Errorf("backup time could not be recorded: %w", err))
 		}
 	}
-	if _, err := Rotate(dir, cfg.keep); err != nil {
+	if _, err := Rotate(BackupDir(r.DataDir), cfg.keep); err != nil {
 		problems = append(problems, fmt.Errorf("old backups could not be rotated: %w", err))
 	}
 	return path, errors.Join(problems...)
+}
+
+func (r *Runner) write(ctx context.Context, cfg config) (string, Manifest, error) {
+	dir := BackupDir(r.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", Manifest{}, err
+	}
+	return writeNamed(ctx, r.DataDir, dir, scheduledPrefix, cfg)
 }
 
 func writeNamed(ctx context.Context, dataDir, dir, prefix string, cfg config) (string, Manifest, error) {

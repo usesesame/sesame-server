@@ -532,7 +532,8 @@ A client should retry later when a Sync route answers `503` with a
 `Retry-After` header. That happens when the flag or the desktop link cannot be
 read, and when too many snapshot transfers are running at once. A request body
 over the route's limit gets `413 sync_too_large`. Deleting an account also
-deletes its synced vault.
+deletes its synced vault. A self-hosted server answers `507 sync_server_full`
+when its disk is full, and the hosted service does not send that code.
 
 Authentication is the desktop device token (`Authorization: Sesame <token>`),
 never a website session, and every route that changes state also needs a

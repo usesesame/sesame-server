@@ -3,6 +3,10 @@ package selfhost
 import (
 	"errors"
 	"fmt"
+	"syscall"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var (
@@ -37,4 +41,15 @@ func (e SchemaTooNewError) Error() string {
 
 func (e SchemaTooNewError) Is(target error) bool {
 	return target == ErrSchemaTooNew
+}
+
+func IsStorageFull(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return true
+	}
+	var failure *sqlite.Error
+	return errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_FULL
 }

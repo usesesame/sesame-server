@@ -115,7 +115,7 @@ func buildApplication(ctx context.Context, input BuildInput) (*Application, erro
 		Warnings:       cfg.Warnings,
 		Updates:        updateService,
 	})
-	backups := &ops.Runner{DataDir: cfg.DataDir, Interval: cfg.BackupInterval, Options: options, Recorder: store.RecordBackup, Logger: logger}
+	backups := &ops.Runner{DataDir: cfg.DataDir, Interval: cfg.BackupInterval, Options: options, Recorder: store.RecordBackup, Failure: store.RecordBackupFailure, Logger: logger}
 	return &Application{
 		Handler: handler,
 		Jobs: []func(context.Context){

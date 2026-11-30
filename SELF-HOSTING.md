@@ -527,6 +527,7 @@ The image runs as the unprivileged user 65532 with a `/data` volume owned by tha
 | `manifest unknown` or `not found` when pulling the image | `SESAME_IMAGE_TAG` names a version with no published image. Compare `cat .env` with the releases page. |
 | No `setup#token` line in the log | An owner already exists. If you never created one, the link expired, so run `docker compose restart sesame` and read the log again. |
 | `port is already allocated` | Another program uses port 8787. Change the left side of the `ports` line in the compose file and use the same port in `SESAME_PUBLIC_URL`. |
+| 507 `storage_full` or `sync_server_full`, or the System page says the disk is full | The disk that holds the data directory has no free space, so the server refused the change and saved nothing. Free some space on it, for example by copying old files from `backups/` to another machine and then deleting them from the server. The warning about writes stays until 15 minutes have passed without another full disk failure, and the warning about backups goes away after the next backup that succeeds. |
 | The log says another server is using the data directory | Another process or a running restore holds the lock. Stop it first. |
 | The log says the database was written by a newer server | Run the newer release again, or restore a backup made by the older one. |
 | The log says the restored database is waiting for local recovery approval | Run `docker compose run --rm --no-deps sesame recover --status` and follow [Approve a restore](#approve-a-restore). |

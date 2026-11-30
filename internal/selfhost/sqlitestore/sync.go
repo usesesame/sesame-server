@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
+	"usesesame.app/backend/internal/selfhost"
 	"usesesame.app/backend/internal/syncproto"
 	"usesesame.app/backend/internal/syncsvc"
 )
@@ -35,15 +37,22 @@ func (s *Store) SyncStorage() syncsvc.Storage {
 }
 
 func (s syncStorage) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
-	return s.store.write(ctx, func(tx *sql.Tx) error {
+	return syncStorageError(s.store.write(ctx, func(tx *sql.Tx) error {
 		return fn(&syncTx{ctx: ctx, db: tx})
-	})
+	}))
 }
 
 func (s syncStorage) View(ctx context.Context, fn func(syncsvc.Tx) error) error {
-	return s.store.view(ctx, func(tx *sql.Tx) error {
+	return syncStorageError(s.store.view(ctx, func(tx *sql.Tx) error {
 		return fn(&syncTx{ctx: ctx, db: tx})
-	})
+	}))
+}
+
+func syncStorageError(err error) error {
+	if selfhost.IsStorageFull(err) && !errors.Is(err, syncsvc.ErrStorageFull) {
+		return fmt.Errorf("%w: %w", syncsvc.ErrStorageFull, err)
+	}
+	return err
 }
 
 func (s *Store) view(ctx context.Context, fn func(tx *sql.Tx) error) error {

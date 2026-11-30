@@ -86,6 +86,10 @@ type fakeStore struct {
 	auditBreak                        *selfhost.AuditBreak
 	flagsErr                          error
 	rateLimitCalls                    int
+	memberErr                         error
+	rateLimitErr                      error
+	storageFullOnWrite                bool
+	storageFullOnBackup               bool
 }
 
 func newFakeStore(c *clock) *fakeStore {
@@ -392,6 +396,9 @@ func (f *fakeStore) RemoveOwner(_ context.Context, by selfhost.Actor, id string)
 func (f *fakeStore) CreateMember(_ context.Context, by selfhost.Actor, name string) (selfhost.Member, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.memberErr != nil {
+		return selfhost.Member{}, f.memberErr
+	}
 	for _, member := range f.members {
 		if selfhost.NameKey(member.Name) == selfhost.NameKey(name) {
 			return selfhost.Member{}, selfhost.ErrConflict
@@ -675,6 +682,9 @@ func (f *fakeStore) RateLimit(_ context.Context, key string, limit int, window t
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rateLimitCalls++
+	if f.rateLimitErr != nil {
+		return selfhost.RateDecision{}, f.rateLimitErr
+	}
 	now := f.clock.Now()
 	kept := []time.Time{}
 	for _, at := range f.limits[key] {
@@ -737,7 +747,7 @@ func (f *fakeStore) System(context.Context) (selfhost.SystemInfo, error) {
 			active++
 		}
 	}
-	return selfhost.SystemInfo{SchemaVersion: 1, DatabaseBytes: 4096, LastBackupAt: f.backupAt, ActiveOwners: f.activeOwners(), Members: len(f.members), ActiveDevices: active}, nil
+	return selfhost.SystemInfo{SchemaVersion: 1, DatabaseBytes: 4096, LastBackupAt: f.backupAt, ActiveOwners: f.activeOwners(), Members: len(f.members), ActiveDevices: active, StorageFullOnWrite: f.storageFullOnWrite, StorageFullOnBackup: f.storageFullOnBackup}, nil
 }
 
 func (f *fakeStore) Check(context.Context) (selfhost.CheckReport, error) {

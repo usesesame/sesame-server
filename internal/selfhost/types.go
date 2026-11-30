@@ -263,13 +263,15 @@ type MaintenanceReport struct {
 }
 
 type SystemInfo struct {
-	SchemaVersion  int
-	DatabaseBytes  int64
-	LastBackupAt   *time.Time
-	ActiveOwners   int
-	Members        int
-	ActiveDevices  int
-	PendingPairing int
+	SchemaVersion       int
+	DatabaseBytes       int64
+	LastBackupAt        *time.Time
+	ActiveOwners        int
+	Members             int
+	ActiveDevices       int
+	PendingPairing      int
+	StorageFullOnWrite  bool
+	StorageFullOnBackup bool
 }
 
 type CheckReport struct {
