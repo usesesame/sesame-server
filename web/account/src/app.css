@@ -195,6 +195,7 @@ textarea::placeholder { color: var(--text-faint); opacity: 1; }
 .form-error:focus { outline: none; }
 
 .notice { display: flex; align-items: flex-start; gap: var(--space-3); border: 0; border-radius: var(--card-radius); padding: var(--space-4) 18px; background: var(--surface); }
+.group > .notice + .group-note { margin-top: var(--space-4); }
 .notice-icon { padding-top: 1px; color: var(--accent-link); }
 .notice-text { display: grid; flex: 1; min-width: 0; gap: 3px; }
 .notice-title { margin: 0; color: var(--text-heading); font-size: var(--type-3); font-weight: var(--weight-bold); line-height: 1.4; }
