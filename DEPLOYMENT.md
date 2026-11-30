@@ -160,7 +160,13 @@ These settings are optional or have a default:
   `SESAME_STRIPE_SECRET_KEY` is empty. The API then registers no billing route
   and never calls Stripe. To turn it on, set `SESAME_STRIPE_SECRET_KEY`,
   `SESAME_STRIPE_WEBHOOK_SECRET`, `SESAME_STRIPE_PRICE_MONTHLY`, and
-  `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only. The
+  `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only.
+  Checkout sells only the yearly price, to billing addresses in the EU, and
+  the monthly price stays configured so that existing monthly subscriptions
+  keep working. A purchase from outside the EU is refunded after the charge.
+  If the account's Radar plan includes custom rules, a rule on
+  `:card_country:` can refuse cards issued outside the EU before the charge.
+  The
   key must start with `sk_test_`, `rk_test_`, `sk_live_`, or `rk_live_`, the
   webhook secret with `whsec_`, and each price with `price_`. Use a test key,
   which is the default mode: it charges no card. A live key makes the API

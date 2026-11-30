@@ -35,7 +35,6 @@
   let actionError = ''
   let busy = false
   let verifyRequired = false
-  let interval: BillingInterval = 'monthly'
   let confirming = returning
   let slow = false
   let confirmed = false
@@ -44,8 +43,7 @@
 
   $: notFound = available === false || missing
   $: mustVerify = Boolean(account && (!account.emailVerified || verifyRequired))
-  $: intervals = prices ? (['monthly', 'yearly'] as const).filter((value) => Boolean(value === 'monthly' ? prices?.monthly : prices?.yearly)) : []
-  $: if (intervals.length > 0 && !intervals.includes(interval)) interval = intervals[0]
+  $: yearlyPrice = prices?.yearly ? priceFor('yearly') : ''
   $: if (available === true && account && !started) { started = true; void load() }
 
   onDestroy(() => { if (timer) window.clearTimeout(timer) })
@@ -106,7 +104,7 @@
     if (busy) return
     busy = true; actionError = ''
     try {
-      const address = await startCheckout(interval)
+      const address = await startCheckout('yearly')
       openAddress(address)
     } catch (reason) {
       refuse(reason)
@@ -268,21 +266,13 @@
         {/if}
         {#if mustVerify}
           <p class="group-note">Verify your email address before you start a plan. <a href="/account">Send the verification email from Overview</a>.</p>
-        {:else if intervals.length === 0}
-          <p class="group-note">The prices could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>
+        {:else if !yearlyPrice}
+          <p class="group-note">The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>
         {:else}
-          <fieldset class="choice-rows">
-            <legend class="choice-legend">How often to pay</legend>
-            {#each intervals as option (option)}
-              <label class="check-row choice-row">
-                <input class="check-input" type="radio" name="billing-interval" value={option} bind:group={interval} disabled={busy} />
-                <span class="check-box check-round" aria-hidden="true"></span>
-                <span class="choice-name">{option === 'monthly' ? 'Monthly' : 'Yearly'}</span>
-                <span class="choice-price">{priceFor(option)}</span>
-              </label>
-            {/each}
-          </fieldset>
-          <p class="group-note">Stripe takes the payment and is the seller. Sesame never sees your card details.</p>
+          <dl class="spec-rows">
+            <div><dt>Price</dt><dd>{yearlyPrice}</dd></div>
+          </dl>
+          <p class="group-note">Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.</p>
           <div class="button-row"><button class="button" type="button" on:click={checkout} disabled={busy}>{busy ? 'Opening Stripe…' : plan.state === 'ended' ? 'Start Sync again' : 'Continue to payment'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}

@@ -276,19 +276,21 @@ func checkoutKey(accountID, interval, customerID, priceID string, generation int
 	return "sesame-checkout-" + hex.EncodeToString(digest[:])
 }
 
+var ErrIntervalNotOffered error = failure("Sesame Sync is not sold at this interval")
+
+func Offered(interval string) bool {
+	return interval == IntervalYearly
+}
+
 func (c *Client) CreateCheckoutSession(ctx context.Context, accountID, interval, customerID string, generation int64) (string, string, error) {
-	price := ""
-	switch interval {
-	case IntervalMonthly:
-		price = c.config.PriceMonthly
-	case IntervalYearly:
-		price = c.config.PriceYearly
-	default:
-		return "", "", failure("the billing interval must be monthly or yearly")
+	if !Offered(interval) {
+		return "", "", ErrIntervalNotOffered
 	}
+	price := c.config.PriceYearly
 	form := url.Values{}
 	form.Set("mode", "subscription")
-	form.Set("managed_payments[enabled]", "true")
+	form.Set("billing_address_collection", "required")
+	form.Set("payment_method_types[0]", "card")
 	form.Set("line_items[0][price]", price)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("client_reference_id", accountID)
@@ -430,6 +432,24 @@ func (c *Client) CancelSubscription(ctx context.Context, id string) (billing.Sub
 		return billing.SubscriptionView{}, err
 	}
 	return c.view(object)
+}
+
+func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string, error) {
+	var session struct {
+		Livemode        bool `json:"livemode"`
+		CustomerDetails struct {
+			Address struct {
+				Country string `json:"country"`
+			} `json:"address"`
+		} `json:"customer_details"`
+	}
+	if err := c.fetch(ctx, "/v1/checkout/sessions/", sessionID, nil, &session); err != nil {
+		return "", err
+	}
+	if session.Livemode != c.config.Live {
+		return "", errModeMismatch
+	}
+	return session.CustomerDetails.Address.Country, nil
 }
 
 func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {

@@ -105,7 +105,7 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	if !strings.Contains(state.Body.String(), `"state":"active"`) || !strings.Contains(state.Body.String(), `"interval":"monthly"`) || strings.Contains(state.Body.String(), "sub_") || strings.Contains(state.Body.String(), "cus_") || strings.Contains(state.Body.String(), "price_") {
 		t.Fatalf("billing state = %s", state.Body.String())
 	}
-	if again := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"}); again.Code != http.StatusConflict {
+	if again := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); again.Code != http.StatusConflict {
 		t.Fatalf("a second checkout with a live subscription = %d", again.Code)
 	}
 
@@ -133,7 +133,7 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	if portal := env.web(http.MethodPost, "/v1/account/billing/portal", session, nil); portal.Code != http.StatusOK || !strings.Contains(portal.Body.String(), "https://billing.stripe.com/p/session/bps_flow") {
 		t.Fatalf("portal = %d %s", portal.Code, portal.Body.String())
 	}
-	if fresh := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"}); fresh.Code != http.StatusOK {
+	if fresh := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); fresh.Code != http.StatusOK {
 		t.Fatalf("a checkout after the cancel = %d", fresh.Code)
 	}
 	last := env.stripe.requests[len(env.stripe.requests)-1]
@@ -183,9 +183,12 @@ func TestAForgedAccountInTheEventBodyCannotGrantOrMoveASubscription(t *testing.T
 func TestTwoPaidCheckoutsLeaveOneLiveSubscription(t *testing.T) {
 	env := newBillingEnv(t)
 	account, session := env.verifiedAccount("billing-http-twice")
-	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
+	if _, err := env.db.ExecContext(context.Background(), `INSERT INTO sesame_billing_checkout_generations (account_id, generation) VALUES ($1, 1)`, account.id); err != nil {
+		t.Fatal(err)
+	}
 	second := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
-	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+	if first.Code != http.StatusOK || second.Code != http.StatusOK || first.Body.String() == second.Body.String() {
 		t.Fatalf("two open checkouts = %d %d", first.Code, second.Code)
 	}
 	for index, subscription := range []string{"sub_twice_a", "sub_twice_b"} {
@@ -475,7 +478,7 @@ func TestTheCanaryValuesNeverReachTheLogsOrTheDatabase(t *testing.T) {
 	env.postWebhook([]byte(`{"id":"evt_canary_bad"}`), signWebhook("whsec_wrongFictional", time.Now(), []byte(`{}`)))
 	env.stripe.setDown(true)
 	env.webhook("evt_canary_down", "invoice.paid", "invoice", "in_canary", "", time.Now())
-	env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	env.stripe.setDown(false)
 
 	env.billing.MaintainOnce(context.Background(), env.client)
@@ -519,7 +522,7 @@ func TestTheCanaryValuesNeverReachTheLogsOrTheDatabase(t *testing.T) {
 	}
 
 	orphan, orphanSession := env.verifiedAccount("billing-http-canary-orphan")
-	if started := env.web(http.MethodPost, "/v1/account/billing/checkout", orphanSession, map[string]string{"interval": "monthly"}); started.Code != http.StatusOK {
+	if started := env.web(http.MethodPost, "/v1/account/billing/checkout", orphanSession, map[string]string{"interval": "yearly"}); started.Code != http.StatusOK {
 		t.Fatalf("orphan checkout = %d", started.Code)
 	}
 	orphanCheckout := fmt.Sprintf("cs_test_fake%d", env.stripe.checkouts)
@@ -657,8 +660,8 @@ func TestTheCanaryValuesNeverReachTheLogsOrTheDatabase(t *testing.T) {
 func TestTwoTabsOnTheSameDayGetTheSameCheckout(t *testing.T) {
 	env := newBillingEnv(t)
 	_, session := env.verifiedAccount("billing-http-tabs")
-	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
-	second := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
+	second := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if first.Code != http.StatusOK || first.Body.String() != second.Body.String() || env.stripe.checkouts != 1 {
 		t.Fatalf("two tabs = %s and %s, sessions %d", first.Body.String(), second.Body.String(), env.stripe.checkouts)
 	}
@@ -667,7 +670,7 @@ func TestTwoTabsOnTheSameDayGetTheSameCheckout(t *testing.T) {
 func TestPayingInAnOpenCheckoutAfterDeletingTheAccountIsCancelledAndRefunded(t *testing.T) {
 	env := newBillingEnv(t)
 	account, session := env.verifiedAccount("billing-http-paid-after-delete")
-	started := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	started := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if started.Code != http.StatusOK {
 		t.Fatalf("checkout = %d", started.Code)
 	}
@@ -790,7 +793,7 @@ func TestCheckoutAnswersConflictWhileTheAccountIsLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+		recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 		if recorder.Code != http.StatusConflict || errorCode(t, recorder) != "billing_account_busy" {
 			lock.Release()
 			t.Fatalf("a checkout while the account is locked = %d %s", recorder.Code, recorder.Body.String())
@@ -800,7 +803,7 @@ func TestCheckoutAnswersConflictWhileTheAccountIsLocked(t *testing.T) {
 		t.Fatalf("Stripe was asked for a checkout while the account was locked")
 	}
 	lock.Release()
-	if recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"}); recorder.Code != http.StatusOK {
+	if recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); recorder.Code != http.StatusOK {
 		t.Fatalf("a checkout after the lock was released = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
@@ -837,7 +840,7 @@ func TestManyCheckoutsCannotStarveTheDatabasePool(t *testing.T) {
 	var returned atomic.Int32
 	launch := func(session string) {
 		go func() {
-			recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+			recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 			returned.Add(1)
 			results <- recorder
 		}()
@@ -867,7 +870,7 @@ func TestManyCheckoutsCannotStarveTheDatabasePool(t *testing.T) {
 	if arrived := int(env.stripe.checkoutArrived.Load()); arrived != maxCheckoutsInFlight {
 		t.Fatalf("%d checkouts held a Stripe call at once, want the cap of %d", arrived, maxCheckoutsInFlight)
 	}
-	refused := env.web(http.MethodPost, "/v1/account/billing/checkout", spare[len(spare)-1], map[string]string{"interval": "monthly"})
+	refused := env.web(http.MethodPost, "/v1/account/billing/checkout", spare[len(spare)-1], map[string]string{"interval": "yearly"})
 	if refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") == "" {
 		t.Fatalf("a checkout past the cap = %d %s", refused.Code, refused.Body.String())
 	}
@@ -969,7 +972,7 @@ func TestCheckoutRunsItsLockedQueriesOnTheLockConnection(t *testing.T) {
 	env.db.SetMaxOpenConns(2)
 	t.Cleanup(func() { env.db.SetMaxOpenConns(25) })
 	started := time.Now()
-	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if recorder.Code != http.StatusOK || time.Since(started) > 5*time.Second {
 		t.Fatalf("a checkout with one spare pool connection = %d after %v", recorder.Code, time.Since(started))
 	}
@@ -1015,7 +1018,7 @@ func TestDeletingAnAccountWhileStripeHangsStillSucceedsAndCancelsLater(t *testin
 func TestASecondCheckoutAfterTheFirstEndedGetsANewSession(t *testing.T) {
 	env := newBillingEnv(t)
 	_, session := env.verifiedAccount("billing-http-second-checkout")
-	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	first := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if first.Code != http.StatusOK {
 		t.Fatalf("first checkout = %d", first.Code)
 	}
@@ -1023,7 +1026,7 @@ func TestASecondCheckoutAfterTheFirstEndedGetsANewSession(t *testing.T) {
 	if recorder := env.webhook("evt_second_checkout_expired", "checkout.session.expired", "checkout.session", expired, "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatal(recorder.Code)
 	}
-	again := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	again := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if again.Code != http.StatusOK || again.Body.String() == first.Body.String() {
 		t.Fatalf("a checkout after the first one ended replayed it: %d %s", again.Code, again.Body.String())
 	}
@@ -1040,7 +1043,7 @@ func TestACustomerDeletedInStripeIsDroppedAndCheckoutStillWorks(t *testing.T) {
 	env.stripe.mu.Lock()
 	env.stripe.deletedCustomers = map[string]bool{"cus_deleted_customer": true}
 	env.stripe.mu.Unlock()
-	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("a checkout after Stripe deleted the customer = %d %s", recorder.Code, recorder.Body.String())
 	}
@@ -1078,7 +1081,7 @@ func TestAMissingPriceKeepsTheCustomer(t *testing.T) {
 		t.Fatal(recorder.Code)
 	}
 	env.stripe.missingPrice.Store(true)
-	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	recorder := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a checkout with a missing price = %d %s", recorder.Code, recorder.Body.String())
 	}

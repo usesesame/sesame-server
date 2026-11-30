@@ -51,6 +51,10 @@ func (p budgetedProvider) RefundInvoicesPaidSince(_ context.Context, id string, 
 	return p.inner.RefundInvoicesPaidSince(p.budget, id, since)
 }
 
+func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, error) {
+	return p.inner.CheckoutCountry(p.budget, id)
+}
+
 func (p budgetedProvider) CheckoutSessionOf(_ context.Context, id string) (string, error) {
 	return p.inner.CheckoutSessionOf(p.budget, id)
 }
@@ -113,11 +117,11 @@ func (a *api) accountBillingCheckout(response http.ResponseWriter, request *http
 		return
 	}
 	var input billingCheckoutRequest
-	if !decodeJSONBodyWith(response, request, &input, "invalid_billing_request", "Choose monthly or yearly.") {
+	if !decodeJSONBodyWith(response, request, &input, "invalid_billing_request", "Sesame Sync is sold yearly.") {
 		return
 	}
-	if input.Interval != stripe.IntervalMonthly && input.Interval != stripe.IntervalYearly {
-		writeError(response, http.StatusBadRequest, "invalid_billing_request", "Choose monthly or yearly.")
+	if !stripe.Offered(input.Interval) {
+		writeError(response, http.StatusBadRequest, "billing_interval_not_offered", "Sesame Sync is sold yearly.")
 		return
 	}
 	select {

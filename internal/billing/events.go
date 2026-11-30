@@ -35,6 +35,7 @@ const (
 	RejectedUnknownAccount  Rejection = "the subscription names an account that does not exist, so it is being cancelled and refunded"
 	RejectedCheckoutAccount Rejection = "the checkout and the subscription name different accounts"
 	RejectedBoundElsewhere  Rejection = "the subscription is bound to another account"
+	RejectedOutsideEU       Rejection = "the purchase has a billing country outside the EU, so it was cancelled and refunded"
 )
 
 type EventResult struct {
@@ -143,13 +144,24 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 	if bound, err := storedOwner(ctx, tx, event.SubscriptionID); err != nil {
 		return EventResult{}, err
 	} else if bound == "" {
-		created, err := createdHere(ctx, tx, provider, event.SubscriptionID, event.CheckoutSessionID)
+		session, err := createdSession(ctx, tx, provider, event.SubscriptionID, event.CheckoutSessionID)
 		if err != nil {
 			return EventResult{}, err
 		}
-		if !created {
+		if session == "" {
 			slog.Info("Sesame billing ignored a subscription this database did not create for an account it has", "count", 1)
 			return commit(EventResult{Outcome: OutcomeIgnored})
+		}
+		country, err := provider.CheckoutCountry(ctx, session)
+		if err != nil {
+			return EventResult{}, err
+		}
+		if !SellsTo(country) {
+			if _, err := releaseOrphan(ctx, tx, provider, event.SubscriptionID, view, session); err != nil {
+				return EventResult{}, err
+			}
+			slog.Warn("Sesame billing cancelled and refunded a purchase whose billing address is outside the EU", "count", 1)
+			return commit(EventResult{Outcome: OutcomeRejected, Rejection: RejectedOutsideEU})
 		}
 	}
 	reason := "provider_event"
@@ -304,19 +316,27 @@ func (s *Store) lockedView(ctx context.Context, tx *sql.Tx, provider Provider, e
 }
 
 func createdHere(ctx context.Context, q querier, provider Provider, subscriptionID, sessionID string) (bool, error) {
+	session, err := createdSession(ctx, q, provider, subscriptionID, sessionID)
+	return session != "", err
+}
+
+func createdSession(ctx context.Context, q querier, provider Provider, subscriptionID, sessionID string) (string, error) {
 	if sessionID == "" {
 		found, err := provider.CheckoutSessionOf(ctx, subscriptionID)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		sessionID = found
 	}
 	if sessionID == "" {
-		return false, nil
+		return "", nil
 	}
 	var created bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_created_checkouts WHERE provider = $1 AND provider_session_id = $2)`, provider.Name(), sessionID).Scan(&created)
-	return created, err
+	if err != nil || !created {
+		return "", err
+	}
+	return sessionID, nil
 }
 
 type releaseResult int

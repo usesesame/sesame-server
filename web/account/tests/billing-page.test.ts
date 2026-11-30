@@ -64,26 +64,25 @@ function open(options: { account?: Account; available?: boolean | null; path?: s
 const none: BillingState = { state: 'none', cancelAtPeriodEnd: false }
 const active: BillingState = { state: 'active', interval: 'yearly', currentPeriodEnd: '2027-01-15T09:00:00Z', cancelAtPeriodEnd: false }
 
-test('with no plan it explains Sync, shows both prices from the server, names Stripe as the seller and has one primary action', async () => {
+test('with no plan it explains Sync, shows only the yearly price from the server, says who it is sold to and has one primary action', async () => {
   serve(none)
   open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Sesame Sync' })).toBeTruthy()
   expect(screen.getByText('Sesame Sync keeps your encrypted vault the same on every device you approve.')).toBeTruthy()
-  expect(screen.getByText(`${sek(12.5)} a month`)).toBeTruthy()
   expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
-  expect(screen.getByText('Stripe takes the payment and is the seller. Sesame never sees your card details.')).toBeTruthy()
-  expect((screen.getByRole('radio', { name: /Monthly/ }) as HTMLInputElement).checked).toBe(true)
+  expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
+  expect(screen.getByText('Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.')).toBeTruthy()
+  expect(screen.queryByRole('radio')).toBeNull()
   const buttons = screen.getAllByRole('button')
   expect(buttons.map((button) => button.textContent)).toEqual(['Continue to payment'])
   expect(buttons[0].className).toBe('button')
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-test('starting checkout sends the chosen interval and sends the browser to the Stripe address the server returned', async () => {
+test('starting checkout asks for the yearly price and sends the browser to the Stripe address the server returned', async () => {
   serve(none, { 'POST /v1/account/billing/checkout': () => json(200, { url: 'https://checkout.stripe.com/c/pay/cs_test_fictional0004' }) })
   const openAddress = open()
-  await fireEvent.click(await screen.findByRole('radio', { name: /Yearly/ }))
-  await fireEvent.click(screen.getByRole('button', { name: 'Continue to payment' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0004'))
   expect(requests.find((request) => request.path === '/v1/account/billing/checkout')?.body).toBe(JSON.stringify({ interval: 'yearly' }))
 })
@@ -99,16 +98,22 @@ test('a checkout address that is not https on stripe.com is never opened', async
   }
 })
 
-test('prices come only from the plans response, so a missing price offers no checkout', async () => {
-  serve(none, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '12.50', currency: 'SEK' }] }) })
+test('the price comes only from the plans response, so a missing yearly price offers no checkout', async () => {
+  for (const reply of [() => json(200, { plans: [{ id: 'sync', price: '12.50', currency: 'SEK' }] }), () => json(503, { error: { code: 'unavailable', message: 'x' } })]) {
+    serve(none, { 'GET /v1/plans': reply })
+    open()
+    expect(await screen.findByText('The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.')).toBeTruthy()
+    expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+    cleanup()
+  }
+})
+
+test('a refusal of an interval no longer sold asks for a reload', async () => {
+  serve(none, { 'POST /v1/account/billing/checkout': () => json(400, { error: { code: 'billing_interval_not_offered', message: 'Sesame Sync is sold yearly.' } }) })
   open()
-  expect(await screen.findByText(`${sek(12.5)} a month`)).toBeTruthy()
-  expect(screen.queryByRole('radio', { name: /Yearly/ })).toBeNull()
-  cleanup()
-  serve(none, { 'GET /v1/plans': () => json(503, { error: { code: 'unavailable', message: 'x' } }) })
-  open()
-  expect(await screen.findByText('The prices could not be loaded, so a plan cannot be started right now. Reload the page to try again.')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Sesame Sync is now sold yearly only, so nothing was started. Reload the page to start a yearly plan.')
 })
 
 test('an unverified email gets a link to verify it first and no checkout', async () => {
@@ -175,7 +180,7 @@ test('an ended plan says the vault is not affected and offers to start again', a
   const openAddress = open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Your plan has ended' })).toBeTruthy()
   expect(screen.getByText('The vault on your devices is not affected, and you can start Sync again below.')).toBeTruthy()
-  expect(screen.getByText(`${sek(12.5)} a month`)).toBeTruthy()
+  expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Start Sync again' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0008'))
 })
