@@ -63,7 +63,8 @@ func newSyncHostEnv(t *testing.T, options ...func(*Config)) *syncHostEnv {
 	if _, err := db.ExecContext(ctx, `
 		TRUNCATE sesame_sync3_vaults, sesame_sync3_devices, sesame_sync3_device_list,
 		         sesame_sync3_key_packages, sesame_sync3_headers, sesame_sync3_ciphertexts,
-		         sesame_sync3_pairings, sesame_sync3_checkpoints, sesame_sync3_nonces
+		         sesame_sync3_pairings, sesame_sync3_checkpoints, sesame_sync3_nonces,
+		         sesame_sync3_owner_key_check
 		RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("truncate sync tables: %v", err)
 	}

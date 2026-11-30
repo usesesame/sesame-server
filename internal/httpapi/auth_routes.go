@@ -376,6 +376,12 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	defer release()
+	resume, err := a.pauseVaultCreationForDeletion(request.Context())
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
+		return
+	}
+	defer resume()
 	if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
 		return

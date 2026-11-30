@@ -49,3 +49,18 @@ func TestSyncStaysClosedWithoutAUsableOwnerPepper(t *testing.T) {
 		t.Fatal("Sync stayed closed with a usable pepper")
 	}
 }
+
+func TestSyncOwnerKeyCheckIsNeverAnOwnerKey(t *testing.T) {
+	check := SyncOwnerKeyCheck(syncOwnerTestPepper)
+	if len(check) != 43 || strings.Contains(check, syncOwnerTestPepper) {
+		t.Fatalf("check = %q", check)
+	}
+	for _, account := range []string{"", "check-v1", "-check-v1", "account-fixture-0001"} {
+		if check == syncOwnerKey(syncOwnerTestPepper, account) {
+			t.Fatalf("the check equals the owner key of %q", account)
+		}
+	}
+	if check == SyncOwnerKeyCheck(syncOwnerTestPepper+"x") {
+		t.Fatal("a different pepper gave the same check")
+	}
+}

@@ -316,7 +316,11 @@ refuses the sign-in instead of creating a session.
   returns `204`. `supportReplies` defaults to on for every account and can be
   switched off. Security mail cannot be switched off.
 - `POST /v1/account/delete` with `{password}` deletes the account. Requires
-  recent authentication and re-verifies the password.
+  recent authentication and re-verifies the password. It answers
+  `503 account_delete_unavailable` and changes nothing when the synced vault
+  cannot be deleted. That includes a server that holds synced vaults while its
+  `SESAME_SYNC_OWNER_PEPPER` is missing, too short or different from the value
+  the vaults were saved with.
 - `GET /v1/account/sync-vault` returns
   `{available,hasVault,approvedDevices,updatedAt?}`. `available` is false when
   this server has no Sync store, and the response never holds ciphertext,
@@ -324,7 +328,10 @@ refuses the sign-in instead of creating a session.
 - `DELETE /v1/account/sync-vault` with no body deletes the account's synced
   vault and returns `204`, also when there was none. It requires recent
   authentication, records a `sync_vault_deleted` activity event, and answers
-  `503 sync_vault_unavailable` with `Retry-After` when the Sync store fails. It
+  `503 sync_vault_unavailable` with `Retry-After` when the Sync store fails, or
+  when synced vaults exist while `SESAME_SYNC_OWNER_PEPPER` is missing, too
+  short or different from the value they were saved with. Only the operator can
+  fix that. It
   removes only the encrypted copy on the server, so a device keeps its local
   vault, gets `404 sync_vault_not_found` from `/v1/sync/*`, and can create a new
   synced vault.
