@@ -155,7 +155,7 @@ export async function startMailbox() {
   }
 }
 
-export async function startStack({ label }) {
+export async function startStack({ label, apiSettings = {} }) {
   const databaseUrl = databaseServerUrl()
   const root = mkdtempSync(join(tmpdir(), `sesame-hosted-${label}-`))
   const databaseName = `sesame_hosted_${label}_${process.pid}_${Date.now()}`
@@ -190,6 +190,7 @@ export async function startStack({ label }) {
     SESAME_SMTP_ADDR: mailbox.address,
     SESAME_SMTP_FROM: 'Sesame <accounts@example.com>',
     SESAME_SMTP_ALLOW_INSECURE_LOCAL: 'true',
+    ...apiSettings,
   })
 
   const stack = {
@@ -198,6 +199,7 @@ export async function startStack({ label }) {
     mailbox,
     secrets,
     instance: connect(`http://127.0.0.1:${port}`),
+    databaseUrl: () => databaseUrlOwn,
     build(sourceRoot, name) {
       const output = join(root, 'bin', name)
       mkdirSync(output, { recursive: true })
@@ -235,6 +237,7 @@ export async function startStack({ label }) {
       const exited = new Promise((resolveExit) => child.once('close', (code, signal) => resolveExit({ code, signal })))
       const server = {
         log: () => output,
+        pid: child.pid,
         exited,
         async stop() {
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
@@ -275,11 +278,11 @@ export async function startStack({ label }) {
   return stack
 }
 
-export function webBrowser(instance, origin, csrfPath) {
+export function webBrowser(instance, origin, csrfPath, defaultHeaders = {}) {
   const cookies = new Map()
   let csrf = ''
   const call = async (method, path, { json, headers = {} } = {}) => {
-    const outgoing = { origin, ...headers }
+    const outgoing = { origin, ...defaultHeaders, ...headers }
     if (cookies.size > 0) outgoing.cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join('; ')
     if (csrf && method !== 'GET') outgoing['x-sesame-csrf'] = csrf
     const response = await request(instance, method, path, { json, headers: outgoing })
