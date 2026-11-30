@@ -884,6 +884,30 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   out grants a licence with no end. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
+- `POST /v1/admin/users/{accountID}/billing/refund` with
+  `{action:"refund_keep"|"refund_end",reason}` refunds the latest payment of
+  the account's current subscription. It exists only when billing is on, needs
+  the `licences:write` permission and a fresh step-up, and takes a plain ASCII
+  reason of at most 200 characters. It reads the latest invoice from Stripe,
+  then, inside the account's billing lock and one transaction, records the
+  refund, a pending cancel that cancels the subscription and refunds every
+  invoice paid since that payment, the `user.billing.refund` audit entry with
+  the action, reason, amount and currency, and the email to the person. With
+  `refund_keep` it also grants or extends a manual Sync licence until the end
+  of the paid period, and never shortens one. It then asks Stripe to cancel and
+  refund, and the billing maintenance loop retries until both are done. It
+  answers `200` with
+  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?}}`.
+  A payment that was already refunded from the console answers the same with
+  `alreadyRefunded:true` and changes nothing. It answers
+  `404 billing_subscription_not_found` with no subscription,
+  `409 refund_nothing_paid` when the latest invoice paid nothing,
+  `409 refund_already_withdrawn` after a withdrawal,
+  `409 refund_no_paid_period` for `refund_keep` when the paid period has ended,
+  `409 refund_subscription_changed` when the subscription changed meanwhile,
+  and `503 billing_unavailable` when Stripe cannot be read, and then nothing is
+  recorded. The admin identity from `GET /v1/admin/auth/me` carries
+  `billing:true` when billing is on, so the console shows the action only then.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
   own admin session. Send exactly one of `password` or `code`; the code is a
   current six-digit TOTP value and is rejected if its time step was already

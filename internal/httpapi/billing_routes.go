@@ -78,11 +78,13 @@ func (a *api) registerBillingRoutes(mux *http.ServeMux) {
 	web := routePolicy{audience: audienceWebsiteSession}
 	privateWebRead := routePolicy{audience: audienceWebsiteSession, requireWebOrigin: true}
 	provider := routePolicy{audience: audienceBillingProvider}
+	admin := routePolicy{audience: audienceAdminConsole}
 	a.billingRoute(mux, privateWebRead, "GET /v1/account/billing", a.accountBilling)
 	a.billingRoute(mux, web, "POST /v1/account/billing/checkout", a.accountBillingCheckout)
 	a.billingRoute(mux, web, "POST /v1/account/billing/portal", a.accountBillingPortal)
 	a.billingRoute(mux, web, "POST /v1/account/billing/withdraw", a.accountBillingWithdraw)
 	a.billingRoute(mux, provider, "POST /v1/billing/stripe/webhook", a.stripeWebhook)
+	a.billingRoute(mux, admin, "POST /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefund)
 }
 
 type billingCheckoutRequest struct {

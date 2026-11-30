@@ -71,3 +71,13 @@ export const SUSPEND_REASON_LABELS: Record<string, string> = {
   legal_order: 'Legal order',
   person_asked: 'The person asked',
 }
+
+const zeroDecimalCurrencies = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
+const threeDecimalCurrencies = new Set(['bhd', 'jod', 'kwd', 'omr', 'tnd'])
+
+export function formatMinorAmount(amount: number, currency: string): string {
+  const code = currency.toUpperCase()
+  const digits = zeroDecimalCurrencies.has(currency) ? 0 : threeDecimalCurrencies.has(currency) ? 3 : 2
+  const whole = String(Math.trunc(amount)).padStart(digits + 1, '0')
+  return digits === 0 ? `${whole} ${code}` : `${whole.slice(0, -digits)}.${whole.slice(-digits)} ${code}`
+}

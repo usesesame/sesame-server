@@ -3703,6 +3703,54 @@
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/beta"
       }
     },
+    "/v1/admin/users/{accountID}/billing/refund": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDBillingRefund",
+        "summary": "POST admin billing refund",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminBillingRefund",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/billing/refund"
+      }
+    },
     "/v1/admin/users/{accountID}/devices/{deviceID}": {
       "delete": {
         "operationId": "deleteV1AdminUsersAccountIDDevicesDeviceID",
@@ -6106,5 +6154,5 @@
     "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 151
+  "x-sesame-operation-count": 152
 }

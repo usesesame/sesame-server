@@ -471,6 +471,51 @@ func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {
 	return err
 }
 
+func (c *Client) LatestInvoice(ctx context.Context, subscriptionID string) (billing.Invoice, error) {
+	if err := validID(subscriptionID); err != nil {
+		return billing.Invoice{}, err
+	}
+	var object struct {
+		Livemode      bool `json:"livemode"`
+		LatestInvoice struct {
+			ID                string `json:"id"`
+			Livemode          bool   `json:"livemode"`
+			Status            string `json:"status"`
+			AmountPaid        int64  `json:"amount_paid"`
+			Currency          string `json:"currency"`
+			StatusTransitions struct {
+				PaidAt int64 `json:"paid_at"`
+			} `json:"status_transitions"`
+		} `json:"latest_invoice"`
+	}
+	query := url.Values{}
+	query.Set("expand[]", "latest_invoice")
+	if err := c.call(ctx, http.MethodGet, "/v1/subscriptions/"+subscriptionID, query, "", &object); err != nil {
+		if missing(err) {
+			return billing.Invoice{}, billing.ErrSubscriptionGone
+		}
+		return billing.Invoice{}, err
+	}
+	latest := object.LatestInvoice
+	if object.Livemode != c.config.Live || (latest.ID != "" && latest.Livemode != c.config.Live) {
+		return billing.Invoice{}, errModeMismatch
+	}
+	if latest.ID == "" {
+		return billing.Invoice{}, nil
+	}
+	if err := validID(latest.ID); err != nil {
+		return billing.Invoice{}, err
+	}
+	if !currencyPattern.MatchString(latest.Currency) {
+		return billing.Invoice{}, failure("the Stripe currency is not valid")
+	}
+	invoice := billing.Invoice{ID: latest.ID, Status: latest.Status, AmountPaid: latest.AmountPaid, Currency: latest.Currency}
+	if latest.StatusTransitions.PaidAt > 0 {
+		invoice.PaidAt = time.Unix(latest.StatusTransitions.PaidAt, 0).UTC()
+	}
+	return invoice, nil
+}
+
 func (c *Client) RefundLatestPayment(ctx context.Context, subscriptionID string) error {
 	if err := validID(subscriptionID); err != nil {
 		return err

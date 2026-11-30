@@ -103,3 +103,57 @@ func (s *Store) syncLicences(ctx context.Context, accountID string) ([]UserLicen
 	}
 	return licences, rows.Err()
 }
+
+type BillingRefund struct {
+	Action      string
+	AmountMinor int64
+	Currency    string
+	KeepUntil   time.Time
+	Reason      string
+}
+
+func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Account, accountID string, refund BillingRefund, ipHash string) error {
+	detail := map[string]any{"action": refund.Action, "reason": refund.Reason, "amountMinor": refund.AmountMinor, "currency": refund.Currency}
+	if !refund.KeepUntil.IsZero() {
+		detail["keepUntil"] = refund.KeepUntil.UTC().Format(time.RFC3339)
+		if err := keepSyncLicenceUntil(ctx, tx, actor, accountID, refund.KeepUntil.UTC()); err != nil {
+			return err
+		}
+	}
+	return insertAudit(ctx, tx, actor, "user.billing.refund", "account", accountID, detail, ipHash)
+}
+
+func keepSyncLicenceUntil(ctx context.Context, tx *sql.Tx, actor Account, accountID string, until time.Time) error {
+	if err := lockAccountForLicence(ctx, tx, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', 'admin_refund_keep', true)`); err != nil {
+		return err
+	}
+	var licenceID string
+	var expiresAt sql.NullTime
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, expires_at FROM sesame_licences
+		WHERE account_id = $1 AND product = $2 AND source = 'manual' AND status IN ('pending', 'active', 'grace_period')
+		FOR UPDATE
+	`, accountID, syncProduct).Scan(&licenceID, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		id, idErr := newID()
+		if idErr != nil {
+			return idErr
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO sesame_licences (id, account_id, product, status, source, expires_at, receipt_reference)
+			VALUES ($1, $2, $3, 'active', 'manual', $4, $5)
+		`, id, accountID, syncProduct, until, "admin:"+actor.ID)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if !expiresAt.Valid || !expiresAt.Time.Before(until) {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_licences SET expires_at = $2, receipt_reference = $3 WHERE id = $1`, licenceID, until, "admin:"+actor.ID)
+	return err
+}

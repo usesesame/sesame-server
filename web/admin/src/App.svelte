@@ -6,17 +6,21 @@
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
-  import { REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
-  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project' }
+  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean }
+  type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string } }
   const pageNames: Record<Page, string> = { overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases', plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System' }
   const roles: Role[] = ['super', 'support', 'ops', 'billing', 'readonly']
   let me: AdminAccount | null = null
   let deploymentProfile: 'operator' | 'project' = 'operator'
+  let billingConfigured = false
+  let refundAction: 'refund_keep' | 'refund_end' = 'refund_keep'
+  let refundReason = ''
   let loading = true
   let page: Page = 'overview'
   let error = ''
@@ -139,6 +143,7 @@
   function applyIdentity(result: AdminIdentity) {
     me = result.admin
     deploymentProfile = result.deploymentProfile === 'project' ? 'project' : 'operator'
+    billingConfigured = result.billing === true
   }
 
   function showError(reason: unknown) { error = reason instanceof Error ? reason.message : 'The request failed.'; notice = ''; if (page === 'support') supportAnnouncement = `Error: ${error}` }
@@ -429,7 +434,29 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = '' }
+  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = ''; refundReason = ''; refundAction = 'refund_keep' }
+
+  function refundSentence(answer: RefundAnswer['refund']) {
+    if (answer.alreadyRefunded) return 'That payment was already refunded, so nothing changed.'
+    const amount = formatMinorAmount(answer.amountMinor, answer.currency)
+    const sync = answer.action === 'refund_keep' && answer.keepUntil ? `Sync keeps working until ${date(answer.keepUntil)}.` : 'Sync ends when Stripe confirms the cancel.'
+    return answer.refundPending
+      ? `The refund of ${amount} is recorded, and Sesame keeps asking Stripe until it goes through. ${sync}`
+      : `Refunded ${amount}. ${sync}`
+  }
+
+  async function refundLatest() {
+    if (!selectedUser || busy || confirmBusy || !refundReason.trim()) return
+    const id = selectedUser.id
+    confirmBusy = true
+    busy = true
+    try {
+      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason.trim() })
+      cancelPending()
+      showNotice(refundSentence(answer.refund))
+      await inspectUser(id)
+    } catch (reason) { showError(reason) } finally { busy = false; confirmBusy = false }
+  }
 
   async function confirmUserAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
     if (busy || confirmBusy) return
@@ -923,6 +950,21 @@
                 </ConfirmRow>
               {:else if !liveManualLicence}
                 <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
+              {/if}
+            {/if}
+            {#if canWriteLicences && projectProfile && billingConfigured}
+              <h3>Refund</h3>
+              {#if pending === 'refund'}
+                <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason.trim() !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
+                  <fieldset class="confirm-field refund-choice">
+                    <legend>Sync after the refund</legend>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} /> Keep Sync until the paid period ends</label>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End Sync now</label>
+                  </fieldset>
+                  <label class="confirm-field">Reason, shown only to staff<input bind:value={refundReason} maxlength="200" /></label>
+                </ConfirmRow>
+              {:else}
+                <div class="action-grid"><button onclick={() => { pending = 'refund' }} disabled={busy}>Refund the latest payment</button></div>
               {/if}
             {/if}
             <h3>Website sessions</h3>{#if selectedUser.sessions?.length}{#each selectedUser.sessions as session (session.id)}<div class="compact-row"><div><strong>{session.label}</strong><small>{date(session.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}

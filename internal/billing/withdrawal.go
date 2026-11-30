@@ -115,14 +115,7 @@ func (l *AccountLock) Withdraw(ctx context.Context, provider string, record func
 		return Withdrawal{}, ErrWithdrawalNotAvailable
 	}
 	withdrawal := Withdrawal{SubscriptionID: current.id, StartedAt: current.startedAt.Time.UTC(), WithdrawnAt: now, Recorded: true}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_billing_pending_cancels (provider_subscription_id, provider, refund, completed, refund_since, cancel_done)
-		VALUES ($1, $2, FALSE, FALSE, $3, $4)
-		ON CONFLICT (provider_subscription_id) DO UPDATE SET
-			refund = FALSE, completed = FALSE, refund_since = EXCLUDED.refund_since,
-			cancel_done = sesame_billing_pending_cancels.cancel_done OR EXCLUDED.cancel_done,
-			attempts = 0, next_attempt_at = NOW(), created_at = NOW()
-	`, current.id, current.provider, withdrawal.StartedAt.Add(-paidBeforeStart), finished(current.status)); err != nil {
+	if _, err := tx.ExecContext(ctx, ownedCancelInsert, current.id, current.provider, withdrawal.StartedAt.Add(-paidBeforeStart), finished(current.status)); err != nil {
 		return Withdrawal{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sesame_billing_subscriptions SET withdrawn_at = $2 WHERE provider_subscription_id = $1`, current.id, now); err != nil {
@@ -138,6 +131,22 @@ func (l *AccountLock) Withdraw(ctx context.Context, provider string, record func
 	}
 	return withdrawal, nil
 }
+
+const ownedCancelInsert = `
+	INSERT INTO sesame_billing_pending_cancels (provider_subscription_id, provider, refund, completed, refund_since, cancel_done)
+	VALUES ($1, $2, FALSE, FALSE, $3, $4)
+	ON CONFLICT (provider_subscription_id) DO UPDATE SET
+		refund = FALSE,
+		completed = FALSE,
+		refund_since = CASE
+			WHEN sesame_billing_pending_cancels.completed OR sesame_billing_pending_cancels.refund_since IS NULL THEN EXCLUDED.refund_since
+			ELSE LEAST(sesame_billing_pending_cancels.refund_since, EXCLUDED.refund_since)
+		END,
+		cancel_done = sesame_billing_pending_cancels.cancel_done OR EXCLUDED.cancel_done,
+		attempts = CASE WHEN sesame_billing_pending_cancels.completed THEN 0 ELSE sesame_billing_pending_cancels.attempts END,
+		created_at = CASE WHEN sesame_billing_pending_cancels.completed THEN NOW() ELSE sesame_billing_pending_cancels.created_at END,
+		next_attempt_at = NOW()
+`
 
 func (s *Store) FinishQueued(ctx context.Context, provider Provider, subscriptionID string) error {
 	_, _, err := s.runPendingCancel(ctx, provider, subscriptionID)
