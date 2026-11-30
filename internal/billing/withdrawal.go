@@ -139,7 +139,7 @@ func (l *AccountLock) Withdraw(ctx context.Context, provider string, record func
 	return withdrawal, nil
 }
 
-func (s *Store) FinishWithdrawal(ctx context.Context, provider Provider, subscriptionID string) error {
+func (s *Store) FinishQueued(ctx context.Context, provider Provider, subscriptionID string) error {
 	_, _, err := s.runPendingCancel(ctx, provider, subscriptionID)
 	return err
 }

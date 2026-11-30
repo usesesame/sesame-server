@@ -814,6 +814,8 @@ func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.
 			return 200, `{"id":"cs_open","livemode":false,"status":"open","customer_details":null}`
 		case "/v1/checkout/sessions/cs_done":
 			return 200, `{"id":"cs_done","livemode":false,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
+		case "/v1/checkout/sessions/cs_expired":
+			return 200, `{"id":"cs_expired","livemode":false,"status":"expired","customer_details":null}`
 		case "/v1/checkout/sessions/cs_live":
 			return 200, `{"id":"cs_live","livemode":true,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
 		case "/v1/checkout/sessions/cs_broken":
@@ -827,6 +829,9 @@ func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.
 	}
 	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_done"); err != nil || !complete || country != "LT" {
 		t.Fatalf("a complete session = %q %t %v", country, complete, err)
+	}
+	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_expired"); err != nil || !complete || country != "" {
+		t.Fatalf("an expired session = %q %t %v", country, complete, err)
 	}
 	if country, complete, err := client.CheckoutCountry(context.Background(), "cs_gone"); err != nil || !complete || country != "" {
 		t.Fatalf("a session Stripe does not have = %q %t %v", country, complete, err)

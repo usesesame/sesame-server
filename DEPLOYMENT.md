@@ -175,7 +175,9 @@ These settings are optional or have a default:
   refuse to start unless `SESAME_BILLING_LIVE` is exactly
   `charge-real-cards`, and the API also refuses that setting with a test key.
   The API accepts only Stripe events whose mode matches the key. Point the
-  Stripe webhook endpoint at `https://<api origin>/v1/billing/stripe/webhook`.
+  Stripe webhook endpoint at `https://<api origin>/v1/billing/stripe/webhook`
+  and send it the `checkout.session.*`, `customer.subscription.*`,
+  `invoice.*`, `charge.*`, `charge.dispute.*` and `refund.*` events.
   Checkout and the Stripe customer portal return to
   `SESAME_WEB_ORIGIN/account/billing`, so that origin must be HTTPS. Plain
   HTTP is accepted only for `localhost` or a loopback address and never with a

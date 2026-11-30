@@ -245,6 +245,7 @@ func (a *api) billingStateBody(state billing.PlanState) map[string]any {
 	}
 	if state.RefusedAt != nil {
 		body["refusedAt"] = state.RefusedAt
+		body["refusalPending"] = state.RefusalPending
 	}
 	if state.WithdrawnAt != nil {
 		body["withdrawnAt"] = state.WithdrawnAt
@@ -284,7 +285,7 @@ func (a *api) accountBillingWithdraw(response http.ResponseWriter, request *http
 	}
 	if withdrawal.Recorded {
 		budget, cancel := context.WithTimeout(ctx, billingWithdrawalStripeBudget)
-		if err := a.config.Billing.FinishWithdrawal(ctx, budgetedProvider{inner: a.config.Stripe, budget: budget}, withdrawal.SubscriptionID); err != nil {
+		if err := a.config.Billing.FinishQueued(ctx, budgetedProvider{inner: a.config.Stripe, budget: budget}, withdrawal.SubscriptionID); err != nil {
 			requestLog(ctx).Warn("Sesame billing left a withdrawal for the pending cancel queue", "error", billing.SafeError(err))
 		}
 		cancel()
@@ -403,6 +404,11 @@ func (a *api) stripeWebhook(response http.ResponseWriter, request *http.Request)
 	}
 	if result.Outcome == billing.OutcomeRejected {
 		logger.Warn("Sesame billing rejected a Stripe event", "type", event.Type, "reason", string(result.Rejection))
+	}
+	if result.Queued != "" {
+		if err := a.config.Billing.FinishQueued(request.Context(), budgetedProvider{inner: a.config.Stripe, budget: budget}, result.Queued); err != nil {
+			logger.Warn("Sesame billing left a refused purchase for the pending cancel queue", "error", billing.SafeError(err))
+		}
 	}
 	writeJSON(response, http.StatusOK, map[string]bool{"received": true})
 }

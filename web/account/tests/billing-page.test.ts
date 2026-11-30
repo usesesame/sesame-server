@@ -427,7 +427,14 @@ test('a purchase refused for a billing address outside the EU says it was refund
   serve({ state: 'none', cancelAtPeriodEnd: false, refusedAt: '2026-12-03T10:00:00Z' })
   open({ path: '/account/billing?checkout=complete' })
   expect(await screen.findByText('Your payment was refunded.')).toBeTruthy()
-  expect(screen.getByText(`Sesame Sync is sold only to people whose billing address is in an EU country, so the payment from ${longDate('2026-12-03T10:00:00Z')} was refunded to your card. It can take up to 10 days to show.`)).toBeTruthy()
+  expect(screen.getByText('Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment was refunded to your card. It can take up to 10 days to show.')).toBeTruthy()
   expect(screen.queryByText('We are confirming your payment with Stripe.')).toBeNull()
   expect(screen.queryByText('Your Sesame Sync plan is active.')).toBeNull()
+})
+
+test('a refused purchase whose refund still waits says it is being refunded', async () => {
+  serve({ state: 'ended', interval: 'yearly', cancelAtPeriodEnd: false, refusedAt: '2026-12-03T10:00:00Z', refusalPending: true })
+  open()
+  expect(await screen.findByText('Your payment is being refunded.')).toBeTruthy()
+  expect(screen.getByText('Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment is being refunded to your card. Sesame keeps sending the refund until Stripe confirms it.')).toBeTruthy()
 })

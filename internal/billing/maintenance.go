@@ -511,11 +511,14 @@ func (s *Store) runPendingCancel(ctx context.Context, provider Provider, only st
 	}
 	var cancelErr error
 	if refund {
-		cancelErr = cancelAndRefund(ctx, provider, subscriptionID)
+		cancelErr = cancelThenRefundLatest(ctx, tx, provider, subscriptionID, cancelDone)
 	} else {
 		cancelErr = cancelAndRefundRenewals(ctx, provider, subscriptionID, createdAt)
 	}
 	if cancelErr != nil {
+		if refund && (refusedForGood(cancelErr) || now.Sub(createdAt) > withdrawalAlertAfter) {
+			slog.Error("Sesame billing keeps retrying a refund of a purchase it refused or could not bind, which the provider refused or which is over three days old. Refund the payment in the Stripe dashboard, which closes it on the next try, and never send the money another way", "error", SafeError(cancelErr))
+		}
 		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 			return false, false, err
 		}
@@ -606,21 +609,14 @@ type PlanState struct {
 	WithdrawnAt       *time.Time
 	RefundPending     bool
 	RefusedAt         *time.Time
+	RefusalPending    bool
 }
 
 func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, error) {
 	current, err := currentSubscription(ctx, s.db, accountID, s.live, false)
 	if errors.Is(err, sql.ErrNoRows) {
 		state := PlanState{State: PlanNone}
-		var refused sql.NullTime
-		if err := s.db.QueryRowContext(ctx, `SELECT MAX(created_at) FROM sesame_billing_refusals WHERE account_id = $1 AND livemode = $2`, accountID, s.live).Scan(&refused); err != nil {
-			return PlanState{}, err
-		}
-		if refused.Valid {
-			value := refused.Time.UTC()
-			state.RefusedAt = &value
-		}
-		return state, nil
+		return state, s.addRefusal(ctx, accountID, &state)
 	}
 	if err != nil {
 		return PlanState{}, err
@@ -646,6 +642,11 @@ func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, err
 	default:
 		state.State = PlanEnded
 	}
+	if state.State == PlanEnded {
+		if err := s.addRefusal(ctx, accountID, &state); err != nil {
+			return PlanState{}, err
+		}
+	}
 	if current.withdrawnAt.Valid {
 		value := current.withdrawnAt.Time.UTC()
 		state.WithdrawnAt = &value
@@ -654,6 +655,33 @@ func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, err
 		state.WithdrawUntil = &deadline
 	}
 	return state, nil
+}
+
+const refusalShownFor = 30 * 24 * time.Hour
+
+func (s *Store) addRefusal(ctx context.Context, accountID string, state *PlanState) error {
+	var refused time.Time
+	var pending bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT refusal.created_at, COALESCE(NOT pending.completed, FALSE)
+		FROM sesame_billing_refusals AS refusal
+		LEFT JOIN sesame_billing_pending_cancels AS pending ON pending.provider_subscription_id = refusal.provider_subscription_id
+		WHERE refusal.account_id = $1 AND refusal.livemode = $2 AND refusal.created_at > $3
+			AND NOT EXISTS (SELECT 1 FROM sesame_billing_checkouts AS checkout WHERE checkout.account_id = $1 AND checkout.created_at > refusal.created_at)
+			AND NOT EXISTS (SELECT 1 FROM sesame_billing_subscriptions AS subscription WHERE subscription.account_id = $1 AND subscription.livemode = $2 AND subscription.updated_at > refusal.created_at)
+		ORDER BY refusal.created_at DESC
+		LIMIT 1
+	`, accountID, s.live, s.now().Add(-refusalShownFor)).Scan(&refused, &pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	value := refused.UTC()
+	state.RefusedAt = &value
+	state.RefusalPending = pending
+	return nil
 }
 
 func (s *Store) HasOpenSubscription(ctx context.Context, accountID string) (bool, error) {

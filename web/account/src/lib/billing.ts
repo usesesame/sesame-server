@@ -12,6 +12,7 @@ export type BillingState = {
   withdrawnAt?: string
   refundPending?: boolean
   refusedAt?: string
+  refusalPending?: boolean
 }
 
 export type PublicPlan = {

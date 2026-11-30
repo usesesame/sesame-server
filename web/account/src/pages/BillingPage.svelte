@@ -257,7 +257,7 @@
       <section class="group" aria-labelledby="billing-start-title">
         <h2 class="section-title" id="billing-start-title">{plan.state === 'ended' ? 'Your plan has ended' : 'Sesame Sync'}</h2>
         {#if plan.refusedAt}
-          <Notice kind="warn" title="Your payment was refunded." body={`Sesame Sync is sold only to people whose billing address is in an EU country, so the payment from ${formatDate(plan.refusedAt)} was refunded to your card. It can take up to 10 days to show.`} />
+          <Notice kind="warn" title={plan.refusalPending ? 'Your payment is being refunded.' : 'Your payment was refunded.'} body={plan.refusalPending ? 'Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment is being refunded to your card. Sesame keeps sending the refund until Stripe confirms it.' : 'Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment was refunded to your card. It can take up to 10 days to show.'} />
         {/if}
         {#if plan.state === 'ended' && plan.withdrawnAt}
           <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>

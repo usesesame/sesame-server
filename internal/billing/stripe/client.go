@@ -453,7 +453,7 @@ func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string,
 	if session.Livemode != c.config.Live {
 		return "", false, errModeMismatch
 	}
-	return session.CustomerDetails.Address.Country, session.Status == "complete", nil
+	return session.CustomerDetails.Address.Country, session.Status != "open", nil
 }
 
 func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {

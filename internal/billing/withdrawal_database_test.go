@@ -242,7 +242,7 @@ func TestAWithdrawalIsCancelledAndRefundedAfterAnOutageWhileStillBound(t *testin
 		t.Fatal(err)
 	}
 	env.provider.down = true
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_outage"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_outage"); err != nil {
 		t.Fatal(err)
 	}
 	if row := env.pending("sub_outage"); row.completed || row.cancelDone || row.attempts != 1 {
@@ -280,14 +280,14 @@ func TestARefundFailureAfterTheCancelRetriesOnlyTheRefund(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.provider.failRefund = true
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_refund_fails"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_refund_fails"); err != nil {
 		t.Fatal(err)
 	}
 	if row := env.pending("sub_refund_fails"); row.completed || !row.cancelDone {
 		t.Fatalf("after a failed refund the row is %+v", row)
 	}
 	env.provider.failRefund = false
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_refund_fails"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_refund_fails"); err != nil {
 		t.Fatal(err)
 	}
 	if env.provider.cancelCount("sub_refund_fails") != 1 || len(env.provider.refundedSince("sub_refund_fails")) != 1 || !env.pending("sub_refund_fails").completed {
@@ -302,7 +302,7 @@ func TestAPurchaseCancelledAtOnceIsStillRefunded(t *testing.T) {
 	if _, err := env.withdraw(stored); err != nil {
 		t.Fatalf("a purchase cancelled at once inside the window = %v", err)
 	}
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_already_cancelled"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_already_cancelled"); err != nil {
 		t.Fatal(err)
 	}
 	if env.provider.cancelCount("sub_already_cancelled") != 0 || len(env.provider.refundedSince("sub_already_cancelled")) != 1 {
@@ -320,7 +320,7 @@ func TestAPurchaseCancelledAtOnceIsStillRefunded(t *testing.T) {
 	if _, err := env.withdraw(stale); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_stale_status"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_stale_status"); err != nil {
 		t.Fatal(err)
 	}
 	if !env.pending("sub_stale_status").completed || len(env.provider.refundedSince("sub_stale_status")) != 1 {
@@ -360,7 +360,7 @@ func TestTheQueueAndTheRequestNeverWorkTheSameWithdrawalTogether(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := env.store.FinishWithdrawal(ctx, env.provider, "sub_row_lock"); err != nil {
+	if err := env.store.FinishQueued(ctx, env.provider, "sub_row_lock"); err != nil {
 		t.Fatalf("the request waited for a row the queue holds: %v", err)
 	}
 	if _, err := env.store.RunPendingCancels(ctx, env.provider, 10); err != nil {
@@ -379,7 +379,7 @@ func TestDeletionAfterAWithdrawalLeavesTheRefundToTheWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.provider.down = true
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_then_delete"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_then_delete"); err != nil {
 		t.Fatal(err)
 	}
 	env.provider.down = false
@@ -497,7 +497,7 @@ func TestARefusedOrMissingRefundNeverClosesTheWithdrawal(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
 			defer slog.SetDefault(previous)
 			env.provider.refundErr = refusal
-			if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_refused"); err != nil {
+			if err := env.store.FinishQueued(context.Background(), env.provider, "sub_refused"); err != nil {
 				t.Fatal(err)
 			}
 			if row := env.pending("sub_refused"); row.completed || !row.cancelDone {
@@ -559,7 +559,7 @@ func TestAWithdrawalStuckForThreeDaysIsReported(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
 	defer slog.SetDefault(previous)
 	env.provider.down = true
-	if err := env.store.FinishWithdrawal(context.Background(), env.provider, "sub_stuck"); err != nil {
+	if err := env.store.FinishQueued(context.Background(), env.provider, "sub_stuck"); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(captured.Bytes(), []byte("level=ERROR")) {
