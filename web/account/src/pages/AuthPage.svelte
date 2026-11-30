@@ -180,7 +180,7 @@
       <h1>Check your email</h1>
       <div class="auth-form card">
         <p>If <strong>{registeredEmail}</strong> can be registered, a verification link is on its way. Open it, then sign in. This page never says whether an address already has an account.</p>
-        <p>Nothing yet? Look in your spam folder and wait a few minutes. If it still has not arrived, <a href="/support/request">ask support</a>.</p>
+        <p>Nothing yet? Look in your spam folder. If nothing arrives in a few minutes, sign in and send the link again. If it still has not arrived, <a href="/support/request">ask support</a>.</p>
         <a class="button button-secondary" href="/login">Back to sign in</a>
       </div>
     {:else}

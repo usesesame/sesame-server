@@ -64,6 +64,10 @@ function bootstrap(overrides: Partial<AccountBootstrap> = {}): AccountBootstrap 
 
 function mockAccess(data = bootstrap()) {
   auth.getAccountBootstrap.mockResolvedValue(data)
+  mockCapabilities()
+}
+
+function mockCapabilities() {
   capabilities.capabilities.mockResolvedValue({
     schemaVersion: 1,
     minimumDesktopVersion: '0.1.0',
@@ -169,6 +173,48 @@ test('a new account is told to verify its email first and can send the link agai
   expect(screen.getByText(/tester@example.invalid/, { selector: 'p' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }))
   expect(auth.requestEmailVerification).toHaveBeenCalledOnce()
+})
+
+test('an unverified account sees where its link went and what happened to it', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  mockAccess(bootstrap({
+    account: unverified,
+    access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
+    verificationEmail: { state: 'failed', lastAttemptAt: '2026-11-21T14:02:00Z' },
+  }))
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
+  expect(await screen.findByText('We could not deliver the link to tester@example.invalid. Check the address is right, then send it again.')).toBeTruthy()
+  const step = screen.getByRole('heading', { name: 'Verify your email' }).closest('section') as HTMLElement
+  expect(within(step).getAllByRole('button')).toHaveLength(1)
+})
+
+test('sending the link again refreshes the delivery state', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  const access = { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] }
+  auth.getAccountBootstrap
+    .mockResolvedValueOnce(bootstrap({ account: unverified, access, verificationEmail: { state: 'failed' } }))
+    .mockResolvedValue(bootstrap({ account: unverified, access, verificationEmail: { state: 'waiting' } }))
+  mockCapabilities()
+  auth.requestEmailVerification.mockResolvedValue(undefined)
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
+  await screen.findByText(/We could not deliver the link/)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }))
+  expect(await screen.findByText('We are sending the link to tester@example.invalid now. It can take a few minutes.')).toBeTruthy()
+  expect(auth.getAccountBootstrap).toHaveBeenCalledTimes(2)
+})
+
+test('the Desktops page explains why linking waits and shows the delivery state', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  mockAccess(bootstrap({
+    account: unverified,
+    access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
+    verificationEmail: { state: 'delayed', lastAttemptAt: '2026-11-21T14:02:00Z' },
+  }))
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getDesktopLink.mockResolvedValue(null)
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'devices' })
+  expect(await screen.findByText(/Sending the link to tester@example.invalid did not work/)).toBeTruthy()
+  expect(screen.getByText('Verify your account email before connecting a desktop.')).toBeTruthy()
 })
 
 test('a verified account with no desktop is pointed at connecting one, and the button asks for the Desktops page', async () => {
