@@ -28,7 +28,12 @@ func waitForAWaitingAdvisoryLock(t *testing.T, db *sql.DB, finished <-chan *http
 		default:
 		}
 		var waiting bool
-		if err := db.QueryRowContext(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`).Scan(&waiting); err != nil {
+		if err := db.QueryRowContext(context.Background(), `SELECT EXISTS (
+			SELECT 1 FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted AND mode = 'ShareLock' AND objsubid = 1
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sesame-sync3-vault-creation', 0)
+		)`).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
 		if waiting {
