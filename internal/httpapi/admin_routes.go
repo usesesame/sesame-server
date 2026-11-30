@@ -22,6 +22,7 @@ import (
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var pricePattern = regexp.MustCompile(`^\d{1,6}(\.\d{1,2})?$`)
+var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 type suspendUserRequest struct {
 	Reason string `json:"reason"`
@@ -100,8 +101,19 @@ func (a *api) adminUserDelete(response http.ResponseWriter, request *http.Reques
 	if !ok {
 		return
 	}
+	billingLock, release, err := a.lockBillingForDeletion(request.Context(), accountID)
+	if err != nil {
+		response.Header().Set("Retry-After", "5")
+		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The account could not be locked for deletion. No change was committed.")
+		return
+	}
+	defer release()
 	if err := a.deleteAccountSyncVault(request.Context(), accountID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The Sync vault could not be deleted, so the account was kept. No change was committed.")
+		return
+	}
+	if err := a.cancelBillingForDeletion(request.Context(), billingLock); err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The Sync vault was deleted, but the subscription could not be cancelled or queued for cancelling, so the account was kept. Try again to finish.")
 		return
 	}
 	if err := a.config.Admin.DeleteUser(request.Context(), actor, accountID, a.adminIPHash(request)); err != nil {
@@ -315,6 +327,12 @@ func (a *api) adminPlan(response http.ResponseWriter, request *http.Request) {
 
 func validPlan(plan adminstore.Plan) bool {
 	if strings.TrimSpace(plan.Name) == "" || len(plan.Name) > 80 || len(plan.Description) > 500 || !pricePattern.MatchString(plan.Price) || len(plan.Includes) > 20 {
+		return false
+	}
+	if plan.AnnualPrice != "" && !pricePattern.MatchString(plan.AnnualPrice) {
+		return false
+	}
+	if plan.Currency != "" && !currencyPattern.MatchString(plan.Currency) {
 		return false
 	}
 	if plan.Billing != "none" && plan.Billing != "one_time" && plan.Billing != "monthly" && plan.Billing != "yearly" {

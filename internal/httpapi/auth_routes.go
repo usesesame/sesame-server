@@ -369,8 +369,19 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
 		return
 	}
+	billingLock, release, err := a.lockBillingForDeletion(request.Context(), user.ID)
+	if err != nil {
+		response.Header().Set("Retry-After", "5")
+		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
+		return
+	}
+	defer release()
 	if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
+		return
+	}
+	if err := a.cancelBillingForDeletion(request.Context(), billingLock); err != nil {
+		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}
 	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID); err != nil {

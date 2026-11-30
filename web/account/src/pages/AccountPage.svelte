@@ -32,6 +32,7 @@
     type SyncVaultStatus,
     type VerificationEmail,
   } from '../lib/auth'
+  import { getBillingState, type BillingState } from '../lib/billing'
   import { deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
   import { capabilities, capabilityEnabled, type CapabilityConfig } from '../lib/capabilities'
@@ -65,6 +66,9 @@
   let credentialSetupRequired = false
   let connectedDesktops = 0
   let verificationEmail: VerificationEmail | undefined
+  let billingAvailable = false
+  let billingState: BillingState['state'] | null = null
+  let billingRequested = false
 
   let currentPassword = ''
   let newPassword = ''
@@ -153,6 +157,9 @@
   $: if (tab !== shownTab) showTab(tab)
   $: betaGranted = access?.betaAccess ?? account?.betaAccess ?? false
   $: desktopCount = devicesLoaded ? devices.length : connectedDesktops
+  $: liveSyncLicence = access?.licences.some((licence) => licence.product === 'sync' && (licence.status === 'grace_period' || (licence.status === 'active' && (!licence.expiresAt || Date.parse(licence.expiresAt) > now)))) ?? false
+  $: if (tab === 'devices' && billingAvailable && syncVault?.hasVault && !liveSyncLicence && !billingRequested) { billingRequested = true; void loadBillingState() }
+  $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
   $: step = account && accessLoaded
     ? nextStep({
         email: account.email,
@@ -195,6 +202,7 @@
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
+      billingAvailable = bootstrap.capabilities?.billing === true
     } catch { /* Account can still manage security if entitlement data is unavailable. */ }
     accessLoaded = true
   }
@@ -487,6 +495,11 @@
 
   async function refreshDevices() { await Promise.all([loadDevices(), loadSyncVault()]) }
 
+  async function loadBillingState() {
+    try { billingState = (await getBillingState()).state }
+    catch { billingState = null }
+  }
+
   async function loadSyncVault() {
     try { syncVault = await getSyncVault() ?? null }
     catch { syncVault = null }
@@ -645,7 +658,7 @@
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
           <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
           <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Your requests and replies</a></dd></div>
-          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}{#if !access?.licences.length}<span class="spec-note">Purchases will show here when sales open.</span>{/if}</dd></div>
+          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}{#if !access?.licences.length && !billingAvailable}<span class="spec-note">Purchases will show here when sales open.</span>{/if}</dd></div>
         </dl>
       </section>
       <section class="group danger-zone" aria-labelledby="delete-title">
@@ -850,6 +863,7 @@
               {/if}
             </div>
           </div>
+          {#if showPlanLink}<p class="group-note">This account has no Sesame Sync plan. <a href="/account/billing">Start one on the Sync plan page</a>.</p>{/if}
         </section>
       {/if}
 

@@ -97,6 +97,7 @@ export type AccountBootstrap = {
     passkeys: boolean
     browserHelper: boolean
     notifications: boolean
+    billing?: boolean
   }
   notificationCounts: { security: number; support: number; product: number }
   security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean }

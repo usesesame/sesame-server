@@ -476,7 +476,7 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate a fresh database: %v", err)
 	}
-	rows, err := store.db.QueryContext(ctx, `SELECT id, name, price, COALESCE(annual_price, ''), billing, description, available, includes FROM sesame_product_plans ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'sync' THEN 2 ELSE 3 END, id`)
+	rows, err := store.db.QueryContext(ctx, `SELECT id, name, price, COALESCE(annual_price, ''), currency, billing, description, available, includes FROM sesame_product_plans ORDER BY CASE id WHEN 'free' THEN 1 WHEN 'sync' THEN 2 ELSE 3 END, id`)
 	if err != nil {
 		t.Fatalf("read plan rows: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 	for rows.Next() {
 		var plan product.Plan
 		var includes []byte
-		if err := rows.Scan(&plan.ID, &plan.Name, &plan.Price, &plan.AnnualPrice, &plan.Billing, &plan.Description, &plan.Available, &includes); err != nil {
+		if err := rows.Scan(&plan.ID, &plan.Name, &plan.Price, &plan.AnnualPrice, &plan.Currency, &plan.Billing, &plan.Description, &plan.Available, &includes); err != nil {
 			t.Fatalf("scan plan row: %v", err)
 		}
 		if err := json.Unmarshal(includes, &plan.Includes); err != nil {
@@ -502,7 +502,7 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 	}
 	for index, want := range catalog {
 		got := migrated[index]
-		if got.ID != want.ID || got.Name != want.Name || got.Price != want.Price || got.AnnualPrice != want.AnnualPrice || got.Billing != want.Billing || got.Available != want.Available || got.Description != want.Description || !slices.Equal(got.Includes, want.Includes) {
+		if got.ID != want.ID || got.Name != want.Name || got.Price != want.Price || got.AnnualPrice != want.AnnualPrice || got.Currency != want.Currency || got.Billing != want.Billing || got.Available != want.Available || got.Description != want.Description || !slices.Equal(got.Includes, want.Includes) {
 			t.Fatalf("migrated plan %d = %+v, want %+v", index, got, want)
 		}
 	}

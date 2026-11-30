@@ -9,7 +9,7 @@
   import { REGISTRATION_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
-  import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
+  import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
   type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project' }
@@ -88,6 +88,7 @@
   let stagedFlag: { key: string; value: string } | null = null
   let stagedRole: { id: string; role: Role } | null = null
   let confirmBusy = false
+  let licenceEnd = ''
   let ticketSearchTimer: ReturnType<typeof setTimeout> | undefined
 
   $: isSetup = setupToken.length > 0
@@ -108,6 +109,8 @@
   $: canOwnerRelease = projectProfile && canEditFlags
   $: canEditPlans = me?.role === 'super' || me?.role === 'billing'
   $: canSupport = me?.role === 'super' || me?.role === 'support'
+  $: canWriteLicences = me?.permissions.includes('licences:write') ?? false
+  $: liveManualLicence = selectedUser?.licences?.find((licence) => licence.source === 'manual' && isLiveLicence(licence)) ?? null
   $: canViewSupport = canSupport || me?.role === 'readonly'
   $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
   $: needs = overviewNeeds(overview, canViewSupport)
@@ -428,12 +431,26 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  function cancelPending() { pending = ''; suspendReason = '' }
+  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = '' }
 
   async function confirmUserAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
     if (busy || confirmBusy) return
     confirmBusy = true
     try { await userAction(action, method, body) } finally { confirmBusy = false; if (!error) cancelPending() }
+  }
+
+  function isLiveLicence(licence: SyncLicence) {
+    return licence.status === 'pending' || licence.status === 'active' || licence.status === 'grace_period'
+  }
+
+  function licenceState(licence: SyncLicence) {
+    if (licence.status === 'grace_period') return licence.graceEndsAt ? `Payment due, Sync works until ${date(licence.graceEndsAt)}` : 'Payment due'
+    return sentenceCase(licence.status)
+  }
+
+  function grantSync() {
+    const body = licenceEnd ? { expiresAt: new Date(`${licenceEnd}T23:59:59`).toISOString() } : {}
+    return confirmUserAction('sync-licence', 'POST', body)
   }
 
   async function deleteUser() {
@@ -892,6 +909,23 @@
               {/if}
             {/if}
             {#if canOwnerRelease}<div class="compact-row owner-release"><div><strong>Owner update ring</strong><small>Grants this verified beta account owner-channel updates as well as beta updates. It does not publish a release.</small></div><button onclick={publishToOwnerDevices}>Add to owner update ring</button></div>{/if}
+            <h3>Sync licences</h3>
+            {#if selectedUser.licences?.length}
+              {#each selectedUser.licences as licence (licence.id)}
+                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
+              {/each}
+            {:else}<p class="empty">No Sync licences.</p>{/if}
+            {#if canWriteLicences}
+              {#if pending === 'licence-end' && liveManualLicence}
+                <ConfirmRow message={`End the manual Sync licence for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
+              {:else if pending === 'licence-grant'}
+                <ConfirmRow tone="change" message={`Grant Sesame Sync to ${selectedUser.email} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
+                  <label class="confirm-field">End date, optional<input type="date" bind:value={licenceEnd} /></label>
+                </ConfirmRow>
+              {:else if !liveManualLicence}
+                <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
+              {/if}
+            {/if}
             <h3>Website sessions</h3>{#if selectedUser.sessions?.length}{#each selectedUser.sessions as session (session.id)}<div class="compact-row"><div><strong>{session.label}</strong><small>{date(session.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}
             <h3>Connected devices</h3>{#if selectedUser.devices?.length}{#each selectedUser.devices as device (device.id)}<div class="compact-row"><div><strong>{device.name}</strong><small>{date(device.connectedAt)}</small></div>{#if canEditUsers}<button class="danger" onclick={() => { pending = `user-device:${device.id}` }} disabled={busy || pending === `user-device:${device.id}`}>Revoke</button>{/if}</div>
               {#if pending === `user-device:${device.id}`}

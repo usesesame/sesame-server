@@ -33,6 +33,9 @@ type syncHostEnv struct {
 	handler   http.Handler
 	db        *sql.DB
 	accounts  *accounts.PostgresStore
+	admin     *adminstore.Store
+	config    Config
+	bodies    *[]string
 	ipPrefix  string
 	ipCounter int64
 }
@@ -45,7 +48,7 @@ type syncHostAccount struct {
 	key       ed25519.PrivateKey
 }
 
-func newSyncHostEnv(t *testing.T) *syncHostEnv {
+func newSyncHostEnv(t *testing.T, options ...func(*Config)) *syncHostEnv {
 	t.Helper()
 	databaseURL := testdb.URL(t)
 	ctx := context.Background()
@@ -81,11 +84,16 @@ func newSyncHostEnv(t *testing.T) *syncHostEnv {
 		AdminOrigin:     "https://admin.example.invalid",
 		WebBaseURL:      syncHostTestOrigin,
 	}
+	for _, option := range options {
+		option(&config)
+	}
 	seed := time.Now().UnixNano()
 	env := &syncHostEnv{
 		t:        t,
 		db:       db,
 		accounts: accountStore,
+		admin:    adminStore,
+		config:   config,
 		ipPrefix: fmt.Sprintf("10.%d.%d.", byte(seed>>16), byte(seed>>8)),
 	}
 	env.handler = New(config)
@@ -93,7 +101,7 @@ func newSyncHostEnv(t *testing.T) *syncHostEnv {
 		config: Config{
 			Accounts: accountStore, Admin: adminStore, Sync: service, SyncOwnerPepper: syncOwnerTestPepper, AllowedOrigin: syncHostTestOrigin,
 			AdminOrigin: "https://admin.example.invalid", WebBaseURL: syncHostTestOrigin,
-			DeploymentProfile: DeploymentProfileOperator,
+			DeploymentProfile: profileOrOperator(config.DeploymentProfile),
 		},
 		limits: &authLimiter{attempts: make(map[string]*limitEntry), recency: list.New()},
 		routes: newRouteRegistry(),
@@ -106,6 +114,13 @@ func newSyncHostEnv(t *testing.T) *syncHostEnv {
 		}
 	})
 	return env
+}
+
+func profileOrOperator(profile DeploymentProfile) DeploymentProfile {
+	if profile == DeploymentProfileProject {
+		return profile
+	}
+	return DeploymentProfileOperator
 }
 
 func (e *syncHostEnv) setSyncFlag(value string) {
@@ -141,6 +156,11 @@ func (e *syncHostEnv) seedAccount(id string, entitled bool) {
 	if _, err := e.db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash, beta_access, email_verified_at) VALUES ($1, $2, 'fictional-unused-hash', $3, `+verified+`)`,
 		id, id+"@example.invalid", entitled); err != nil {
 		e.t.Fatalf("seed account %s: %v", id, err)
+	}
+	if entitled {
+		if _, err := e.db.ExecContext(ctx, `INSERT INTO sesame_licences (id, account_id, product, status, source) VALUES ($1, $2, 'sync', 'active', 'manual')`, id+"-sync-licence", id); err != nil {
+			e.t.Fatalf("seed the Sync licence of %s: %v", id, err)
+		}
 	}
 	e.t.Cleanup(func() {
 		if _, err := e.db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, id); err != nil {

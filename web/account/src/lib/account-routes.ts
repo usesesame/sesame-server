@@ -9,8 +9,13 @@ export const ACCOUNT_TABS: readonly AccountDestination[] = [
   { id: 'security', label: 'Security', path: '/account/security' },
   { id: 'sessions', label: 'Sessions', path: '/account/sessions' },
   { id: 'devices', label: 'Desktops', path: '/account/desktops' },
+  { id: 'billing', label: 'Sync plan', path: '/account/billing' },
   { id: 'activity', label: 'Activity', path: '/account/activity' },
 ]
+
+export function accountDestinations(billingAvailable: boolean): readonly AccountDestination[] {
+  return billingAvailable ? ACCOUNT_TABS : ACCOUNT_TABS.filter((item) => item.id !== 'billing')
+}
 
 export function normalizePath(path: string): string {
   return path.replace(/\/+$/, '') || '/'
