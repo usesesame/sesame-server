@@ -70,7 +70,7 @@ func waitForBlockedCount(t *testing.T, db *sql.DB, want int) {
 		var waiting int
 		if err := db.QueryRowContext(context.Background(), `
 			SELECT COUNT(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND wait_event <> 'advisory'
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("inspect waiting statements: %v", err)
 		}

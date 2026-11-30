@@ -30,12 +30,13 @@
     type DesktopDevice,
     type DesktopLink,
     type SyncVaultStatus,
+    type VerificationEmail,
   } from '../lib/auth'
   import { deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
   import { capabilities, capabilityEnabled, type CapabilityConfig } from '../lib/capabilities'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
-  import { nextStep } from '../lib/next-step'
+  import { nextStep, verificationEmailSentence } from '../lib/next-step'
   import { describeActivity } from '../lib/activity'
   import { accountTabLabel, type AccountTab } from '../lib/account-routes'
   import PageHeader from '../lib/PageHeader.svelte'
@@ -63,6 +64,7 @@
   let accessLoaded = false
   let credentialSetupRequired = false
   let connectedDesktops = 0
+  let verificationEmail: VerificationEmail | undefined
 
   let currentPassword = ''
   let newPassword = ''
@@ -158,6 +160,7 @@
         betaGranted,
         desktopLinkReady,
         connectedDesktops: desktopCount,
+        verificationEmail,
       })
     : null
   $: desktopLinkReady = Boolean(account?.emailVerified && betaGranted && capabilityConfig && capabilityEnabled(capabilityConfig, 'desktopLinking'))
@@ -191,6 +194,7 @@
       supportUnread = bootstrap.notificationCounts.support
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
+      verificationEmail = bootstrap.verificationEmail
     } catch { /* Account can still manage security if entitlement data is unavailable. */ }
     accessLoaded = true
   }
@@ -272,9 +276,15 @@
 
   async function resendVerification() {
     working = true; error = ''; notice = ''
-    try { await requestEmailVerification(); notice = 'Verification email sent. The link expires for safety.' }
+    try { await requestEmailVerification(); notice = 'A new verification link is on its way. The link expires for safety.' }
     catch (reason) { error = reason instanceof Error ? reason.message : 'Verification email could not be sent.' }
     finally { working = false }
+    await refreshVerificationEmail()
+  }
+
+  async function refreshVerificationEmail() {
+    try { verificationEmail = (await getAccountBootstrap()).verificationEmail }
+    catch { return }
   }
 
   async function startEmailChange() {
@@ -767,7 +777,7 @@
       <section class="group" aria-labelledby="connect-title">
         <h2 class="section-title" id="connect-title">Connect a desktop</h2>
         {#if !desktopLinkReady}
-          <Notice title={desktopLinkBlocker} role="status">
+          <Notice title={desktopLinkBlocker} body={account.emailVerified ? '' : verificationEmailSentence(account.email, verificationEmail)} role="status">
             <svelte:fragment slot="action">{#if !account.emailVerified}<button class="button button-secondary button-sm" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
           </Notice>
         {:else if link?.state === 'pending' && link.code && linkSeconds > 0}

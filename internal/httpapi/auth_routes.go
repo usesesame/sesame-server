@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -122,7 +123,9 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if err == nil && a.config.EmailSender != nil {
-		_ = a.sendAccountEmail(request.Context(), false, "verify-email", user.Email, verificationToken, now.Add(emailVerificationTTL))
+		if a.sendAccountEmail(request.Context(), false, "verify-email", user.Email, verificationToken, now.Add(emailVerificationTTL)) != nil {
+			slog.Warn("Sesame verification email could not be queued", "requestId", response.Header().Get(requestIDHeader))
+		}
 	}
 	response.WriteHeader(http.StatusAccepted)
 }

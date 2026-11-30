@@ -167,8 +167,10 @@ body.
   an invitation that was already used, and an eligible new address all receive
   the same response. Only a new account receives a verification email, and the
   outbox result does not change the response; a queued message does not mean the
-  upstream SMTP relay accepted it. Registration does not create a browser
-  session.
+  upstream SMTP relay accepted it. A failure to queue it is logged with the
+  request ID and without the address, and the signed-in account then sees
+  `verificationEmail.state` `none` in `GET /v1/account/bootstrap`. Registration
+  does not create a browser session.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -292,7 +294,18 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns the signed-in account id and email only.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`.
+  `security` object includes `credentialSetupRequired`. While the account's
+  email is not verified it also carries
+  `verificationEmail:{state,lastAttemptAt?}` for the newest verification
+  message queued to the account's own address since the account was created.
+  `state` is `none` when no such message is in the outbox, `waiting` before the
+  first attempt, `sent` once the SMTP relay accepted it, `delayed` after a
+  failed attempt with another one scheduled, and `failed` once every attempt is
+  used or the link expired first. `lastAttemptAt` is present after at least one
+  attempt. The field never holds the SMTP error, the relay's reply, the link,
+  the token or the subject, and it is left out when the outbox cannot be read.
+  Delivered and failed rows are purged after seven days, after which the state
+  is `none`.
 - `GET /v1/account/activity` returns `{events:[...]}`, the account's own 50 most
   recent security events.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
