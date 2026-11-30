@@ -254,8 +254,15 @@ func (host hostedSyncHost) Authenticate(response http.ResponseWriter, request *h
 }
 
 type syncEntitlementStore interface {
+	SyncAccess(context.Context, string) (accounts.SyncAccess, error)
 	AccountAccess(context.Context, string) (accounts.Access, error)
 }
+
+const (
+	syncNoPlanMessage          = "This account has no Sesame Sync plan. Your synced vault can still be downloaded, and devices can still be removed."
+	syncPaymentDueMessage      = "The last payment for Sesame Sync did not go through. Update your payment method in your account to keep syncing. Your synced vault can still be downloaded."
+	syncEmailUnverifiedMessage = "Verify the email address of this Sesame account to use Sesame Sync. Your synced vault can still be downloaded."
+)
 
 func (a *api) syncEntitled(response http.ResponseWriter, request *http.Request, accountID string) bool {
 	store, ok := a.config.Accounts.(syncEntitlementStore)
@@ -263,17 +270,35 @@ func (a *api) syncEntitled(response http.ResponseWriter, request *http.Request, 
 		writeError(response, http.StatusServiceUnavailable, "sync_unavailable", "Sesame Sync is temporarily unavailable.")
 		return false
 	}
-	access, err := store.AccountAccess(request.Context(), accountID)
+	if !a.projectProfile() {
+		access, err := store.AccountAccess(request.Context(), accountID)
+		if err != nil {
+			writeError(response, http.StatusServiceUnavailable, "sync_unavailable", "Sesame Sync is temporarily unavailable.")
+			return false
+		}
+		if !access.DownloadsAllowed {
+			writeError(response, http.StatusPaymentRequired, "sync_not_entitled",
+				"This account's Sesame subscription is not active. Your synced vault stays available to download and to remove devices from.")
+			return false
+		}
+		return true
+	}
+	access, err := store.SyncAccess(request.Context(), accountID)
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "sync_unavailable", "Sesame Sync is temporarily unavailable.")
 		return false
 	}
-	if !access.DownloadsAllowed {
-		writeError(response, http.StatusPaymentRequired, "sync_not_entitled",
-			"This account's Sesame subscription is not active. Your synced vault stays available to download and to remove devices from.")
-		return false
+	switch {
+	case access.Allowed:
+		return true
+	case access.Denial == accounts.SyncDeniedPaymentDue:
+		writeError(response, http.StatusPaymentRequired, "sync_payment_due", syncPaymentDueMessage)
+	case access.Denial == accounts.SyncDeniedEmailUnverified:
+		writeError(response, http.StatusPaymentRequired, "sync_not_entitled", syncEmailUnverifiedMessage)
+	default:
+		writeError(response, http.StatusPaymentRequired, "sync_not_entitled", syncNoPlanMessage)
 	}
-	return true
+	return false
 }
 
 func (a *api) deleteAccountSyncVault(ctx context.Context, accountID string) error {

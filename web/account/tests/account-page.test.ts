@@ -39,7 +39,10 @@ const capabilities = vi.hoisted(() => ({
   capabilityEnabled: (config: { features: Record<string, boolean> }, feature: string) => config.features[feature] === true,
 }))
 
+const billing = vi.hoisted(() => ({ getBillingState: vi.fn() }))
+
 vi.mock('../src/lib/auth', () => auth)
+vi.mock('../src/lib/billing', () => billing)
 vi.mock('../src/lib/passkey', () => passkey)
 vi.mock('../src/lib/capabilities', () => capabilities)
 vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid' }))
@@ -64,6 +67,10 @@ function bootstrap(overrides: Partial<AccountBootstrap> = {}): AccountBootstrap 
 
 function mockAccess(data = bootstrap()) {
   auth.getAccountBootstrap.mockResolvedValue(data)
+  mockCapabilities()
+}
+
+function mockCapabilities() {
   capabilities.capabilities.mockResolvedValue({
     schemaVersion: 1,
     minimumDesktopVersion: '0.1.0',
@@ -87,6 +94,7 @@ afterEach(() => {
   Object.values(passkey).forEach((mock) => mock.mockReset())
   passkey.passkeysSupported.mockReturnValue(false)
   capabilities.capabilities.mockReset()
+  billing.getBillingState.mockReset()
   vi.unstubAllGlobals()
   window.history.replaceState({}, '', '/account')
 })
@@ -169,6 +177,48 @@ test('a new account is told to verify its email first and can send the link agai
   expect(screen.getByText(/tester@example.invalid/, { selector: 'p' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }))
   expect(auth.requestEmailVerification).toHaveBeenCalledOnce()
+})
+
+test('an unverified account sees where its link went and what happened to it', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  mockAccess(bootstrap({
+    account: unverified,
+    access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
+    verificationEmail: { state: 'failed', lastAttemptAt: '2026-11-21T14:02:00Z' },
+  }))
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
+  expect(await screen.findByText('We could not deliver the link to tester@example.invalid. Check the address is right, then send it again.')).toBeTruthy()
+  const step = screen.getByRole('heading', { name: 'Verify your email' }).closest('section') as HTMLElement
+  expect(within(step).getAllByRole('button')).toHaveLength(1)
+})
+
+test('sending the link again refreshes the delivery state', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  const access = { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] }
+  auth.getAccountBootstrap
+    .mockResolvedValueOnce(bootstrap({ account: unverified, access, verificationEmail: { state: 'failed' } }))
+    .mockResolvedValue(bootstrap({ account: unverified, access, verificationEmail: { state: 'waiting' } }))
+  mockCapabilities()
+  auth.requestEmailVerification.mockResolvedValue(undefined)
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
+  await screen.findByText(/We could not deliver the link/)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }))
+  expect(await screen.findByText('We are sending the link to tester@example.invalid now. It can take a few minutes.')).toBeTruthy()
+  expect(auth.getAccountBootstrap).toHaveBeenCalledTimes(2)
+})
+
+test('the Desktops page explains why linking waits and shows the delivery state', async () => {
+  const unverified: Account = { ...account, emailVerified: false }
+  mockAccess(bootstrap({
+    account: unverified,
+    access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
+    verificationEmail: { state: 'delayed', lastAttemptAt: '2026-11-21T14:02:00Z' },
+  }))
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getDesktopLink.mockResolvedValue(null)
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'devices' })
+  expect(await screen.findByText(/Sending the link to tester@example.invalid did not work/)).toBeTruthy()
+  expect(screen.getByText('Verify your account email before connecting a desktop.')).toBeTruthy()
 })
 
 test('a verified account with no desktop is pointed at connecting one, and the button asks for the Desktops page', async () => {
@@ -774,4 +824,69 @@ test('a failed synced vault deletion is reported on its row and keeps the row', 
   await fireEvent.click(within(row).getByRole('button', { name: 'Delete synced vault' }))
   expect((await within(row).findByRole('alert')).textContent).toBe('Your synced vault could not be deleted. Try again shortly.')
   expect(screen.getByRole('heading', { name: 'Synced vault' })).toBeTruthy()
+})
+
+function billingBootstrap(billingOn: boolean, licences: AccountBootstrap['access']['licences'] = []) {
+  const base = bootstrap()
+  return bootstrap({
+    capabilities: { ...base.capabilities, billing: billingOn },
+    access: { ...base.access, licences },
+    licences,
+  })
+}
+
+async function openDesktopsWith(data: AccountBootstrap) {
+  mockAccess(data)
+  auth.getSyncVault.mockResolvedValue(syncedVault)
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await screen.findByText('Encrypted copy kept by Sesame')
+}
+
+test('the synced vault section links to the plan page when billing is on and the account has no plan', async () => {
+  for (const state of ['none', 'ended'] as const) {
+    billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
+    await openDesktopsWith(billingBootstrap(true))
+    const link = await screen.findByRole('link', { name: 'Start one on the Sync plan page' })
+    expect(link.getAttribute('href')).toBe('/account/billing')
+    expect(screen.getByText(/This account has no Sesame Sync plan\./)).toBeTruthy()
+    cleanup()
+    billing.getBillingState.mockReset()
+  }
+})
+
+test('the synced vault section has no plan line when a plan exists or Sync is licensed by hand', async () => {
+  for (const state of ['active', 'payment_due'] as const) {
+    billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
+    await openDesktopsWith(billingBootstrap(true))
+    await vi.waitFor(() => expect(billing.getBillingState).toHaveBeenCalled())
+    expect(screen.queryByText(/This account has no Sesame Sync plan/)).toBeNull()
+    cleanup()
+    billing.getBillingState.mockReset()
+  }
+  billing.getBillingState.mockResolvedValue({ state: 'none', cancelAtPeriodEnd: false })
+  await openDesktopsWith(billingBootstrap(true, [{ id: 'licence-test', product: 'sync', status: 'active', issuedAt: '2026-11-01T00:00:00Z' }]))
+  expect(screen.queryByText(/This account has no Sesame Sync plan/)).toBeNull()
+  expect(billing.getBillingState).not.toHaveBeenCalled()
+})
+
+test('with billing off the Desktops and Overview pages make no billing request and say nothing about a plan', async () => {
+  await openDesktopsWith(billingBootstrap(false))
+  await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalled())
+  expect(screen.queryByText(/Sesame Sync plan/)).toBeNull()
+  cleanup()
+  mockAccess(billingBootstrap(false))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  expect(await screen.findByText('Purchases will show here when sales open.')).toBeTruthy()
+  expect(billing.getBillingState).not.toHaveBeenCalled()
+})
+
+test('with billing on the Overview drops the line about sales opening', async () => {
+  mockAccess(billingBootstrap(true))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  expect(await screen.findByText('beta access')).toBeTruthy()
+  expect(screen.getByText('None yet')).toBeTruthy()
+  expect(screen.queryByText('Purchases will show here when sales open.')).toBeNull()
+  expect(billing.getBillingState).not.toHaveBeenCalled()
 })

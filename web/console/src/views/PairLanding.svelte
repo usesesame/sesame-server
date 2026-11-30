@@ -6,6 +6,6 @@
   <div class="auth-panel">
     <Brand />
     <h1>Open this link in the Sesame app</h1>
-    <p>In the desktop app, open Settings, choose to connect to your own server, and paste the full link.</p>
+    <p>In the desktop app, open Settings and then Sync, and paste the full link under Your own server.</p>
   </div>
 </main>

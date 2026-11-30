@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	adminKeyLength = 32
-	busyTimeout    = 5 * time.Second
+	adminKeyLength  = 32
+	busyTimeout     = 5 * time.Second
+	fullDiskWarning = 15 * time.Minute
 )
 
 type Options struct {
@@ -46,6 +47,13 @@ type Store struct {
 	closed     atomic.Bool
 	auditMu    sync.Mutex
 	auditState *auditState
+	full       fullDisk
+}
+
+type fullDisk struct {
+	mu           sync.Mutex
+	writeFailed  time.Time
+	backupFailed time.Time
 }
 
 var _ selfhost.Store = (*Store)(nil)
@@ -201,6 +209,39 @@ type queryer interface {
 }
 
 func (s *Store) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	err := s.commit(ctx, fn)
+	s.noteWrite(err)
+	return err
+}
+
+func (s *Store) noteWrite(err error) {
+	if !selfhost.IsStorageFull(err) {
+		return
+	}
+	s.full.mu.Lock()
+	defer s.full.mu.Unlock()
+	s.full.writeFailed = s.clock()
+}
+
+func (s *Store) RecordBackupFailure(err error) {
+	s.full.mu.Lock()
+	defer s.full.mu.Unlock()
+	s.full.backupFailed = time.Time{}
+	if selfhost.IsStorageFull(err) {
+		s.full.backupFailed = s.clock()
+	}
+}
+
+func (s *Store) fullDiskState(lastBackup *time.Time) (onWrite, onBackup bool) {
+	s.full.mu.Lock()
+	defer s.full.mu.Unlock()
+	onWrite = !s.full.writeFailed.IsZero() && s.clock().Sub(s.full.writeFailed) < fullDiskWarning
+	failed := s.full.backupFailed
+	onBackup = !failed.IsZero() && (lastBackup == nil || lastBackup.Before(failed))
+	return onWrite, onBackup
+}
+
+func (s *Store) commit(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if s.closed.Load() {
 		return selfhost.ErrClosed
 	}

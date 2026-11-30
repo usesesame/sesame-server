@@ -12,6 +12,7 @@ const knownRoutes = new Set([
   '/account/security',
   '/account/sessions',
   '/account/desktops',
+  '/account/billing',
   '/account/activity',
   '/login',
   '/register',

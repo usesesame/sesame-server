@@ -12,7 +12,10 @@ import (
 	"usesesame.app/backend/internal/selfhost"
 )
 
-const maxBodyBytes = 16 * 1024
+const (
+	maxBodyBytes       = 16 * 1024
+	storageFullMessage = "This server has run out of storage space."
+)
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -60,6 +63,9 @@ func (s *server) decodeFailure(w http.ResponseWriter, err error, code, message s
 }
 
 func (s *server) storeError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.answeredStorageFull(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, selfhost.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "That record does not exist.")
@@ -73,6 +79,19 @@ func (s *server) storeError(w http.ResponseWriter, r *http.Request, err error) {
 		requestLog(r.Context()).Error("Sesame server store call failed", "error", err)
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "The server could not complete that action and no change was committed.")
 	}
+}
+
+func (s *server) answeredStorageFull(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !selfhost.IsStorageFull(err) {
+		return false
+	}
+	requestLog(r.Context()).Error("Sesame server could not write because the disk is full", "error", err)
+	if isSyncRoute(r) {
+		writeSyncServerFull(w)
+		return true
+	}
+	writeError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+	return true
 }
 
 func stamp(value time.Time) time.Time { return value.UTC().Truncate(time.Second) }

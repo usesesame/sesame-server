@@ -38,6 +38,9 @@ type passkeyTestStore struct {
 	registrations int
 	updateError   error
 	suspended     bool
+	findErr       error
+	findErrOnCall int
+	finds         int
 }
 
 func (s *passkeyTestStore) SaveWebAuthnSession(_ context.Context, id []byte, owner string, data []byte, expires time.Time) error {
@@ -55,6 +58,10 @@ func (s *passkeyTestStore) TakeWebAuthnSession(_ context.Context, id []byte) (st
 }
 
 func (s *passkeyTestStore) FindByID(context.Context, string) (accounts.User, string, error) {
+	s.finds++
+	if s.findErr != nil && s.finds == s.findErrOnCall {
+		return accounts.User{}, "", s.findErr
+	}
 	return accounts.User{ID: "01020304", Email: "fictional@example.invalid", Suspended: s.suspended}, "", nil
 }
 

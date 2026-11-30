@@ -97,10 +97,15 @@ export type AccountBootstrap = {
     passkeys: boolean
     browserHelper: boolean
     notifications: boolean
+    billing?: boolean
   }
   notificationCounts: { security: number; support: number; product: number }
   security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean }
+  verificationEmail?: VerificationEmail
 }
+
+export type VerificationEmailState = 'none' | 'waiting' | 'sent' | 'delayed' | 'failed'
+export type VerificationEmail = { state: VerificationEmailState; lastAttemptAt?: string }
 
 export type AccountActivityEvent = {
   id: string

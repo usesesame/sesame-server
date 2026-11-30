@@ -15,6 +15,8 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/activity"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/billing"
+	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncv3http"
 )
@@ -75,7 +77,11 @@ type Config struct {
 	// Only these peers may supply X-Forwarded-For, so a caller cannot choose its limiter key.
 	TrustedProxies []netip.Prefix
 	// Nil leaves GET /v1/project/activity unavailable.
-	ProjectActivity ProjectActivitySource
+	ProjectActivity      ProjectActivitySource
+	Billing              *billing.Store
+	Stripe               *stripe.Client
+	BillingWebhookBudget time.Duration
+	BillingProvider      billing.Provider
 }
 
 type ProjectActivitySource interface {
@@ -177,13 +183,16 @@ func (s *MaintenanceState) Snapshot() OperationalMaintenance {
 }
 
 type api struct {
-	config   Config
-	limits   *authLimiter
-	routes   *routeRegistry
-	syncOnce sync.Once
-	sync     *syncv3http.Handler
-	refused  *refusals
-	syncFlag syncFlagCache
+	config           Config
+	limits           *authLimiter
+	routes           *routeRegistry
+	syncOnce         sync.Once
+	sync             *syncv3http.Handler
+	refused          *refusals
+	syncFlag         syncFlagCache
+	webhooks         chan struct{}
+	checkouts        chan struct{}
+	billingDeletions chan struct{}
 }
 
 func New(config Config) http.Handler {
@@ -220,19 +229,32 @@ func New(config Config) http.Handler {
 	if strings.TrimSpace(config.WebBaseURL) == "" {
 		config.WebBaseURL = strings.TrimSuffix(config.AllowedOrigin, "/")
 	}
+	if config.DeploymentProfile != DeploymentProfileProject || config.Billing == nil {
+		config.Stripe = nil
+	}
+	if config.Stripe != nil && config.BillingProvider == nil {
+		config.BillingProvider = config.Stripe
+	}
+	if config.BillingWebhookBudget <= 0 {
+		config.BillingWebhookBudget = webhookStripeBudget
+	}
 	if config.OperationalSnapshot == nil {
 		config.OperationalSnapshot = newOperationalSnapshotProvider(config)
 	}
 	service := &api{
-		config:  config,
-		limits:  &authLimiter{attempts: make(map[string]*limitEntry), recency: list.New()},
-		routes:  newRouteRegistry(),
-		refused: newRefusals(),
+		config:           config,
+		limits:           &authLimiter{attempts: make(map[string]*limitEntry), recency: list.New()},
+		routes:           newRouteRegistry(),
+		refused:          newRefusals(),
+		webhooks:         make(chan struct{}, maxWebhooksInFlight),
+		checkouts:        make(chan struct{}, maxCheckoutsInFlight),
+		billingDeletions: make(chan struct{}, maxBillingDeletionsInFlight),
 	}
 
 	mux := http.NewServeMux()
 	web := routePolicy{audience: audienceWebsiteSession}
 	privateWebRead := routePolicy{audience: audienceWebsiteSession, requireWebOrigin: true}
+	webOrDesktop := routePolicy{audience: audienceWebsiteSession, acceptsDesktopClient: true}
 	metadata := routePolicy{audience: audiencePublicMetadata}
 
 	service.route(mux, metadata, "GET /livez", service.livez)
@@ -249,6 +271,7 @@ func New(config Config) http.Handler {
 	service.route(mux, metadata, "GET /v1/auth/registration", service.registrationStatus)
 
 	service.route(mux, web, "POST /v1/support/requests", service.createSupportRequest)
+	service.route(mux, webOrDesktop, "POST /v1/support/diagnostics", service.createDiagnosticsReport)
 	service.route(mux, web, "POST /v1/support/access", service.redeemSupportAccess)
 	service.route(mux, web, "POST /v1/support/access/reply", service.replyToSupportAccess)
 	service.route(mux, web, "POST /v1/auth/register", service.register)
@@ -310,6 +333,7 @@ func New(config Config) http.Handler {
 	pipeline := routePolicy{audience: audienceReleasePipeline}
 	service.projectRoute(mux, pipeline, "POST /v1/release-candidates", service.releaseCandidateIngest)
 
+	service.registerBillingRoutes(mux)
 	service.registerSyncRoutes(mux)
 	service.registerAdminRoutes(mux)
 

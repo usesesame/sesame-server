@@ -7,8 +7,9 @@
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import { REGISTRATION_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
-  import type { AdminAccount, AuditEntry, ChromeListingState, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
+  import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
   type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project' }
@@ -66,6 +67,8 @@
   let ticketQuery = ''
   let selectedTicket: TicketDetail | null = null
   let ticketMail: SupportMailState | null = null
+  let ticketReport: DiagnosticsReport | null = null
+  let ticketReportFailed = false
   let supportAnnouncement = ''
   let replyBody = ''
   let noteBody = ''
@@ -85,6 +88,7 @@
   let stagedFlag: { key: string; value: string } | null = null
   let stagedRole: { id: string; role: Role } | null = null
   let confirmBusy = false
+  let licenceEnd = ''
   let ticketSearchTimer: ReturnType<typeof setTimeout> | undefined
 
   $: isSetup = setupToken.length > 0
@@ -105,7 +109,10 @@
   $: canOwnerRelease = projectProfile && canEditFlags
   $: canEditPlans = me?.role === 'super' || me?.role === 'billing'
   $: canSupport = me?.role === 'super' || me?.role === 'support'
+  $: canWriteLicences = me?.permissions.includes('licences:write') ?? false
+  $: liveManualLicence = selectedUser?.licences?.find((licence) => licence.source === 'manual' && isLiveLicence(licence)) ?? null
   $: canViewSupport = canSupport || me?.role === 'readonly'
+  $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
   $: needs = overviewNeeds(overview, canViewSupport)
   $: figures = overviewFigures(overview)
 
@@ -309,8 +316,20 @@
       selectedTicket = result.ticket
       ticketMail = result.mail ?? null
       supportAnnouncement = 'Ticket details loaded.'
+      await loadTicketReport(result.ticket)
     } catch (reason) { showError(reason) }
   }
+
+  async function loadTicketReport(ticket: TicketDetail) {
+    const code = ticket.diagnosticReportCode
+    if (!code || !canReadDiagnostics) { ticketReport = null; ticketReportFailed = false; return }
+    if (ticketReport?.reportCode === code) return
+    ticketReport = null
+    ticketReportFailed = false
+    try { ticketReport = (await request<{ report: DiagnosticsReport }>(`/v1/admin/diagnostics/${encodeURIComponent(code)}`)).report } catch { ticketReportFailed = true }
+  }
+
+  function eventTime(seconds: number) { return date(new Date(seconds * 1000).toISOString()) }
 
   function activateTicketRow(event: KeyboardEvent, id: string) {
     if (event.key !== 'Enter' && event.key !== ' ') return
@@ -412,12 +431,26 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  function cancelPending() { pending = ''; suspendReason = '' }
+  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = '' }
 
   async function confirmUserAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
     if (busy || confirmBusy) return
     confirmBusy = true
     try { await userAction(action, method, body) } finally { confirmBusy = false; if (!error) cancelPending() }
+  }
+
+  function isLiveLicence(licence: SyncLicence) {
+    return licence.status === 'pending' || licence.status === 'active' || licence.status === 'grace_period'
+  }
+
+  function licenceState(licence: SyncLicence) {
+    if (licence.status === 'grace_period') return licence.graceEndsAt ? `Payment due, Sync works until ${date(licence.graceEndsAt)}` : 'Payment due'
+    return sentenceCase(licence.status)
+  }
+
+  function grantSync() {
+    const body = licenceEnd ? { expiresAt: new Date(`${licenceEnd}T23:59:59`).toISOString() } : {}
+    return confirmUserAction('sync-licence', 'POST', body)
   }
 
   async function deleteUser() {
@@ -746,7 +779,7 @@
                 <p class="support-mail-state"><span>Requester receipt email: {ticketMail.deliveryConfigured ? 'on' : 'off, mail is not configured'}</span><span>Staff notification email: {ticketMail.staffNotifyConfigured ? 'on' : 'off'}</span></p>
               {/if}
               <dl>
-                <div><dt>Requester</dt><dd>{selectedTicket.email}</dd></div>
+                <div><dt>Requester</dt><dd><span>{selectedTicket.email}</span>{#if !selectedTicket.accountId}<small class="unverified">not verified</small>{/if}</dd></div>
                 <div><dt>Assigned to</dt><dd>{assigneeEmail(selectedTicket.assignedAdminId) || 'Unassigned'}</dd></div>
                 <div><dt>Category</dt><dd>{TICKET_CATEGORY_LABELS[selectedTicket.category]}</dd></div>
                 {#if selectedTicket.accountId}<div><dt>Account</dt><dd>{selectedTicket.linkedDevices?.length ? `Linked desktop: ${selectedTicket.linkedDevices.map((device) => device.name).join(', ')}` : 'Signed in, no desktop currently linked'}</dd></div>{:else}<div><dt>Account</dt><dd>Guest request</dd></div>{/if}
@@ -776,6 +809,43 @@
                   </select>
                 </div>
               {/if}
+              {#if selectedTicket.diagnosticReportCode}
+                <section class="ticket-report" aria-labelledby="ticket-report-title">
+                  <h3 id="ticket-report-title">Diagnostics report</h3>
+                  {#if !canReadDiagnostics}
+                    <p class="empty">A diagnostics report is linked, and your role cannot open it.</p>
+                  {:else if ticketReportFailed}
+                    <p class="empty">The diagnostics report could not be loaded.</p>
+                  {:else if ticketReport}
+                    <p class="report-tie">{reportTieSentence(ticketReport)}</p>
+                    {#if reportAccountMismatch(selectedTicket, ticketReport)}<p class="message error">{reportAccountMismatch(selectedTicket, ticketReport)}</p>{/if}
+                    <dl aria-label="Report details">
+                      <div><dt>Report code</dt><dd><code>{ticketReport.reportCode}</code></dd></div>
+                      <div><dt>App version</dt><dd>{ticketReport.appVersion}</dd></div>
+                      <div><dt>Platform</dt><dd>{reportPlatform(ticketReport)}</dd></div>
+                      {#if ticketReport.syncState}<div><dt>Sync state</dt><dd>{sentenceCase(ticketReport.syncState)}</dd></div>{/if}
+                      {#if ticketReport.droppedLines > 0}<div><dt>Log lines left out</dt><dd>{formatCount(ticketReport.droppedLines)}</dd></div>{/if}
+                      <div><dt>Sent</dt><dd>{date(ticketReport.createdAt)}</dd></div>
+                      <div><dt>Deleted after</dt><dd>{date(ticketReport.expiresAt)}</dd></div>
+                    </dl>
+                    {#if ticketReport.events.length === 0}
+                      <p class="empty">The report holds no events.</p>
+                    {:else}
+                      <h4 id="ticket-report-counts">Events by code</h4>
+                      <ul class="report-counts" aria-labelledby="ticket-report-counts">
+                        {#each reportCodeCounts(ticketReport.events) as [code, count] (code)}<li><code>{code}</code> <span>{formatCount(count)}</span></li>{/each}
+                      </ul>
+                      <h4 id="ticket-report-events">Events, newest first</h4>
+                      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                      <ol class="report-events" aria-labelledby="ticket-report-events" tabindex="0">
+                        {#each reportEventsNewestFirst(ticketReport.events) as event, index (index)}
+                          <li data-level={event.level}><strong>{event.code}</strong><small><span>{event.operation}</span> · <span>{sentenceCase(event.level)}</span> · <span>{eventTime(event.timestamp)}</span> · <span>Session {event.session}</span>{#if event.crashSite}<span class="crash-site">Crash site {event.crashSite}</span>{/if}</small></li>
+                        {/each}
+                      </ol>
+                    {/if}
+                  {/if}
+                </section>
+              {/if}
               <h3>Conversation</h3>
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
               <div class="thread" role="region" aria-label="Conversation messages" tabindex="0">
@@ -795,6 +865,7 @@
                     </select>
                   {/if}
                   <textarea aria-label="Reply to user" bind:value={replyBody} placeholder="Reply to the user. Do not include passwords, codes, or vault data." maxlength="8000"></textarea>
+                  {#if !selectedTicket.accountId}<p class="reply-boundary">Account changes are made only through the person's own signed-in account or a confirmation sent to the address on file.</p>{/if}
                   <div class="reply-actions">
                     <span class="field-help">Visible in the signed-in support portal. An email is queued only when the account opted in to support replies.</span>
                     <button class="primary" onclick={sendReply} disabled={busy || !replyBody.trim()}>Post reply</button>
@@ -838,6 +909,23 @@
               {/if}
             {/if}
             {#if canOwnerRelease}<div class="compact-row owner-release"><div><strong>Owner update ring</strong><small>Grants this verified beta account owner-channel updates as well as beta updates. It does not publish a release.</small></div><button onclick={publishToOwnerDevices}>Add to owner update ring</button></div>{/if}
+            <h3>Sync licences</h3>
+            {#if selectedUser.licences?.length}
+              {#each selectedUser.licences as licence (licence.id)}
+                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
+              {/each}
+            {:else}<p class="empty">No Sync licences.</p>{/if}
+            {#if canWriteLicences}
+              {#if pending === 'licence-end' && liveManualLicence}
+                <ConfirmRow message={`End the manual Sync licence for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
+              {:else if pending === 'licence-grant'}
+                <ConfirmRow tone="change" message={`Grant Sesame Sync to ${selectedUser.email} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
+                  <label class="confirm-field">End date, optional<input type="date" bind:value={licenceEnd} /></label>
+                </ConfirmRow>
+              {:else if !liveManualLicence}
+                <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
+              {/if}
+            {/if}
             <h3>Website sessions</h3>{#if selectedUser.sessions?.length}{#each selectedUser.sessions as session (session.id)}<div class="compact-row"><div><strong>{session.label}</strong><small>{date(session.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}
             <h3>Connected devices</h3>{#if selectedUser.devices?.length}{#each selectedUser.devices as device (device.id)}<div class="compact-row"><div><strong>{device.name}</strong><small>{date(device.connectedAt)}</small></div>{#if canEditUsers}<button class="danger" onclick={() => { pending = `user-device:${device.id}` }} disabled={busy || pending === `user-device:${device.id}`}>Revoke</button>{/if}</div>
               {#if pending === `user-device:${device.id}`}

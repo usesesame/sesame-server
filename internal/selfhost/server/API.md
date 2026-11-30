@@ -114,7 +114,7 @@ The session object is `{owner:{id,name}, csrfToken, recentAuthUntil, expiresAt}`
 
 `PATCH /v1/owner/flags/{key}` with `{enabled}` returns the flag. An unknown key returns 404 `not_found`.
 
-`GET /v1/owner/system` takes the same `full` parameter for `auditChainOk` and returns `{version, commit, schemaVersion, databaseBytes, lastBackupAt, warnings, warningCodes, auditChainOk, activeOwners, members, activeDevices, pendingPairings, metricsEnabled, updateAvailable}`. `warnings` is a list of sentences for the owner to read. `warningCodes` has one value per warning in the same order: `audit`, `backup`, `forwarding`, `origin` or `configuration`. Existing warning text and order are unchanged. `updateAvailable` is true when update checks are on and the last good feed offers a newer version on the owner's channel, so the console can show a banner without a second call. `GET /v1/instance` does not change.
+`GET /v1/owner/system` takes the same `full` parameter for `auditChainOk` and returns `{version, commit, schemaVersion, databaseBytes, lastBackupAt, warnings, warningCodes, auditChainOk, activeOwners, members, activeDevices, pendingPairings, metricsEnabled, updateAvailable}`. `warnings` is a list of sentences for the owner to read. `warningCodes` has one value per warning in the same order: `audit`, `backup`, `forwarding`, `origin`, `configuration` or `storage`. A `storage` warning says that a write failed in the last 15 minutes because the disk is full, or that the last scheduled backup failed for that reason. The backup warning goes away after a later backup succeeds. Existing warning text and order are unchanged. `updateAvailable` is true when update checks are on and the last good feed offers a newer version on the owner's channel, so the console can show a banner without a second call. `GET /v1/instance` does not change.
 
 `GET /v1/owner/system/diagnostics` takes no query parameters and no body. It uses the owner session, Host and Origin rules and returns `{schemaVersion, generatedAt, overall, checks, limitations}`. `schemaVersion` is 1 and `generatedAt` is an RFC 3339 UTC time. `overall` and every `state` are `ok`, `action` or `unknown`, and `action` takes precedence over `unknown`, which takes precedence over `ok`. `checks` always has six entries in this order: `origin`, `proxy`, `audit`, `backup`, `forwarding` and `external`. Each entry is `{id, state, code, summary, next}`, and `next` is a sentence or null. `limitations` lists what the report cannot establish.
 
@@ -185,7 +185,9 @@ The `device` object is `{deviceId, deviceName, connectedAt, expiresAt, appVersio
 
 ## Error codes
 
-Common: `not_found`, `method_not_allowed`, `json_required`, `request_too_large`, `host_mismatch`, `origin_not_allowed`, `invalid_csrf`, `not_authenticated`, `session_expired`, `step_up_required`, `too_many_attempts`, `rate_limit_unavailable`, `unavailable`, `internal_error`.
+Common: `not_found`, `method_not_allowed`, `json_required`, `request_too_large`, `host_mismatch`, `origin_not_allowed`, `invalid_csrf`, `not_authenticated`, `session_expired`, `step_up_required`, `too_many_attempts`, `rate_limit_unavailable`, `unavailable`, `storage_full`, `internal_error`.
+
+A request that fails because the disk under the database is full answers 507 `storage_full` with the message "This server has run out of storage space." and commits nothing. A `/v1/sync/` route answers 507 `sync_server_full` with the same message instead. Neither answer carries a `Retry-After` header.
 
 Owner: `invalid_request`, `invalid_name`, `invalid_credentials`, `setup_token_invalid`, `invalid_setup`, `name_taken`, `conflict`, `last_owner`, `invalid_pairing`, `invalid_cursor`, `invalid_limit`, `invalid_public_url`, `public_url_mismatch`, `invalid_updates`, `updates_off`.
 

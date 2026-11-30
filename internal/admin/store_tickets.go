@@ -103,10 +103,14 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	var accountID, assigned sql.NullString
 	var firstResponse, closedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, subject, status, priority, category, app_version, diagnostic_code, browser_integration, request_id,
-		       account_id, assigned_admin_id, created_at, updated_at, first_response_at, closed_at
-		FROM sesame_support_requests WHERE id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt)
+		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
+		       request.diagnostic_code, request.browser_integration, request.request_id,
+		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at,
+		       COALESCE(report.report_code, '')
+		FROM sesame_support_requests request
+		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
+		WHERE request.id = $1
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}

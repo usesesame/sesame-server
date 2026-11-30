@@ -25,6 +25,7 @@ const (
 	codeVaultExists      = "sync_vault_exists"
 	codeStorageLimit     = "sync_storage_limit_reached"
 	codeUnavailable      = "sync_unavailable"
+	codeServerFull       = "sync_server_full"
 )
 
 type errorSpec struct {
@@ -45,6 +46,7 @@ var errorSpecs = map[string]errorSpec{
 	codeVaultExists:      {http.StatusConflict, "This account already has a synced vault."},
 	codeStorageLimit:     {http.StatusRequestEntityTooLarge, "This vault has reached its Sync storage limit."},
 	codeUnavailable:      {http.StatusServiceUnavailable, "Sesame Sync is temporarily unavailable."},
+	codeServerFull:       {http.StatusInsufficientStorage, "This server has run out of storage space."},
 }
 
 type errorResponse struct {
@@ -58,6 +60,8 @@ type errorBody struct {
 
 func serviceErrorCode(err error) string {
 	switch {
+	case errors.Is(err, syncsvc.ErrStorageFull):
+		return codeServerFull
 	case errors.Is(err, syncsvc.ErrSignature):
 		return codeSignatureInvalid
 	case errors.Is(err, syncsvc.ErrReplay):
@@ -85,10 +89,14 @@ func serviceErrorCode(err error) string {
 
 func writeServiceError(response http.ResponseWriter, err error) {
 	code := serviceErrorCode(err)
-	if code == codeUnavailable {
+	if code == codeUnavailable || code == codeServerFull {
 		slog.Error("sync request failed", "error", err)
 	}
 	writeError(response, code)
+}
+
+func WriteServerFull(response http.ResponseWriter) {
+	writeError(response, codeServerFull)
 }
 
 func writeError(response http.ResponseWriter, code string) {

@@ -19,6 +19,7 @@ var (
 	ErrNoVault      = errors.New("this account has no synced vault")
 	ErrVaultExists  = errors.New("this account already has a synced vault")
 	ErrNotActivated = errors.New("sync device has not activated its key")
+	ErrStorageFull  = errors.New("sync server has run out of storage space")
 )
 
 const (

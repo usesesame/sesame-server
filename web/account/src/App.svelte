@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import AccountPage from './pages/AccountPage.svelte'
   import AccountFlowPage from './pages/AccountFlowPage.svelte'
+  import BillingPage from './pages/BillingPage.svelte'
   import AuthPage from './pages/AuthPage.svelte'
   import LegalPage from './pages/LegalPage.svelte'
   import SupportPage from './pages/SupportPage.svelte'
@@ -38,6 +39,8 @@
   let account: Account | null = null
   let authState: AuthState = needsSessionCheck ? { state: 'loading' } : { state: 'anonymous' }
   let supportUnread = 0
+  let billingAvailable: boolean | null = null
+  let billingCheckFailed = false
   let sessionExpired = false
   let accountTab: AccountTab = initialTab ?? 'overview'
   let signingOut = false
@@ -47,7 +50,7 @@
   $: signedIn = Boolean(account) && (authState.state === 'authenticated' || authState.state === 'offline')
   $: shell = page === 'account' || ((page === 'support' || page === 'support-request') && signedIn)
   $: currentDestination = page === 'account' ? accountTab : page === 'support' || page === 'support-request' ? 'support' : ''
-  $: if (page === 'account' && typeof document !== 'undefined') document.title = `${accountTabLabel(accountTab)}, Sesame account`
+  $: if (page === 'account' && typeof document !== 'undefined') document.title = accountTab === 'billing' && billingAvailable === false ? 'Page not found, Sesame account' : `${accountTabLabel(accountTab)}, Sesame account`
 
   onMount(() => {
     if (page === 'account' && initialHash === '#security' && accountTabFromPath(route) === 'overview') {
@@ -74,8 +77,11 @@
         sessionExpired = (state.state === 'anonymous' && state.expired === true) || (page === 'login' && new URLSearchParams(window.location.search).get('expired') === '1')
         if (state.state === 'authenticated' || (state.state === 'offline' && state.account)) {
           void getAccountBootstrap()
-            .then((bootstrap) => { supportUnread = bootstrap.notificationCounts.support })
-            .catch(() => { supportUnread = 0 })
+            .then((bootstrap) => {
+              supportUnread = bootstrap.notificationCounts.support
+              billingAvailable = bootstrap.capabilities?.billing === true
+            })
+            .catch(() => { supportUnread = 0; billingCheckFailed = true })
         }
       })
     }
@@ -123,6 +129,7 @@
       current={currentDestination}
       email={account?.email ?? ''}
       {supportUnread}
+      billingAvailable={billingAvailable === true}
       {signingOut}
       {signOutError}
       onNavigate={navigate}
@@ -150,7 +157,9 @@
   {/if}
 
   <main id="top" class={shell ? 'portal-main' : 'public-main'} tabindex="-1">
-    {#if page === 'account'}
+    {#if page === 'account' && accountTab === 'billing'}
+      <BillingPage {account} {authState} available={billingAvailable} checkFailed={billingCheckFailed} />
+    {:else if page === 'account'}
       <AccountPage
         {account}
         {authState}

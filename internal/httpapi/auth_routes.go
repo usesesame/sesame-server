@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -122,7 +123,9 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if err == nil && a.config.EmailSender != nil {
-		_ = a.sendAccountEmail(request.Context(), false, "verify-email", user.Email, verificationToken, now.Add(emailVerificationTTL))
+		if a.sendAccountEmail(request.Context(), false, "verify-email", user.Email, verificationToken, now.Add(emailVerificationTTL)) != nil {
+			slog.Warn("Sesame verification email could not be queued", "requestId", response.Header().Get(requestIDHeader))
+		}
 	}
 	response.WriteHeader(http.StatusAccepted)
 }
@@ -146,6 +149,10 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
+	if err != nil && !errors.Is(err, accounts.ErrNotFound) {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
 	if err != nil {
 		if !spendDummyPassword(response, request) {
 			return
@@ -224,8 +231,12 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your current password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.CurrentPassword)
@@ -342,8 +353,12 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.Password)
@@ -354,8 +369,19 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
 		return
 	}
+	billingLock, release, err := a.lockBillingForDeletion(request.Context(), user.ID)
+	if err != nil {
+		response.Header().Set("Retry-After", "5")
+		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
+		return
+	}
+	defer release()
 	if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
+		return
+	}
+	if err := a.cancelBillingForDeletion(request.Context(), billingLock); err != nil {
+		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}
 	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID); err != nil {

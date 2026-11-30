@@ -297,8 +297,12 @@ func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your account password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.Password)
@@ -642,6 +646,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"passkeys":       a.config.Passkeys != nil,
 			"browserHelper":  false,
 			"notifications":  notificationsAvailable,
+			"billing":        a.billingAvailable(),
 		},
 		"notificationCounts": map[string]int{"security": 0, "support": supportUnread, "product": 0},
 		"security": map[string]any{
@@ -650,6 +655,9 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"recentAuthenticationAt":  session.AuthenticatedAt,
 			"credentialSetupRequired": setupRequired,
 		},
+	}
+	if delivery, known := a.verificationEmailDelivery(request.Context(), user); known {
+		payload["verificationEmail"] = delivery
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -893,9 +901,13 @@ func (a *api) sessionForRequest(response http.ResponseWriter, request *http.Requ
 	}
 	tokenHash := accounts.HashSessionToken(cookie.Value)
 	user, session, err := store.SessionForToken(request.Context(), tokenHash)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		a.clearSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return accounts.User{}, accounts.SessionInfo{}, nil, false
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return accounts.User{}, accounts.SessionInfo{}, nil, false
 	}
 	return user, session, tokenHash, true
@@ -925,6 +937,18 @@ func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, t
 	// Token in the URL fragment: never sent in the request line, access logs, or Referer.
 	actionURL := strings.TrimSuffix(a.config.WebBaseURL, "/") + path + "#token=" + url.QueryEscape(token)
 	return a.config.EmailSender.SendAccountEmail(ctx, AccountEmail{Kind: kind, To: email, ActionURL: actionURL, ExpiresAt: expiresAt.UTC(), Discard: discard})
+}
+
+func (a *api) verificationEmailDelivery(ctx context.Context, user accounts.User) (accounts.VerificationEmailDelivery, bool) {
+	store, configured := a.config.Accounts.(accounts.VerificationEmailStore)
+	if !configured || user.EmailVerified {
+		return accounts.VerificationEmailDelivery{}, false
+	}
+	delivery, err := store.VerificationEmailDelivery(ctx, user.ID)
+	if err != nil {
+		return accounts.VerificationEmailDelivery{}, false
+	}
+	return delivery, true
 }
 
 func validActionToken(token string) bool {

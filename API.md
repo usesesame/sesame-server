@@ -35,13 +35,29 @@ an email change. The identity is peppered and hashed before it becomes a
 limiter key. Exceeding a budget returns `429 too_many_attempts` with
 `Retry-After`, except for password recovery, which keeps answering `202` so the
 status code cannot reveal whether an address holds an account or recent
-activity.
+activity. When the limiter itself cannot be checked, the route answers
+`503 rate_limit_unavailable` with `Retry-After`.
 
 Password checks share a small number of hashing slots. When every slot stays
 busy for 2 seconds, a route that checks or sets a password answers
 `503 password_check_busy` with `Retry-After: 2` instead of judging the
 password, and a client should retry after that delay. That answer never means
 the password was wrong.
+
+When the account store cannot be read, sign-in, the session check, a password
+confirmation, passkey sign-in, admin sign-in and the admin session check answer
+`503 service_unavailable` with
+`Retry-After` and the message "Sesame cannot check that right now. Try again
+shortly." instead of a `401`. A wrong password and an account or session that
+does not exist still get the `401` answer. Every budget above is spent before
+the lookup, and the answer is the same whether or not the email has an account.
+
+A request that fails inside the server before any part of the answer was sent
+answers `500 internal_error` with a fixed message, and that answer is never
+cached. When part of the answer was already sent, the server closes the
+connection instead. The log line names the route pattern, the request ID, the
+kind of failure and the function, file and line where it happened, and never
+its details.
 
 ## Deployment profiles
 
@@ -87,8 +103,11 @@ unverifiable configuration fails closed for desktop linking, downloads,
 updater use, and Sync. The API also enforces the linking and download flags.
 
 Unauthenticated requests return `not_authenticated`; an invalid or expired
-session cookie returns `session_expired`. Both use `401`. The distinct codes let
-the website clear only the stale signed-in state.
+session cookie returns `session_expired` and clears the cookie. Both use `401`.
+The distinct codes let the website clear only the stale signed-in state. When
+the session cannot be checked because the account store is unavailable, the API
+answers `503 service_unavailable` with `Retry-After` and leaves the cookie in
+place.
 
 ## Health
 
@@ -104,7 +123,8 @@ These endpoints are read-only. They reject mutation methods and parse no request
 body.
 
 - `GET /v1/plans` returns the free app and Sesame Sync, which is not open yet,
-  including its optional `annualPrice`.
+  including its optional `annualPrice` and the `currency` of both prices,
+  which is `EUR`.
 - `GET /v1/product/status` returns current phase, platform, account, sign-in, sync,
   and download availability.
 - `GET /v1/project/activity` returns
@@ -148,8 +168,10 @@ body.
   an invitation that was already used, and an eligible new address all receive
   the same response. Only a new account receives a verification email, and the
   outbox result does not change the response; a queued message does not mean the
-  upstream SMTP relay accepted it. Registration does not create a browser
-  session.
+  upstream SMTP relay accepted it. A failure to queue it is logged with the
+  request ID and without the address, and the signed-in account then sees
+  `verificationEmail.state` `none` in `GET /v1/account/bootstrap`. Registration
+  does not create a browser session.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -273,7 +295,20 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns the signed-in account id and email only.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`.
+  `security` object includes `credentialSetupRequired`, and
+  `capabilities.billing` is true only when the billing routes below exist.
+  While the account's
+  email is not verified it also carries
+  `verificationEmail:{state,lastAttemptAt?}` for the newest verification
+  message queued to the account's own address since the account was created.
+  `state` is `none` when no such message is in the outbox, `waiting` before the
+  first attempt, `sent` once the SMTP relay accepted it, `delayed` after a
+  failed attempt with another one scheduled, and `failed` once every attempt is
+  used or the link expired first. `lastAttemptAt` is present after at least one
+  attempt. The field never holds the SMTP error, the relay's reply, the link,
+  the token or the subject, and it is left out when the outbox cannot be read.
+  Delivered and failed rows are purged after seven days, after which the state
+  is `none`.
 - `GET /v1/account/activity` returns `{events:[...]}`, the account's own 50 most
   recent security events.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
@@ -311,10 +346,28 @@ refuses the sign-in instead of creating a session.
 is constrained in PostgreSQL: `pending` can become `active` or `revoked`;
 `active` can become `grace_period`, `expired`, or `revoked`; and
 `grace_period` can recover to `active` or become `expired` or `revoked`.
-Every state transition writes an internal entitlement event. A verified account
-may download when it has beta access, a live active licence, or an unexpired
-grace period. Provider receipt references are stored internally; Sesame never
-accepts card data.
+Every state transition, and every change of a licence's end or grace end,
+writes an internal entitlement event with the reason for the change. A licence
+is written either by an administrator or by the billing core, and each account
+has at most one live licence from each. A verified account may download when it
+has beta access, a live active licence, or an unexpired grace period. Provider
+receipt references are stored internally; Sesame never accepts card data.
+
+Under the `operator` profile, Sync keeps the rule above: creating a vault,
+starting a pairing, approving a device and uploading need a verified email with beta access or a live licence, and otherwise answer
+`402 sync_not_entitled`.
+
+Under the `project` profile, hosted Sync has its own rule, and beta access does
+not open it. Creating a vault, starting a pairing, approving a device and
+uploading need a verified email and a licence for the product `sync` that is
+active and not past its end, or in a grace period that has not ended.
+Otherwise those four operations
+answer `402`. The code is `sync_payment_due` when the account's last billing
+licence is in a grace period that has ended or ended from one, which means a
+payment failed, and `sync_not_entitled` otherwise. Every other Sync route
+stays open, including downloads, device removal, rotating the vault key,
+vault reset and storing a device's checkpoint, so a person who stopped paying
+can still rekey after losing a device and clear the server copy.
 
 `Release` contains one immutable artifact set for a channel, platform,
 architecture, and version. Each artifact records its package format,
@@ -493,12 +546,94 @@ Users should send a diagnostic code or safe request ID generated by the app,
 not logs that could contain secrets. Browser-integration state is a short
 allowlisted label, never an extension-installation claim.
 
+When `diagnosticCode` is the code of a diagnostics report that has not expired,
+the request is linked to that report. The link carries no trust: the request
+keeps the account and email it would have had without the code, because anyone
+can type a code.
+
 Account support reads are scoped by both ticket ID and account ID. Public
 reference numbers do not grant access. Internal notes, assignment, priority,
 admin identities, email-delivery state, and audit data are never returned by
 account endpoints. A guest link is a capability for one request only: it is
 bound to the requester address stored at issue time and stops working on close,
 attach, or a newer link.
+
+## Diagnostics reports
+
+`POST /v1/support/diagnostics` accepts a report the desktop built from its own
+event log and answers
+`201 {"reportCode":"SD-XXXXX-XXXXX","expiresAt":"...","tied":"account"}`.
+`tied` is `account` when the report was bound to an account through a linked
+desktop or a signed-in portal session, and `none` otherwise. A token or
+session the server did not accept gives `none` with the same `201` as an
+anonymous send, and the answer never names the account or device.
+It is registered in both deployment profiles, like support intake. The body is
+UTF-8 JSON of at most 256 KiB. The `Content-Type` must be `application/json`
+with no charset or a UTF-8 charset, or the answer is `415 json_required`, and
+multipart bodies get `415 attachments_not_accepted`. Every level refuses
+unknown keys, repeated keys and keys that differ from the names below only by
+letter case:
+
+```json
+{
+  "format": "sesame-diagnostics-v1",
+  "appVersion": "0.6.1",
+  "platform": "linux",
+  "syncState": "set_up",
+  "droppedLines": 0,
+  "events": [
+    {"timestamp": 1795300000, "session": "k3J9fictional", "operation": "sync", "code": "sync_busy", "level": "warn", "crashSite": 1234567890}
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `format` | Exactly `sesame-diagnostics-v1` |
+| `appVersion` | `^\d{1,3}\.\d{1,3}\.\d{1,3}$` |
+| `platform` | `linux`, `windows` or `macos` |
+| `syncState` | Optional, `^[a-z_]{1,32}$` |
+| `droppedLines` | Optional integer from 0 to 100000 |
+| `events` | Required array of 0 to 2000 events |
+| `timestamp` | Integer Unix seconds from 2026-01-01 to one day past the server clock |
+| `session` | `^[A-Za-z0-9_-]{8,32}$` |
+| `operation`, `code` | `^[a-z0-9][a-z0-9_.:-]{0,47}$` |
+| `level` | `error`, `warn` or `info` |
+| `crashSite` | Optional unsigned 64-bit integer sent as a JSON number |
+
+After the shape passes, the whole report is refused when any `operation`,
+`code`, `session` or `syncState` value matches the support intake's
+secret-shaped patterns or holds 32 or more hex characters in a row. That
+refuses, for example, `token:` and `password:` prefixes, a recovery kit and a
+base32 run of 16 or more characters in either case that contains a digit.
+Every refusal answers the same `400 invalid_diagnostics_report` body and never
+echoes the report.
+
+A request with no `Origin` header is a desktop call. A valid
+`Authorization: Sesame <token>` ties the report to that desktop's account and
+device, and a desktop of a suspended account gets `423 account_suspended`. A
+request from the account portal origin must carry the usual CSRF cookie and
+header, and a valid session cookie ties the report to that account. A session
+cookie on a request without the portal origin is ignored. Everything else,
+including an unknown or expired token or session, is stored as an anonymous
+report. A failed credential lookup answers `503 diagnostics_unavailable`.
+
+An anonymous report holds at most 500 events, and a network may send 10
+anonymous reports a day, counted per /24 for IPv4 and per /56 for IPv6, under
+a peppered hash like the other budgets. The server keeps at most 1,000
+anonymous reports that have not expired, and past that it answers
+`429 too_many_attempts` with a `Retry-After` of at most an hour, or until the
+oldest anonymous report expires if that is sooner. Reports tied to an account
+are not counted. Reports are limited to 3 an hour per client address and 6 a
+day per tied account. Both budgets are kept under a peppered hash, so the rate-limit table
+holds no address or account id. The server stores the parsed values and
+writes the events out again itself, never the raw request. It stores no
+client address, user agent or token. An anonymous report is deleted 7 days
+after it arrives and a tied report after 30 days, by the hourly maintenance
+run, and `expiresAt` in the answer is that report's own date. Deleting an
+account deletes the reports tied to it.
+
+No account, desktop or public route returns a report, including to its sender.
 
 ## Sync (off until the operator turns it on)
 
@@ -513,7 +648,8 @@ A client should retry later when a Sync route answers `503` with a
 `Retry-After` header. That happens when the flag or the desktop link cannot be
 read, and when too many snapshot transfers are running at once. A request body
 over the route's limit gets `413 sync_too_large`. Deleting an account also
-deletes its synced vault.
+deletes its synced vault. A self-hosted server answers `507 sync_server_full`
+when its disk is full, and the hosted service does not send that code.
 
 Authentication is the desktop device token (`Authorization: Sesame <token>`),
 never a website session, and every route that changes state also needs a
@@ -571,6 +707,107 @@ vault, never the previous head, and at most 10,000 headers.
 Receipts are signed with the capability signing key, the same key that signs
 `GET /v1/capabilities`.
 
+## Billing (project profile, off until configured)
+
+These routes exist only under the `project` profile with a Stripe key
+configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
+
+- `GET /v1/account/billing` is limited to 60 reads per client per minute, like
+  the other account reads, and returns
+  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?}`
+  for the signed-in account. `interval` is `monthly` or `yearly`. It carries
+  no provider id.
+- `POST /v1/account/billing/checkout` with `{interval:"monthly"|"yearly"}`
+  returns `{url}`, a Stripe Checkout address on `stripe.com`. It needs a
+  verified email, CSRF and the account origin, and it is rate limited per
+  client and per account. It answers `409 billing_subscription_exists` while
+  the account has a subscription that is not cancelled or expired, which
+  includes the `incomplete` and `paused` states, and
+  `409 billing_account_busy` while another checkout, a webhook or a deletion
+  is updating the account's billing. At most four checkouts wait on Stripe at once, and a fifth gets
+  `503 billing_unavailable` with `Retry-After`. A checkout
+  grants nothing by itself.
+- `POST /v1/account/billing/portal` with no body returns `{url}`, a Stripe
+  customer portal session for the account's own customer, where the person
+  changes plan, updates the card and reads invoices. It answers
+  `404 billing_customer_not_found` before the first payment.
+- `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
+  no CSRF token, it refuses any request with an `Origin` header, and the body
+  limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body
+  in constant time before the body is parsed, with a timestamp no more than
+  300 seconds from the server clock. An event from the other Stripe mode is
+  refused. Every refusal is the same `400 webhook_rejected` body. A signed
+  event whose object has no id answers `200` and changes nothing. At most four
+  events are handled at once, and a fifth gets `503 webhook_busy` with
+  `Retry-After`. Each event id applies once. The server never trusts the state in an event: it fetches the
+  subscription from Stripe and applies Stripe's current answer, and it answers
+  `500` when Stripe cannot be reached so Stripe delivers the event again.
+
+Only the two configured prices, and any configured price that a bound
+subscription has paid for while it was configured, grant anything, so changing
+the configured prices keeps Sync for subscribers who paid on the old ones. A
+price listed in `SESAME_STRIPE_RETIRED_PRICES` grants nothing. Only rows of the
+mode the configured key belongs to count, test or live.
+
+`active` and `trialing` give a Sync licence until the end of the paid period
+plus one day. `past_due` keeps Sync for 3 days from the time Stripe reports for
+the failed payment, which is when the latest invoice was finalized, or the
+start of the period when Stripe gives no invoice time. A later failure in the
+same period does not extend that. `canceled`, `unpaid`, `incomplete_expired`
+and `paused` end the licence, and `incomplete` grants nothing.
+
+A full refund of the subscription's latest invoice, or a dispute on any of its
+invoices that is open or lost, cancels the subscription at Stripe and ends the
+licence. A partial refund, a refund of an older invoice, and a dispute that is
+won or still only an inquiry, change nothing. A full refund whose event arrives
+after the latest invoice has moved on to a renewal also changes nothing, and
+the subscription then ends through Stripe or by its own dates.
+
+Two checkouts for the same account, interval, price and day reuse one Stripe
+session until that session completes or expires. Every decision is made on a
+fetch from Stripe taken while the account is locked.
+
+The server binds a subscription for the first time only when it carries the
+`sesame_account` field the server sets at checkout, names an account in this
+database, and this database recorded the checkout session that created it. A
+subscription already bound in this database keeps working without that check.
+A second live subscription for the same account is refunded and cancelled at
+Stripe under the same rule. The server refunds and cancels a subscription it
+cannot bind only when this database recorded its checkout session, and those
+records survive the deletion of the account, so someone who pays in an open
+checkout tab after deleting the account is refunded. A subscription that was
+bound before and whose account was deleted is only cancelled, from deletion's
+own record of the subscriptions it handled, and when that cancel had to wait,
+every invoice paid after the deletion is refunded in full, once each. Every
+other subscription on the Stripe account, including one created by another
+Sesame server, by a copy of this database, or before a database restore, is
+left alone and only counted in a log line with no ids. When a bound
+subscription's record disagrees with the stored account or customer, the
+stored account is kept and nothing is cancelled.
+
+A scheduled job lists the provider's `active`, `trialing` and `past_due`
+subscriptions, at most 5 pages and 15 seconds per run with backoff after a
+failure, continuing where the previous run stopped, and handles every one that
+the database does not know the same way as a webhook. It remembers the ones it
+ignored for a day. It also fetches every stored live, unpaid, unfinished or
+paused subscription at least every 12 hours, at most 100 per run, and applies
+Stripe's answer. A subscription that fails to apply is backed off and checked
+again later. A subscription Stripe answers "not found" for is checked again,
+and only a second confirmed "not found" ends its access, never a timeout. The
+same job expires licences whose period or grace has ended even when no event
+arrives.
+
+Deleting an account, by the person or by an administrator, holds a lock on the
+account that event handling and checkout also take. It deletes the synced
+vault, expires the account's open checkouts, and cancels its subscription at
+Stripe, in that order, before the account row goes. It records each
+subscription id it handled, with no other data, for 90 days so a late event
+knows the subscription was bound. When Stripe cannot be reached the server
+keeps a
+row that holds only the subscription id, deletes the account anyway, and
+retries the cancel with backoff until Stripe confirms it. Suspending an account
+does not cancel anything.
+
 ## Administration
 
 `/v1/admin/*` is called only by the separate admin origin. It uses a distinct
@@ -581,12 +818,25 @@ creates the first one-time setup link.
 Destructive actions also require a fresh credential check: user deletion,
 owner release and beta changes, suspension, session and device revocation,
 feature-flag changes, release publication, rollout, emergency stop and
-withdrawal, extension publication acceptance and transition, plan changes, and
-administrator creation, update and deletion. The admin session must have
-re-authenticated within the last five minutes. Sign-in and setup count as a
-fresh re-authentication. A missing or expired check returns
+withdrawal, extension publication acceptance and transition, plan changes,
+Sync licence grants and ends, and administrator creation, update and deletion.
+The admin session must have re-authenticated within the last five minutes.
+Sign-in and setup count as a fresh re-authentication. A missing or expired check returns
 `403 admin_step_up_required` and commits no change.
 
+- `GET /v1/admin/users/{accountID}` includes
+  `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
+  the account's last 20 Sync licences with live ones first. `source` is
+  `manual` or `billing`, and no provider reference is returned.
+- `POST /v1/admin/users/{accountID}/sync-licence` with `{expiresAt?}` grants
+  the account a Sync licence by hand, or moves the end of the one it has, and
+  `DELETE` on the same path revokes that licence. Both need the `billing` or
+  `super` role and a fresh step-up, write `user.sync_licence.grant` or
+  `user.sync_licence.end` to the audit chain in the same transaction, and
+  answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
+  out grants a licence with no end. They never change a licence the billing
+  core wrote. An unknown account, or ending when no hand-made licence is live,
+  answers `404 admin_record_not_found`.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
   own admin session. Send exactly one of `password` or `code`; the code is a
   current six-digit TOTP value and is rejected if its time step was already
@@ -613,6 +863,29 @@ route decoding.
   or credentials. Each outbox total is capped at 100.
 - `GET /v1/admin/system/config` returns the feature-flag document for
   `system:read`.
+- Opening one user with `GET /v1/admin/users/{id}`, one ticket with
+  `GET /v1/admin/support/{id}` or one report with
+  `GET /v1/admin/diagnostics/{code}` writes a `user.read`, `ticket.read` or
+  `diagnostics.read` audit entry naming the administrator and the target. A
+  user or ticket list without `query` writes a `user.list` or `ticket.list`
+  entry. A list with a non-empty `query` writes a `user.search` or
+  `ticket.search` entry with the page, the filters and a `termKey`, the first
+  32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with
+  `SESAME_ADMIN_IP_PEPPER`, and never the term. A search entry is skipped when
+  the same administrator wrote one with the same action, term key, page and
+  filters in the last minute. Opening a ticket and the report linked to it are two
+  requests and write a `ticket.read` and a `diagnostics.read` entry. If the entry cannot be written, the read answers
+  `503 admin_read_unavailable` and returns no data.
+- `GET /v1/admin/diagnostics/{code}` returns `{report}` for `diagnostics:read`,
+  which `super` and `support` hold. The report carries `reportCode`, `tiedBy`
+  of `desktop`, `session` or `none`, the tied `accountId`, that account's
+  current `accountEmail` and the `deviceId` when there is one, `appVersion`,
+  `platform`, `syncState`, `droppedLines`, `createdAt`, `expiresAt` and the
+  stored `events`. Each event's `crashSite` is a decimal string so a browser
+  keeps all 64 bits. An unknown, malformed or expired code returns
+  `404 admin_record_not_found`.
+- The admin ticket detail carries `diagnosticReportCode` when the ticket is
+  linked to a report that has not expired.
 - `GET /v1/admin/saved-replies` lists the saved replies for `support:read`.
   `POST /v1/admin/saved-replies` creates one, and
   `PATCH`/`DELETE /v1/admin/saved-replies/{id}` updates or deletes one, for

@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -18,15 +21,17 @@ const (
 	audienceAdminConsole
 	audienceDesktopClient
 	audienceReleasePipeline
+	audienceBillingProvider
 )
 
 type routePolicy struct {
-	audience         routeAudience
-	requireWebOrigin bool
-	streamsBody      bool
+	audience             routeAudience
+	requireWebOrigin     bool
+	streamsBody          bool
+	acceptsDesktopClient bool
 }
 
-const requestDeadline = 15 * time.Second
+const RequestDeadline = 15 * time.Second
 
 type routeRegistry struct {
 	policies  map[string]routePolicy
@@ -43,7 +48,7 @@ func newRouteRegistry() *routeRegistry {
 }
 
 var audienceSeverity = []routeAudience{
-	audienceAdminConsole, audienceDesktopClient, audienceWebsiteSession, audienceReleasePipeline, audiencePublicMetadata,
+	audienceAdminConsole, audienceDesktopClient, audienceBillingProvider, audienceWebsiteSession, audienceReleasePipeline, audiencePublicMetadata,
 }
 
 func strictestAudience(policies []routePolicy) routeAudience {
@@ -100,7 +105,7 @@ func (a *api) preflightFor(policy routePolicy) http.HandlerFunc {
 		case policy.audience == audienceAdminConsole && (expected == "" || origin != expected):
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
-		case policy.audience == audienceDesktopClient && origin != "":
+		case (policy.audience == audienceDesktopClient || policy.audience == audienceBillingProvider) && origin != "":
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
 		case origin != "" && origin != expected:
@@ -159,8 +164,11 @@ func containsString(values []string, wanted string) bool {
 }
 
 func (a *api) expectedOrigin(audience routeAudience) string {
-	if audience == audienceAdminConsole {
+	switch audience {
+	case audienceAdminConsole:
 		return a.config.AdminOrigin
+	case audienceBillingProvider:
+		return ""
 	}
 	return a.config.AllowedOrigin
 }
@@ -196,6 +204,9 @@ func (a *api) enforce(response http.ResponseWriter, request *http.Request, polic
 	if isUnsafeMethod(request.Method) {
 		switch audience {
 		case audienceWebsiteSession:
+			if origin == "" && policy.acceptsDesktopClient {
+				break
+			}
 			if origin != expected {
 				writeError(response, http.StatusForbidden, "origin_not_allowed", "This request origin is not allowed.")
 				return false
@@ -216,6 +227,11 @@ func (a *api) enforce(response http.ResponseWriter, request *http.Request, polic
 		case audienceDesktopClient:
 			if origin != "" {
 				writeError(response, http.StatusForbidden, "origin_not_allowed", "Desktop linking is not available from a browser.")
+				return false
+			}
+		case audienceBillingProvider:
+			if origin != "" {
+				writeError(response, http.StatusForbidden, "origin_not_allowed", "This endpoint is not available from a browser.")
 				return false
 			}
 		}
@@ -259,21 +275,63 @@ func (a *api) secureMux(mux *http.ServeMux) http.Handler {
 			loggedPattern = ""
 		}
 		if !policy.streamsBody {
-			ctx, cancel := context.WithTimeout(request.Context(), requestDeadline)
+			ctx, cancel := context.WithTimeout(request.Context(), RequestDeadline)
 			defer cancel()
 			request = request.WithContext(ctx)
 		}
 		completed := false
 		defer func() {
+			var recovered any
+			if !completed {
+				recovered = recover()
+			}
+			if recovered != nil && !isAbortPanic(recovered) {
+				location := panicLocation()
+				requestLog(request.Context()).Error("Sesame API request panicked", "route", routeLabel(loggedPattern), "panicType", fmt.Sprintf("%T", recovered),
+					"panicFunction", location.Function, "panicFile", location.File, "panicLine", location.Line)
+				if !recorder.committed() {
+					recorder.Header().Del("Set-Cookie")
+					recorder.Header().Del("Content-Length")
+					recorder.Header().Del("ETag")
+					recorder.Header().Set("Cache-Control", "no-store")
+					writeError(recorder, http.StatusInternalServerError, "internal_error", "Sesame could not complete that request.")
+					recovered = nil
+				}
+			}
 			status := recorder.statusCode()
 			if !completed && !recorder.committed() {
 				status = http.StatusInternalServerError
 			}
 			logRequest(request, loggedPattern, policy.audience, status, started)
+			if recovered != nil {
+				panic(http.ErrAbortHandler)
+			}
 		}()
 		a.dispatch(mux, response, request, pattern, policy, matched)
 		completed = true
 	})
+}
+
+func panicLocation() runtime.Frame {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	unwinding := false
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			unwinding = true
+		} else if unwinding && !strings.HasPrefix(frame.Function, "runtime.") {
+			return frame
+		}
+		if !more {
+			return runtime.Frame{Function: "unknown"}
+		}
+	}
+}
+
+func isAbortPanic(recovered any) bool {
+	err, isError := recovered.(error)
+	return isError && errors.Is(err, http.ErrAbortHandler)
 }
 
 func (a *api) dispatch(mux *http.ServeMux, response http.ResponseWriter, request *http.Request, pattern string, policy routePolicy, matched bool) {

@@ -188,7 +188,7 @@ func (e *syncHostEnv) deleteAccountAs(t *testing.T, sync *syncsvc.Service, accou
 	config := e.api.config
 	config.Sync = sync
 	config.RecentAuthDuration = time.Hour
-	deleting := &api{config: config, limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()}, routes: newRouteRegistry()}
+	deleting := &api{config: config, limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()}, routes: newRouteRegistry(), billingDeletions: make(chan struct{}, maxBillingDeletionsInFlight)}
 	body, err := json.Marshal(map[string]string{"password": deletionTestPassword})
 	if err != nil {
 		t.Fatal(err)

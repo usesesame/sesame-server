@@ -220,17 +220,17 @@ func TestPanickingHandlerIsLoggedAsAServerError(t *testing.T) {
 		panic("fictional failure")
 	})
 	service.finishRoutes(mux)
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("the middleware swallowed the panic")
-			}
-		}()
-		service.secureMux(mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/panic", nil))
-	}()
+	recorded := httptest.NewRecorder()
+	service.secureMux(mux).ServeHTTP(recorded, httptest.NewRequest(http.MethodGet, "/v1/panic", nil))
+	if recorded.Code != http.StatusInternalServerError || errorCode(t, recorded) != "internal_error" {
+		t.Fatalf("response = %d %s, want 500 internal_error", recorded.Code, recorded.Body.String())
+	}
 	lines := logs()
-	if len(lines) != 1 || lines[0]["status"] != float64(http.StatusInternalServerError) || lines[0]["level"] != "ERROR" {
-		t.Fatalf("log lines = %v, want one ERROR line with status 500", lines)
+	if len(lines) != 2 || lines[0]["panicType"] != "string" || lines[0]["route"] != "GET /v1/panic" || lines[0]["level"] != "ERROR" {
+		t.Fatalf("log lines = %v, want the panic line first", lines)
+	}
+	if lines[1]["status"] != float64(http.StatusInternalServerError) || lines[1]["level"] != "ERROR" {
+		t.Fatalf("log lines = %v, want an ERROR request line with status 500", lines)
 	}
 }
 
@@ -246,15 +246,15 @@ func TestPanicAfterTheResponseStartedKeepsTheSentStatus(t *testing.T) {
 	recorded := httptest.NewRecorder()
 	func() {
 		defer func() {
-			if recover() == nil {
-				t.Fatal("the middleware swallowed the panic")
+			if recovered := recover(); !isAbortPanic(recovered) {
+				t.Fatalf("the middleware surfaced %v, want http.ErrAbortHandler", recovered)
 			}
 		}()
 		service.secureMux(mux).ServeHTTP(recorded, httptest.NewRequest(http.MethodGet, "/v1/late-panic", nil))
 	}()
 	lines := logs()
-	if recorded.Code != http.StatusAccepted || len(lines) != 1 || lines[0]["status"] != float64(http.StatusAccepted) {
-		t.Fatalf("response code = %d, log lines = %v, want the sent status 202 in one line", recorded.Code, lines)
+	if recorded.Code != http.StatusAccepted || len(lines) != 2 || lines[0]["panicType"] != "string" || lines[1]["status"] != float64(http.StatusAccepted) {
+		t.Fatalf("response code = %d, log lines = %v, want the panic line and the sent status 202", recorded.Code, lines)
 	}
 }
 

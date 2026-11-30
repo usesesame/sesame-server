@@ -1,6 +1,7 @@
 import { apiBaseURL } from './runtime-config'
 
 const REQUEST_TIMEOUT_MS = 8_000
+const MAX_SPOKEN_WAIT_SECONDS = 24 * 60 * 60
 
 type ErrorResponse = { error?: { code?: string; message?: string } }
 
@@ -106,13 +107,25 @@ export async function responseError(response: Response): Promise<ApiError> {
   const body = await response.json().catch(() => null) as ErrorResponse | null
   const retryAfter = retryAfterSeconds(response.headers.get('Retry-After'))
   const code = body?.error?.code || (response.status >= 500 ? 'service_unavailable' : 'request_failed')
-  const message = body?.error?.message || 'The account service is temporarily unavailable.'
+  const serverMessage = body?.error?.message || 'The account service is temporarily unavailable.'
+  const message = response.status === 429 && retryAfter !== undefined && retryAfter <= MAX_SPOKEN_WAIT_SECONDS
+    ? `Too many attempts. ${retryWaitWording(retryAfter)}`
+    : serverMessage
   return new ApiError(message, {
     code,
     status: response.status,
     retryAfter,
     requestId: response.headers.get('X-Request-ID') || undefined,
   })
+}
+
+export function retryWaitWording(seconds: number): string {
+  const wholeSeconds = Math.max(1, Math.ceil(seconds))
+  const unit = (count: number, word: string) => `Try again in ${count} ${word}${count === 1 ? '' : 's'}.`
+  if (wholeSeconds < 60) return unit(wholeSeconds, 'second')
+  const minutes = Math.ceil(wholeSeconds / 60)
+  if (minutes < 60) return unit(minutes, 'minute')
+  return unit(Math.ceil(wholeSeconds / 3600), 'hour')
 }
 
 function retryAfterSeconds(value: string | null): number | undefined {

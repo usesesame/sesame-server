@@ -30,12 +30,14 @@
     type DesktopDevice,
     type DesktopLink,
     type SyncVaultStatus,
+    type VerificationEmail,
   } from '../lib/auth'
+  import { getBillingState, type BillingState } from '../lib/billing'
   import { deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
   import { capabilities, capabilityEnabled, type CapabilityConfig } from '../lib/capabilities'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
-  import { nextStep } from '../lib/next-step'
+  import { nextStep, verificationEmailSentence } from '../lib/next-step'
   import { describeActivity } from '../lib/activity'
   import { accountTabLabel, type AccountTab } from '../lib/account-routes'
   import PageHeader from '../lib/PageHeader.svelte'
@@ -63,6 +65,10 @@
   let accessLoaded = false
   let credentialSetupRequired = false
   let connectedDesktops = 0
+  let verificationEmail: VerificationEmail | undefined
+  let billingAvailable = false
+  let billingState: BillingState['state'] | null = null
+  let billingRequested = false
 
   let currentPassword = ''
   let newPassword = ''
@@ -151,6 +157,9 @@
   $: if (tab !== shownTab) showTab(tab)
   $: betaGranted = access?.betaAccess ?? account?.betaAccess ?? false
   $: desktopCount = devicesLoaded ? devices.length : connectedDesktops
+  $: liveSyncLicence = access?.licences.some((licence) => licence.product === 'sync' && (licence.status === 'grace_period' || (licence.status === 'active' && (!licence.expiresAt || Date.parse(licence.expiresAt) > now)))) ?? false
+  $: if (tab === 'devices' && billingAvailable && syncVault?.hasVault && !liveSyncLicence && !billingRequested) { billingRequested = true; void loadBillingState() }
+  $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
   $: step = account && accessLoaded
     ? nextStep({
         email: account.email,
@@ -158,6 +167,7 @@
         betaGranted,
         desktopLinkReady,
         connectedDesktops: desktopCount,
+        verificationEmail,
       })
     : null
   $: desktopLinkReady = Boolean(account?.emailVerified && betaGranted && capabilityConfig && capabilityEnabled(capabilityConfig, 'desktopLinking'))
@@ -191,6 +201,8 @@
       supportUnread = bootstrap.notificationCounts.support
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
+      verificationEmail = bootstrap.verificationEmail
+      billingAvailable = bootstrap.capabilities?.billing === true
     } catch { /* Account can still manage security if entitlement data is unavailable. */ }
     accessLoaded = true
   }
@@ -272,9 +284,15 @@
 
   async function resendVerification() {
     working = true; error = ''; notice = ''
-    try { await requestEmailVerification(); notice = 'Verification email sent. The link expires for safety.' }
+    try { await requestEmailVerification(); notice = 'A new verification link is on its way. The link expires for safety.' }
     catch (reason) { error = reason instanceof Error ? reason.message : 'Verification email could not be sent.' }
     finally { working = false }
+    await refreshVerificationEmail()
+  }
+
+  async function refreshVerificationEmail() {
+    try { verificationEmail = (await getAccountBootstrap()).verificationEmail }
+    catch { return }
   }
 
   async function startEmailChange() {
@@ -477,6 +495,11 @@
 
   async function refreshDevices() { await Promise.all([loadDevices(), loadSyncVault()]) }
 
+  async function loadBillingState() {
+    try { billingState = (await getBillingState()).state }
+    catch { billingState = null }
+  }
+
   async function loadSyncVault() {
     try { syncVault = await getSyncVault() ?? null }
     catch { syncVault = null }
@@ -635,7 +658,7 @@
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
           <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
           <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Your requests and replies</a></dd></div>
-          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}{#if !access?.licences.length}<span class="spec-note">Purchases will show here when sales open.</span>{/if}</dd></div>
+          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}{#if !access?.licences.length && !billingAvailable}<span class="spec-note">Purchases will show here when sales open.</span>{/if}</dd></div>
         </dl>
       </section>
       <section class="group danger-zone" aria-labelledby="delete-title">
@@ -767,7 +790,7 @@
       <section class="group" aria-labelledby="connect-title">
         <h2 class="section-title" id="connect-title">Connect a desktop</h2>
         {#if !desktopLinkReady}
-          <Notice title={desktopLinkBlocker} role="status">
+          <Notice title={desktopLinkBlocker} body={account.emailVerified ? '' : verificationEmailSentence(account.email, verificationEmail)} role="status">
             <svelte:fragment slot="action">{#if !account.emailVerified}<button class="button button-secondary button-sm" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
           </Notice>
         {:else if link?.state === 'pending' && link.code && linkSeconds > 0}
@@ -840,6 +863,7 @@
               {/if}
             </div>
           </div>
+          {#if showPlanLink}<p class="group-note">This account has no Sesame Sync plan. <a href="/account/billing">Start one on the Sync plan page</a>.</p>{/if}
         </section>
       {/if}
 

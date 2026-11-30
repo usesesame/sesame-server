@@ -120,3 +120,22 @@ test('exports the audit log as a CSV download', async () => {
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:audit')
   expect((click.mock.instances[0] as HTMLAnchorElement).download).toBe('sesame-admin-audit.csv')
 })
+
+test('shows audited reads with the same action and target columns', async () => {
+  mockApp((path) => path.startsWith('/v1/admin/audit?')
+    ? { entries: [
+      entry({ id: 11, action: 'user.read', targetType: 'account', targetId: 'account-read' }),
+      entry({ id: 12, action: 'user.search', targetType: 'account', targetId: undefined }),
+      entry({ id: 13, action: 'ticket.read', targetType: 'ticket', targetId: 'ticket-read' }),
+      entry({ id: 14, action: 'diagnostics.read', targetType: 'diagnostics', targetId: 'SD-7K2MQ-X9P4T' }),
+    ] }
+    : {})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Audit log' }))
+  expect(await screen.findByText('user.read')).toBeTruthy()
+  expect(screen.getByText('account account-read')).toBeTruthy()
+  expect(screen.getByText('user.search')).toBeTruthy()
+  expect(screen.getByText('ticket ticket-read')).toBeTruthy()
+  expect(screen.getByText('diagnostics.read')).toBeTruthy()
+  expect(screen.getByText('diagnostics SD-7K2MQ-X9P4T')).toBeTruthy()
+})

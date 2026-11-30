@@ -107,7 +107,8 @@ These settings are optional or have a default:
 
 - `SESAME_DEPLOYMENT_PROFILE` is `operator` unless you set it. Set it to
   `project` only for Sesame's own deployment, which adds the release, plan,
-  and download routes described in `API.md`. Any other value stops the API.
+  download, and billing routes described in `API.md`. Any other value stops
+  the API.
 - `SESAME_RELEASE_CANDIDATE_PUBLIC_KEY`, `SESAME_RELEASE_CANDIDATE_KEY_ID`,
   and `SESAME_RELEASE_CANDIDATE_TOKEN` open `POST /v1/release-candidates` for
   the desktop repository's CI. The route exists only under the `project`
@@ -134,6 +135,51 @@ These settings are optional or have a default:
   stores list and the `browser_extension_visible` flag turned on before the
   public status says `published`. Until then it says `approved`. Project
   profile only.
+- Billing for Sesame Sync is off by default, and it stays off while
+  `SESAME_STRIPE_SECRET_KEY` is empty. The API then registers no billing route
+  and never calls Stripe. To turn it on, set `SESAME_STRIPE_SECRET_KEY`,
+  `SESAME_STRIPE_WEBHOOK_SECRET`, `SESAME_STRIPE_PRICE_MONTHLY`, and
+  `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only. The
+  key must start with `sk_test_`, `rk_test_`, `sk_live_`, or `rk_live_`, the
+  webhook secret with `whsec_`, and each price with `price_`. Use a test key,
+  which is the default mode: it charges no card. A live key makes the API
+  refuse to start unless `SESAME_BILLING_LIVE` is exactly
+  `charge-real-cards`, and the API also refuses that setting with a test key.
+  The API accepts only Stripe events whose mode matches the key. Point the
+  Stripe webhook endpoint at `https://<api origin>/v1/billing/stripe/webhook`.
+  Checkout and the Stripe customer portal return to
+  `SESAME_WEB_ORIGIN/account/billing`, so that origin must be HTTPS. Plain
+  HTTP is accepted only for `localhost` or a loopback address and never with a
+  live key. The API never logs the key or the
+  webhook secret.
+  Give Sesame a Stripe account of its own. The API binds, refunds or cancels a
+  subscription only when this database recorded the checkout session that
+  created it, or bound the subscription before. It leaves every other
+  subscription alone, including ones made by another server or by a copy of
+  this database, and logs only a count.
+  Billing rows carry the mode of the key that wrote them. After switching from
+  a test key to a live key, or after Stripe deletes all test data, test mode
+  subscriptions stop counting: their licences end on the next maintenance
+  pass, they no longer block a live checkout, and a first live subscription is
+  not refunded as a second one. Switching back counts the old rows again. A price that should stop granting Sync goes in
+  `SESAME_STRIPE_RETIRED_PRICES`, a comma-separated list of Stripe price ids
+  that are not the two configured prices.
+  Once billing has been on, keep it configured until every subscription has
+  ended. Deleting an account while billing is off still works, but the
+  cancel at Stripe waits in a queue and the subscription can keep charging.
+  The API then logs a warning with the number of waiting cancels at startup
+  and on every maintenance pass.
+  While billing is on, at most four account deletions at a time can work on
+  billing. People deleting their own accounts and administrators deleting
+  accounts share those four slots, and a deletion past them answers `503` with
+  `Retry-After`, so the person or administrator tries again shortly.
+- Under the `project` profile, beta access no longer opens hosted Sync. Only a
+  Sync licence does, which billing writes when someone pays, or which an
+  administrator with the `billing` or `super` role grants by hand. Before
+  deploying this release, grant a licence to every account that should keep
+  Sync, with `POST /v1/admin/users/{accountID}/sync-licence` from the admin
+  API after a fresh step-up, as API.md describes. Under the `operator`
+  profile, beta access still opens Sync.
 - `SESAME_SMTP_FROM`, `SESAME_SMTP_USERNAME`, and `SESAME_SMTP_PASSWORD`
   belong to the relay named by `SESAME_SMTP_ADDR`.
   `SESAME_SUPPORT_NOTIFY_EMAIL` receives a short notice for each new support

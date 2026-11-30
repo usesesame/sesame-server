@@ -38,6 +38,10 @@
       "description": "Protected release pipeline ingestion."
     },
     {
+      "name": "billing-provider",
+      "description": "Signed payment provider webhooks. Registered only when billing is configured."
+    },
+    {
       "name": "admin",
       "description": "Separate-origin administrator control plane."
     },
@@ -203,6 +207,112 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "accountActivity",
         "x-sesame-registration-pattern": "/v1/account/activity"
+      }
+    },
+    "/v1/account/billing": {
+      "get": {
+        "operationId": "getV1AccountBilling",
+        "summary": "GET account billing",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "accountBilling",
+        "x-sesame-registration-pattern": "/v1/account/billing"
+      }
+    },
+    "/v1/account/billing/checkout": {
+      "post": {
+        "operationId": "postV1AccountBillingCheckout",
+        "summary": "POST account billing checkout",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "accountBillingCheckout",
+        "x-sesame-registration-pattern": "/v1/account/billing/checkout"
+      }
+    },
+    "/v1/account/billing/portal": {
+      "post": {
+        "operationId": "postV1AccountBillingPortal",
+        "summary": "POST account billing portal",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "accountBillingPortal",
+        "x-sesame-registration-pattern": "/v1/account/billing/portal"
       }
     },
     "/v1/account/bootstrap": {
@@ -2079,6 +2189,52 @@
         "x-sesame-registration-pattern": "/v1/admin/auth/step-up"
       }
     },
+    "/v1/admin/diagnostics/{code}": {
+      "get": {
+        "operationId": "getV1AdminDiagnosticsCode",
+        "summary": "GET admin support diagnostics report",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "description": "Opaque code.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminSupportDiagnosticsReport",
+        "x-sesame-registration-pattern": "/v1/admin/diagnostics/{code}"
+      }
+    },
     "/v1/admin/extension-publications": {
       "get": {
         "operationId": "getV1AdminExtensionPublications",
@@ -3824,6 +3980,100 @@
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/suspend"
       }
     },
+    "/v1/admin/users/{accountID}/sync-licence": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDSyncLicence",
+        "summary": "POST admin grant sync licence",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminGrantSyncLicence",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/sync-licence"
+      },
+      "delete": {
+        "operationId": "deleteV1AdminUsersAccountIDSyncLicence",
+        "summary": "DELETE admin end sync licence",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminEndSyncLicence",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/sync-licence"
+      }
+    },
     "/v1/auth/csrf": {
       "get": {
         "operationId": "getV1AuthCsrf",
@@ -4233,6 +4483,40 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "registrationStatus",
         "x-sesame-registration-pattern": "/v1/auth/registration"
+      }
+    },
+    "/v1/billing/stripe/webhook": {
+      "post": {
+        "operationId": "postV1BillingStripeWebhook",
+        "summary": "POST stripe webhook",
+        "tags": [
+          "billing-provider"
+        ],
+        "security": [
+          {
+            "stripeSignature": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "provider-signature",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "stripeWebhook",
+        "x-sesame-registration-pattern": "/v1/billing/stripe/webhook"
       }
     },
     "/v1/capabilities": {
@@ -4903,6 +5187,46 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "replyToSupportAccess",
         "x-sesame-registration-pattern": "/v1/support/access/reply"
+      }
+    },
+    "/v1/support/diagnostics": {
+      "post": {
+        "operationId": "postV1SupportDiagnostics",
+        "summary": "POST create diagnostics report",
+        "tags": [
+          "public"
+        ],
+        "security": [
+          {
+            "desktopToken": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          },
+          {}
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "desktop-token-or-browser-session-csrf-or-anonymous",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "createDiagnosticsReport",
+        "x-sesame-registration-pattern": "/v1/support/diagnostics"
       }
     },
     "/v1/support/requests": {
@@ -5722,6 +6046,12 @@
         "in": "header",
         "name": "Authorization",
         "description": "Protected release-pipeline bearer credential."
+      },
+      "stripeSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Stripe-Signature",
+        "description": "HMAC SHA-256 over the timestamp and the raw body with the endpoint secret, checked before the body is parsed."
       }
     },
     "schemas": {
@@ -5755,8 +6085,9 @@
   "x-sesame-generated-from": [
     "internal/httpapi/server.go",
     "internal/httpapi/admin_auth.go",
-    "internal/httpapi/sync_routes.go"
+    "internal/httpapi/sync_routes.go",
+    "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 142
+  "x-sesame-operation-count": 150
 }

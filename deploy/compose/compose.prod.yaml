@@ -93,6 +93,14 @@ services:
       # The Chrome Web Store id of the published extension. Empty keeps the
       # store address out of GET /v1/extensions.
       SESAME_CHROME_EXTENSION_ID: ${SESAME_CHROME_EXTENSION_ID:-}
+      # Billing stays off while the key is empty. A live key also needs
+      # SESAME_BILLING_LIVE set to the phrase in DEPLOYMENT.md.
+      SESAME_STRIPE_SECRET_KEY: ${SESAME_STRIPE_SECRET_KEY:-}
+      SESAME_STRIPE_WEBHOOK_SECRET: ${SESAME_STRIPE_WEBHOOK_SECRET:-}
+      SESAME_STRIPE_PRICE_MONTHLY: ${SESAME_STRIPE_PRICE_MONTHLY:-}
+      SESAME_STRIPE_PRICE_YEARLY: ${SESAME_STRIPE_PRICE_YEARLY:-}
+      SESAME_BILLING_LIVE: ${SESAME_BILLING_LIVE:-}
+      SESAME_STRIPE_RETIRED_PRICES: ${SESAME_STRIPE_RETIRED_PRICES:-}
       DATABASE_URL: postgres://sesame_app:${SESAME_DATABASE_APP_PASSWORD:?set in the env file}@db:5432/sesame?sslmode=disable
       GOMEMLIMIT: 800MiB
     extra_hosts:

@@ -5,6 +5,7 @@ type Plan struct {
 	Name        string   `json:"name"`
 	Price       string   `json:"price"`
 	AnnualPrice string   `json:"annualPrice,omitempty"`
+	Currency    string   `json:"currency"`
 	Billing     string   `json:"billing"`
 	Available   bool     `json:"available"`
 	Description string   `json:"description"`
@@ -14,12 +15,12 @@ type Plan struct {
 func Plans() []Plan {
 	return []Plan{
 		{
-			ID: "free", Name: "Sesame", Price: "0", Billing: "none", Available: true,
+			ID: "free", Name: "Sesame", Price: "0", Currency: "EUR", Billing: "none", Available: true,
 			Description: "The whole app, open source under the AGPL. There is no paid version.",
 			Includes:    []string{"Encrypted local vault", "Import from 15 formats", "Nine item types", "2FA codes and recovery details", "Windows Hello and PIN unlock", "Backup, restore, and export", "Sync with your own server"},
 		},
 		{
-			ID: "sync", Name: "Sesame Sync", Price: "1.00", AnnualPrice: "10.00", Billing: "monthly", Available: false,
+			ID: "sync", Name: "Sesame Sync", Price: "1.00", AnnualPrice: "10.00", Currency: "EUR", Billing: "monthly", Available: false,
 			Description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
 			Includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review", "Local access if you cancel"},
 		},

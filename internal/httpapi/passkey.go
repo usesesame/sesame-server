@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -145,14 +146,17 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 	}
 
 	var matchedAccountID string
+	var lookupErr error
 	handler := func(_, userHandle []byte) (webauthn.User, error) {
 		accountID := accounts.AccountIDForHandle(userHandle)
 		user, _, err := a.config.Accounts.FindByID(request.Context(), accountID)
 		if err != nil {
+			lookupErr = err
 			return nil, err
 		}
 		credentials, err := store.CredentialsForAccount(request.Context(), accountID)
 		if err != nil {
+			lookupErr = err
 			return nil, err
 		}
 		for index := range credentials {
@@ -168,6 +172,10 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 
 	request.Body = http.MaxBytesReader(response, request.Body, maxPasskeyBodyBytes)
 	credential, err := wa.FinishDiscoverableLogin(handler, session, request)
+	if lookupErr != nil && !errors.Is(lookupErr, accounts.ErrNotFound) {
+		writeLookupUnavailable(response, request, lookupErr)
+		return
+	}
 	if err != nil || matchedAccountID == "" {
 		writeError(response, http.StatusUnauthorized, "passkey_login_failed", "That passkey could not be verified.")
 		return
@@ -187,8 +195,12 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 	}
 
 	user, _, err := a.config.Accounts.FindByID(request.Context(), matchedAccountID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "passkey_login_failed", "That passkey could not be verified.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	if user.Suspended {

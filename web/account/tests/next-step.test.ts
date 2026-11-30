@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { nextStep, type NextStepInput } from '../src/lib/next-step'
+import { attemptTime, nextStep, verificationEmailSentence, type NextStepInput } from '../src/lib/next-step'
 
 const ready: NextStepInput = {
   email: 'tester@example.invalid',
@@ -43,4 +43,39 @@ test('an account that already has a desktop has nothing left to do', () => {
 
 test('an unverified address wins over every other step', () => {
   expect(nextStep({ ...ready, emailVerified: false, betaGranted: false, desktopLinkReady: false })?.id).toBe('verify-email')
+})
+
+const at = (iso: string) => `at ${iso.slice(11, 16)}`
+
+test('each verification mail state reads as a plain sentence with the address', () => {
+  const email = 'ada@example.test'
+  expect(verificationEmailSentence(email, { state: 'sent', lastAttemptAt: '2026-11-21T14:02:00Z' }, at))
+    .toBe('We sent the link to ada@example.test at 14:02. It can take a few minutes.')
+  expect(verificationEmailSentence(email, { state: 'waiting' }, at))
+    .toBe('We are sending the link to ada@example.test now. It can take a few minutes.')
+  expect(verificationEmailSentence(email, { state: 'delayed', lastAttemptAt: '2026-11-21T14:05:00Z' }, at))
+    .toBe('Sending the link to ada@example.test did not work at 14:05, and we will try again on our own. You can also send a new one.')
+  expect(verificationEmailSentence(email, { state: 'failed', lastAttemptAt: '2026-11-21T14:05:00Z' }, at))
+    .toBe('We could not deliver the link to ada@example.test. Check the address is right, then send it again.')
+  expect(verificationEmailSentence(email, { state: 'none' }, at))
+    .toBe('No link has been sent to ada@example.test yet. Send one to verify your email.')
+})
+
+test('a state the portal could not read falls back to the general instruction', () => {
+  expect(verificationEmailSentence('ada@example.test', undefined))
+    .toBe('Open the link we sent to ada@example.test to unlock linking a desktop. It may take a few minutes to arrive.')
+})
+
+test('the verify step uses the state sentence and keeps one action', () => {
+  const step = nextStep({ ...ready, email: 'ada@example.test', emailVerified: false, verificationEmail: { state: 'failed' } })
+  expect(step?.body).toBe('We could not deliver the link to ada@example.test. Check the address is right, then send it again.')
+  expect(step?.action).toEqual({ kind: 'verify-email', label: 'Send verification email' })
+  expect(step?.secondary).toBeUndefined()
+})
+
+test('the attempt time names the day only when it was not today', () => {
+  const now = new Date('2026-11-21T18:00:00Z')
+  const options = { locale: 'en-GB', timeZone: 'UTC' }
+  expect(attemptTime('2026-11-21T14:02:00Z', now, options)).toBe('at 14:02')
+  expect(attemptTime('2026-11-20T09:30:00Z', now, options)).toBe('on 20 Nov at 09:30')
 })

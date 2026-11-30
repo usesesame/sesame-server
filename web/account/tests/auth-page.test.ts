@@ -324,3 +324,17 @@ test('the sign-in form keeps the browser checks', async () => {
   const form = screen.getByRole('button', { name: 'Sign in' }).closest('form') as HTMLFormElement
   expect(form.noValidate).toBe(false)
 })
+
+test('the sign-up confirmation says what to do if no link arrives', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue(undefined)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code')
+  const user = userEvent.setup()
+  await fillRegistration(user, 'INVITE-TEST')
+  await user.click(screen.getByRole('checkbox'))
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  expect(await screen.findByText('Check your email')).toBeTruthy()
+  expect(screen.getByText(/If nothing arrives in a few minutes, sign in and send the link again\./)).toBeTruthy()
+  expect(screen.queryByText(/could not send/i)).toBeNull()
+})

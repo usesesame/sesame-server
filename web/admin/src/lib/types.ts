@@ -1,7 +1,8 @@
 export type Role = 'super' | 'support' | 'ops' | 'billing' | 'readonly'
-export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'support:manage' | 'support:read'
+export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'support:manage' | 'support:read' | 'diagnostics:read'
 export type AdminAccount = { id: string; email: string; role: Role; mfaVerified: boolean; suspended: boolean; createdAt: string; lastLoginAt?: string; permissions: Permission[] }
-export type User = { id: string; email: string; emailVerified: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[] }
+export type User = { id: string; email: string; emailVerified: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[] }
+export type SyncLicence = { id: string; product: string; source: 'manual' | 'billing'; status: 'pending' | 'active' | 'grace_period' | 'expired' | 'revoked'; issuedAt: string; expiresAt?: string; graceEndsAt?: string }
 export type Session = { id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string }
 export type Device = { id: string; name: string; connectedAt: string; expiresAt: string }
 export type Flag = { key: string; value: string; updatedAt: string }
@@ -79,5 +80,13 @@ export type SavedReply = {
 }
 
 export type TicketDetail = TicketSummary & {
-  accountId?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
+  accountId?: string; diagnosticReportCode?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
+}
+
+export type DiagnosticsEvent = { timestamp: number; session: string; operation: string; code: string; level: 'error' | 'warn' | 'info'; crashSite?: string }
+
+export type DiagnosticsReport = {
+  reportCode: string; tiedBy: 'desktop' | 'session' | 'none'; accountId?: string; accountEmail?: string; deviceId?: string
+  appVersion: string; platform: 'linux' | 'windows' | 'macos'; syncState?: string; droppedLines: number
+  events: DiagnosticsEvent[]; createdAt: string; expiresAt: string
 }

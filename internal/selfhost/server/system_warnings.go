@@ -12,6 +12,7 @@ const (
 	warningCodeBackup        = "backup"
 	warningCodeForwarding    = "forwarding"
 	warningCodeOrigin        = "origin"
+	warningCodeStorage       = "storage"
 
 	staleBackupText = "No backup has been made in over twice the configured interval."
 )
@@ -32,6 +33,12 @@ func (s *server) systemWarnings(info selfhost.SystemInfo, report selfhost.AuditR
 			reason = "The audit log chain breaks at entry " + strconv.FormatInt(report.FirstBreak.Seq, 10) + ": " + report.FirstBreak.Reason + "."
 		}
 		warnings = append(warnings, systemWarning{code: warningCodeAudit, text: reason})
+	}
+	if info.StorageFullOnWrite {
+		warnings = append(warnings, systemWarning{code: warningCodeStorage, text: "The server could not write to its database because the disk is full."})
+	}
+	if info.StorageFullOnBackup {
+		warnings = append(warnings, systemWarning{code: warningCodeStorage, text: "The last backup failed because the disk is full."})
 	}
 	switch classifyBackup(info.LastBackupAt, s.now(), s.cfg.BackupInterval) {
 	case backupMissing:

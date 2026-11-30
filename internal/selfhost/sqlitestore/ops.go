@@ -90,6 +90,7 @@ func (s *Store) System(ctx context.Context) (selfhost.SystemInfo, error) {
 		return selfhost.SystemInfo{}, err
 	}
 	info.LastBackupAt = optionalTime(lastBackup)
+	info.StorageFullOnWrite, info.StorageFullOnBackup = s.fullDiskState(info.LastBackupAt)
 	return info, nil
 }
 
@@ -217,6 +218,7 @@ func finishBackup(partial, destination, directory string) error {
 }
 
 func (s *Store) RecordBackup(ctx context.Context, at time.Time) error {
+	s.RecordBackupFailure(nil)
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE instance SET last_backup_at = ? WHERE singleton = 1`, at.UTC().Unix())
 		return err

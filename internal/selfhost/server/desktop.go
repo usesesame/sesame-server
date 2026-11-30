@@ -117,6 +117,9 @@ func (s *server) desktopLink(w http.ResponseWriter, r *http.Request) {
 	}
 	issued, err := s.cfg.Store.RedeemPairing(r.Context(), selfhost.RedeemInput{Code: input.Code, DeviceName: deviceName})
 	if err != nil {
+		if s.answeredStorageFull(w, r, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, selfhost.ErrPairingInvalid), errors.Is(err, selfhost.ErrNotFound):
 			writeError(w, http.StatusUnauthorized, "invalid_desktop_link", "This desktop link code is invalid or has expired.")
@@ -174,6 +177,9 @@ func (s *server) desktopHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	device, err := s.cfg.Store.Heartbeat(r.Context(), token, meta)
 	if err != nil {
+		if s.answeredStorageFull(w, r, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, selfhost.ErrDeviceInvalid), errors.Is(err, selfhost.ErrNotFound):
 			writeError(w, http.StatusUnauthorized, "not_authenticated", "This desktop is no longer linked.")
@@ -212,6 +218,9 @@ func (s *server) desktopDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.cfg.Store.Disconnect(r.Context(), token); err != nil && !errors.Is(err, selfhost.ErrDeviceInvalid) && !errors.Is(err, selfhost.ErrNotFound) {
+		if s.answeredStorageFull(w, r, err) {
+			return
+		}
 		requestLog(r.Context()).Error("Sesame server desktop disconnect failed", "error", err)
 		writeError(w, http.StatusServiceUnavailable, "desktop_link_unavailable", "Desktop unlinking is temporarily unavailable.")
 		return

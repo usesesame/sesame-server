@@ -60,6 +60,8 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/suspend", a.adminUserAction("suspend", false))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/sessions", a.adminUserAction("sessions", false))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/devices/{deviceID}", a.adminUserAction("devices", false))
+	a.route(mux, admin, "POST /v1/admin/users/{accountID}/sync-licence", a.adminGrantSyncLicence)
+	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/sync-licence", a.adminEndSyncLicence)
 	a.route(mux, admin, "GET /v1/admin/flags", a.adminFlags)
 	a.route(mux, admin, "PATCH /v1/admin/flags/{key}", a.adminFlag)
 	a.projectRoute(mux, admin, "GET /v1/admin/releases", a.adminReleases)
@@ -83,6 +85,7 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "GET /v1/admin/system/config", a.adminSystemConfig)
 	a.route(mux, admin, "GET /v1/admin/support", a.adminSupportTickets)
 	a.route(mux, admin, "GET /v1/admin/support/assignees", a.adminSupportAssignees)
+	a.route(mux, admin, "GET /v1/admin/diagnostics/{code}", a.adminSupportDiagnosticsReport)
 	a.route(mux, admin, "GET /v1/admin/support/{ticketID}", a.adminSupportTicketView)
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/reply", a.adminSupportTicketAction("reply"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/notes", a.adminSupportTicketAction("notes"))
@@ -167,11 +170,15 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	admin, passwordHash, secret, lastUsedCounter, err := store.FindByEmail(request.Context(), email)
+	if err != nil && !errors.Is(err, adminstore.ErrNotFound) && !errors.Is(err, adminstore.ErrSecretUnreadable) {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
 	if err != nil {
 		// The response stays identical so it reveals nothing about whether the email exists.
 		if !errors.Is(err, adminstore.ErrNotFound) {
 			requestLog(request.Context()).Warn("admin sign-in could not read the account",
-				"reason", "the stored MFA secret did not decrypt, or the admin database is unreachable",
+				"reason", "the stored MFA secret did not decrypt",
 				"error", err)
 		}
 		if !spendDummyPassword(response, request) {
@@ -295,6 +302,10 @@ func (a *api) adminSessionForRequest(response http.ResponseWriter, request *http
 	}
 	tokenHash := adminstore.HashToken(cookie.Value)
 	account, authenticatedAt, err := store.AccountBySession(request.Context(), tokenHash)
+	if err != nil && !errors.Is(err, adminstore.ErrNotFound) {
+		writeLookupUnavailable(response, request, err)
+		return adminstore.Account{}, nil, time.Time{}, false
+	}
 	if err != nil {
 		a.clearAdminSessionCookie(response)
 		writeError(response, http.StatusUnauthorized, "admin_not_authenticated", "The admin session is invalid or expired.")

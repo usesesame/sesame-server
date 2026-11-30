@@ -552,6 +552,9 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 	`); err != nil {
 		return err
 	}
+	if _, err := s.PurgeExpiredDiagnosticsReports(ctx, time.Now()); err != nil {
+		return err
+	}
 	return purgeSupportHistory(ctx, s.db)
 }
 

@@ -75,8 +75,9 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 		category = "general"
 	}
 	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open')
+		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open',
+			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()))
 	`, id, owner, input.Email, input.Subject, input.Message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID); err != nil {
 		return "", err
 	}
