@@ -76,3 +76,25 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 	}
 	return SyncAccess{Denial: SyncDeniedNoPlan}, nil
 }
+
+func (s *PostgresStore) GrantedSyncLicence(ctx context.Context, accountID string) (bool, *time.Time, error) {
+	var expires sql.NullTime
+	err := s.db.QueryRowContext(ctx, `
+		SELECT expires_at FROM sesame_licences
+		WHERE account_id = $1 AND product = $2 AND source <> 'billing'
+			AND status = 'active' AND (expires_at IS NULL OR expires_at > $3)
+		ORDER BY expires_at DESC NULLS FIRST
+		LIMIT 1
+	`, accountID, SyncProduct, time.Now().UTC()).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	if !expires.Valid {
+		return true, nil, nil
+	}
+	value := expires.Time.UTC()
+	return true, &value, nil
+}

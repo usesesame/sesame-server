@@ -4549,6 +4549,40 @@
         "x-sesame-registration-pattern": "/v1/capabilities"
       }
     },
+    "/v1/desktop/account": {
+      "get": {
+        "operationId": "getV1DesktopAccount",
+        "summary": "GET desktop account",
+        "tags": [
+          "desktop"
+        ],
+        "security": [
+          {
+            "desktopToken": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "desktop-token",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "desktopAccount",
+        "x-sesame-registration-pattern": "/v1/desktop/account"
+      }
+    },
     "/v1/desktop/config": {
       "get": {
         "operationId": "getV1DesktopConfig",
@@ -6089,5 +6123,5 @@
     "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 150
+  "x-sesame-operation-count": 151
 }

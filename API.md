@@ -435,6 +435,11 @@ recorded in the account activity log without the raw ticket or artifact object k
   records runtime details for the calling device and returns `{device}`.
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
+- `GET /v1/desktop/account` returns
+  `{email,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the linked
+  account on the hosted service only. `state` is `included`, `active`,
+  `payment_due`, `email_unverified`, `ended` or `none`, and it follows the same
+  check that hosted Sync uses. The other fields appear only when they apply.
 - `DELETE /v1/desktop/connection` revokes the connection from the desktop.
 - `GET /v1/account/devices` returns `{devices:[...]}`.
 - `PATCH /v1/account/devices/{deviceId}` with `{deviceName}` returns `204` and
