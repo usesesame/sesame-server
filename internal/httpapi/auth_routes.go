@@ -146,6 +146,10 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
+	if err != nil && !errors.Is(err, accounts.ErrNotFound) {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
 	if err != nil {
 		if !spendDummyPassword(response, request) {
 			return
@@ -224,8 +228,12 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your current password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.CurrentPassword)
@@ -342,8 +350,12 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
-	if err != nil {
+	if errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
+		return
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.Password)

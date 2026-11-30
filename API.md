@@ -35,13 +35,29 @@ an email change. The identity is peppered and hashed before it becomes a
 limiter key. Exceeding a budget returns `429 too_many_attempts` with
 `Retry-After`, except for password recovery, which keeps answering `202` so the
 status code cannot reveal whether an address holds an account or recent
-activity.
+activity. When the limiter itself cannot be checked, the route answers
+`503 rate_limit_unavailable` with `Retry-After`.
 
 Password checks share a small number of hashing slots. When every slot stays
 busy for 2 seconds, a route that checks or sets a password answers
 `503 password_check_busy` with `Retry-After: 2` instead of judging the
 password, and a client should retry after that delay. That answer never means
 the password was wrong.
+
+When the account store cannot be read, sign-in, the session check, a password
+confirmation, passkey sign-in, admin sign-in and the admin session check answer
+`503 service_unavailable` with
+`Retry-After` and the message "Sesame cannot check that right now. Try again
+shortly." instead of a `401`. A wrong password and an account or session that
+does not exist still get the `401` answer. Every budget above is spent before
+the lookup, and the answer is the same whether or not the email has an account.
+
+A request that fails inside the server before any part of the answer was sent
+answers `500 internal_error` with a fixed message, and that answer is never
+cached. When part of the answer was already sent, the server closes the
+connection instead. The log line names the route pattern, the request ID, the
+kind of failure and the function, file and line where it happened, and never
+its details.
 
 ## Deployment profiles
 
@@ -87,8 +103,11 @@ unverifiable configuration fails closed for desktop linking, downloads,
 updater use, and Sync. The API also enforces the linking and download flags.
 
 Unauthenticated requests return `not_authenticated`; an invalid or expired
-session cookie returns `session_expired`. Both use `401`. The distinct codes let
-the website clear only the stale signed-in state.
+session cookie returns `session_expired` and clears the cookie. Both use `401`.
+The distinct codes let the website clear only the stale signed-in state. When
+the session cannot be checked because the account store is unavailable, the API
+answers `503 service_unavailable` with `Retry-After` and leaves the cookie in
+place.
 
 ## Health
 
