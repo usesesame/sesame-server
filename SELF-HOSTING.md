@@ -54,11 +54,14 @@ To connect a desktop:
 
 1. Open Pairing, choose yourself or a member and optionally name the device.
 2. Copy the link. It is shown once, works once and expires after 10 minutes.
-3. In the desktop app, open Settings, choose to connect to your own server and paste the whole link.
+3. In the desktop app, open Settings and then Sync, paste the whole link under Your own server and choose Check server.
+4. Compare the fingerprint the app shows with the one in the console, then choose Pair with this server.
+
+Each desktop needs its own pairing link, so create a new one for every device. Create it for the same person each time, because each synced vault belongs to one person, and a desktop paired for someone else cannot join it.
 
 A pairing link looks like `https://your-server/pair#code=...&fp=...`. The `fp` part is the fingerprint of the server's signing key, and the Settings page in the console shows the same fingerprint so you can compare them.
 
-Pairing a device, revoking one or removing a member asks for your password and a code again unless you signed in within the last 10 minutes. A revoked device is refused at its next request. A device token lasts 90 days from pairing and is not extended by use, so after 90 days the desktop has to be paired again.
+Pairing a device, revoking one or removing a member asks for your password and a code again unless you signed in within the last 10 minutes. A revoked device is refused at its next request. A device token lasts 90 days. When a desktop uses it with less than 60 days left, the server extends it to 90 days from that day. So a desktop that stays away from the server for between 60 and 90 days, depending on when its token was last extended, has to be paired again.
 
 ## Network and HTTPS
 
@@ -430,13 +433,13 @@ It prints a new setup link for that owner, which works once for 24 hours. It als
 
 Sync has not had an independent security review, so keep backups while you use it.
 
-To turn it on, open Settings in the console, confirm your password and code and switch on Sync. Each person then decides on their own desktop whether to use it. While Sync is off, the server refuses every Sync request.
+To turn it on, open Sync in the console and choose Turn on Sync. The console asks for your password and a code unless you signed in within the last 10 minutes. Each person then decides on their own desktop whether to use it. On their first paired desktop they open Settings, then Sync, and choose Start a new synced vault. While Sync is off, the server refuses every Sync request.
 
 The server learns how many devices a person has, when they sync and how large their encrypted vault is. It never sees a vault key, a password, a recovery kit or a device name, because device names are encrypted with the vault key.
 
 The server can refuse or delay service, or serve an older copy. A desktop notices an older copy because it remembers the newest version it applied, and it notices a split history because every version names the one before it and every change to the device list is signed by a device already on it.
 
-A new device joins with a one-time code shown on a device that already syncs. The two devices run a password-based key exchange through the server, which never learns the code. So an owner who creates pairing links for a member still cannot add a device to that member's vault.
+A new device joins with a one-time code shown on a device that already syncs. First pair the new desktop with its own pairing link, created for the same person. On the device that already syncs, open Settings, then Sync, and choose Add a device, which shows a 10 character code for 10 minutes. On the new device, choose Join with a code and type it with that device's master password. The two devices run a password-based key exchange through the server, which never learns the code. So an owner who creates pairing links for a member still cannot add a device to that member's vault.
 
 The console shows, for each person, whether a synced vault exists, how many devices it has, its latest version and its size. An owner can reset a person's synced vault, which deletes the stored ciphertext and history and is written to the audit log. The console cannot approve a device, read a name or open a vault.
 
@@ -472,7 +475,7 @@ The hosted service has accounts with email addresses. A self-hosted server has o
 - Nobody gets an email when a device is paired. The audit log and the Devices page record it, but someone has to look.
 - A signed-in owner session can read the console, and for the first 10 minutes it can also pair a device without asking again. After that, pairing, revoking and removing members ask for the password and a code. A session lasts up to 12 hours.
 - Whoever controls the host controls the server. Anyone who can run commands as the server's user or read the data directory can reset an owner, approve a restore that keeps any owner or device, or copy the secrets and the database.
-- Device tokens are not bound to hardware. A token copied from a desktop works from any machine until it is revoked or expires after 90 days.
+- Device tokens are not bound to hardware. A token copied from a desktop works from any machine until it is revoked, or until it goes between 60 and 90 days without use.
 
 Keep the owner list short, and check the Devices page now and then for devices you do not recognise.
 
