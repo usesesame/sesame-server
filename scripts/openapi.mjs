@@ -135,6 +135,13 @@ function authFor(path, method) {
     }
     return ['browser-csrf', [{ browserCsrfCookie: [], browserCsrfHeader: [] }]]
   }
+  if (path === '/v1/support/diagnostics') {
+    return ['desktop-token-or-browser-session-csrf-or-anonymous', [
+      { desktopToken: [] },
+      { browserSession: [], browserCsrfCookie: [], browserCsrfHeader: [] },
+      {},
+    ]]
+  }
   if (path === '/v1/support/requests' || path.startsWith('/v1/support/access')) {
     return ['browser-csrf', [{ browserCsrfCookie: [], browserCsrfHeader: [] }]]
   }

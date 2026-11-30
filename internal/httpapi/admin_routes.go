@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -51,7 +54,8 @@ func pagination(request *http.Request) (int, int) {
 }
 
 func (a *api) adminUsers(response http.ResponseWriter, request *http.Request) {
-	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionUsersRead); !ok {
+	actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionUsersRead)
+	if !ok {
 		return
 	}
 	page, size := pagination(request)
@@ -60,9 +64,9 @@ func (a *api) adminUsers(response http.ResponseWriter, request *http.Request) {
 		writeError(response, http.StatusBadRequest, "invalid_user_search", "The user search is too long.")
 		return
 	}
-	users, total, err := a.config.Admin.Users(request.Context(), query, page, size)
+	users, total, err := a.config.Admin.SearchUsers(request.Context(), actor, query, a.adminSearchTermKey(query), page, size, a.adminIPHash(request))
 	if err != nil {
-		adminStoreError(response, err)
+		adminReadError(response, err)
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"users": users, "page": page, "size": size, "total": total})
@@ -74,12 +78,13 @@ func (a *api) adminUserView(response http.ResponseWriter, request *http.Request)
 		a.notFound(response, request)
 		return
 	}
-	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionUsersRead); !ok {
+	actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionUsersRead)
+	if !ok {
 		return
 	}
-	user, err := a.config.Admin.User(request.Context(), accountID)
+	user, err := a.config.Admin.ReadUser(request.Context(), actor, accountID, a.adminIPHash(request))
 	if err != nil {
-		adminStoreError(response, err)
+		adminReadError(response, err)
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})
@@ -648,9 +653,9 @@ func (a *api) adminSupportTickets(response http.ResponseWriter, request *http.Re
 		writeError(response, http.StatusBadRequest, "invalid_ticket_filter", "The assignment filter is too long.")
 		return
 	}
-	tickets, total, err := a.config.Admin.Tickets(request.Context(), filter, page, size)
+	tickets, total, err := a.config.Admin.SearchTickets(request.Context(), actor, filter, a.adminSearchTermKey(filter.Query), page, size, a.adminIPHash(request))
 	if err != nil {
-		adminStoreError(response, err)
+		adminReadError(response, err)
 		return
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"tickets": tickets, "page": page, "size": size, "total": total})
@@ -670,13 +675,44 @@ func (a *api) adminSupportTicketView(response http.ResponseWriter, request *http
 		writeError(response, http.StatusForbidden, "admin_forbidden", "Your admin role cannot view support tickets.")
 		return
 	}
-	ticket, err := a.config.Admin.Ticket(request.Context(), ticketID)
+	ticket, err := a.config.Admin.ReadTicket(request.Context(), actor, ticketID, a.adminIPHash(request))
 	if err != nil {
-		adminStoreError(response, err)
+		adminReadError(response, err)
 		return
 	}
 	a.enrichSupportDelivery(request.Context(), &ticket)
 	writeJSON(response, http.StatusOK, map[string]any{"ticket": ticket, "mail": a.supportMailState()})
+}
+
+func (a *api) adminSupportDiagnosticsReport(response http.ResponseWriter, request *http.Request) {
+	actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionDiagnosticsRead)
+	if !ok {
+		return
+	}
+	report, err := a.config.Admin.ReadDiagnosticsReport(request.Context(), actor, request.PathValue("code"), a.adminIPHash(request))
+	if err != nil {
+		adminReadError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"report": report})
+}
+
+func (a *api) adminSearchTermKey(term string) string {
+	normalized := strings.ToLower(strings.TrimSpace(term))
+	if normalized == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(a.config.AdminIPPepper))
+	mac.Write([]byte("sesame-admin-search-term-v1\x00" + normalized))
+	return hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+func adminReadError(response http.ResponseWriter, err error) {
+	if errors.Is(err, adminstore.ErrNotFound) {
+		writeError(response, http.StatusNotFound, "admin_record_not_found", "That record does not exist.")
+		return
+	}
+	writeTemporarilyUnavailable(response, "admin_read_unavailable", "The record could not be read and audited, so nothing was shown. Try again shortly.")
 }
 
 func (a *api) adminSupportTicketAction(action string) http.HandlerFunc {

@@ -24,17 +24,18 @@ func ValidRole(role Role) bool {
 type Permission string
 
 const (
-	PermissionUsersRead     Permission = "users:read"
-	PermissionUsersManage   Permission = "users:manage"
-	PermissionUsersDelete   Permission = "users:delete"
-	PermissionFlagsManage   Permission = "flags:manage"
-	PermissionReleaseWrite  Permission = "releases:write"
-	PermissionPlansWrite    Permission = "plans:write"
-	PermissionAdminsManage  Permission = "admins:manage"
-	PermissionAuditAll      Permission = "audit:all"
-	PermissionSystemRead    Permission = "system:read"
-	PermissionSupportManage Permission = "support:manage"
-	PermissionSupportRead   Permission = "support:read"
+	PermissionUsersRead       Permission = "users:read"
+	PermissionUsersManage     Permission = "users:manage"
+	PermissionUsersDelete     Permission = "users:delete"
+	PermissionFlagsManage     Permission = "flags:manage"
+	PermissionReleaseWrite    Permission = "releases:write"
+	PermissionPlansWrite      Permission = "plans:write"
+	PermissionAdminsManage    Permission = "admins:manage"
+	PermissionAuditAll        Permission = "audit:all"
+	PermissionSystemRead      Permission = "system:read"
+	PermissionSupportManage   Permission = "support:manage"
+	PermissionSupportRead     Permission = "support:read"
+	PermissionDiagnosticsRead Permission = "diagnostics:read"
 )
 
 func Allowed(role Role, permission Permission) bool {
@@ -58,6 +59,8 @@ func Allowed(role Role, permission Permission) bool {
 		return role == RoleSupport
 	case PermissionSupportRead:
 		return role == RoleSupport || role == RoleReadonly
+	case PermissionDiagnosticsRead:
+		return role == RoleSupport
 	case PermissionUsersDelete, PermissionAdminsManage:
 		return role == RoleSuper
 	default:
@@ -66,8 +69,8 @@ func Allowed(role Role, permission Permission) bool {
 }
 
 func EffectivePermissions(role Role) []Permission {
-	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead}))
-	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead} {
+	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
+	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
 		if Allowed(role, permission) {
 			permissions = append(permissions, permission)
 		}
@@ -413,10 +416,11 @@ type SavedReply struct {
 
 type TicketDetail struct {
 	TicketSummary
-	AccountID     string          `json:"accountId,omitempty"`
-	LinkedDevices []Device        `json:"linkedDevices,omitempty"`
-	Messages      []TicketMessage `json:"messages"`
-	Notes         []TicketNote    `json:"notes"`
+	AccountID            string          `json:"accountId,omitempty"`
+	DiagnosticReportCode string          `json:"diagnosticReportCode,omitempty"`
+	LinkedDevices        []Device        `json:"linkedDevices,omitempty"`
+	Messages             []TicketMessage `json:"messages"`
+	Notes                []TicketNote    `json:"notes"`
 }
 
 type TicketListFilter struct {

@@ -7,8 +7,9 @@
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import { REGISTRATION_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
-  import type { AdminAccount, AuditEntry, ChromeListingState, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
+  import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
   type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project' }
@@ -66,6 +67,8 @@
   let ticketQuery = ''
   let selectedTicket: TicketDetail | null = null
   let ticketMail: SupportMailState | null = null
+  let ticketReport: DiagnosticsReport | null = null
+  let ticketReportFailed = false
   let supportAnnouncement = ''
   let replyBody = ''
   let noteBody = ''
@@ -106,6 +109,7 @@
   $: canEditPlans = me?.role === 'super' || me?.role === 'billing'
   $: canSupport = me?.role === 'super' || me?.role === 'support'
   $: canViewSupport = canSupport || me?.role === 'readonly'
+  $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
   $: needs = overviewNeeds(overview, canViewSupport)
   $: figures = overviewFigures(overview)
 
@@ -309,8 +313,20 @@
       selectedTicket = result.ticket
       ticketMail = result.mail ?? null
       supportAnnouncement = 'Ticket details loaded.'
+      await loadTicketReport(result.ticket)
     } catch (reason) { showError(reason) }
   }
+
+  async function loadTicketReport(ticket: TicketDetail) {
+    const code = ticket.diagnosticReportCode
+    if (!code || !canReadDiagnostics) { ticketReport = null; ticketReportFailed = false; return }
+    if (ticketReport?.reportCode === code) return
+    ticketReport = null
+    ticketReportFailed = false
+    try { ticketReport = (await request<{ report: DiagnosticsReport }>(`/v1/admin/diagnostics/${encodeURIComponent(code)}`)).report } catch { ticketReportFailed = true }
+  }
+
+  function eventTime(seconds: number) { return date(new Date(seconds * 1000).toISOString()) }
 
   function activateTicketRow(event: KeyboardEvent, id: string) {
     if (event.key !== 'Enter' && event.key !== ' ') return
@@ -746,7 +762,7 @@
                 <p class="support-mail-state"><span>Requester receipt email: {ticketMail.deliveryConfigured ? 'on' : 'off, mail is not configured'}</span><span>Staff notification email: {ticketMail.staffNotifyConfigured ? 'on' : 'off'}</span></p>
               {/if}
               <dl>
-                <div><dt>Requester</dt><dd>{selectedTicket.email}</dd></div>
+                <div><dt>Requester</dt><dd><span>{selectedTicket.email}</span>{#if !selectedTicket.accountId}<small class="unverified">not verified</small>{/if}</dd></div>
                 <div><dt>Assigned to</dt><dd>{assigneeEmail(selectedTicket.assignedAdminId) || 'Unassigned'}</dd></div>
                 <div><dt>Category</dt><dd>{TICKET_CATEGORY_LABELS[selectedTicket.category]}</dd></div>
                 {#if selectedTicket.accountId}<div><dt>Account</dt><dd>{selectedTicket.linkedDevices?.length ? `Linked desktop: ${selectedTicket.linkedDevices.map((device) => device.name).join(', ')}` : 'Signed in, no desktop currently linked'}</dd></div>{:else}<div><dt>Account</dt><dd>Guest request</dd></div>{/if}
@@ -776,6 +792,43 @@
                   </select>
                 </div>
               {/if}
+              {#if selectedTicket.diagnosticReportCode}
+                <section class="ticket-report" aria-labelledby="ticket-report-title">
+                  <h3 id="ticket-report-title">Diagnostics report</h3>
+                  {#if !canReadDiagnostics}
+                    <p class="empty">A diagnostics report is linked, and your role cannot open it.</p>
+                  {:else if ticketReportFailed}
+                    <p class="empty">The diagnostics report could not be loaded.</p>
+                  {:else if ticketReport}
+                    <p class="report-tie">{reportTieSentence(ticketReport)}</p>
+                    {#if reportAccountMismatch(selectedTicket, ticketReport)}<p class="message error">{reportAccountMismatch(selectedTicket, ticketReport)}</p>{/if}
+                    <dl aria-label="Report details">
+                      <div><dt>Report code</dt><dd><code>{ticketReport.reportCode}</code></dd></div>
+                      <div><dt>App version</dt><dd>{ticketReport.appVersion}</dd></div>
+                      <div><dt>Platform</dt><dd>{reportPlatform(ticketReport)}</dd></div>
+                      {#if ticketReport.syncState}<div><dt>Sync state</dt><dd>{sentenceCase(ticketReport.syncState)}</dd></div>{/if}
+                      {#if ticketReport.droppedLines > 0}<div><dt>Log lines left out</dt><dd>{formatCount(ticketReport.droppedLines)}</dd></div>{/if}
+                      <div><dt>Sent</dt><dd>{date(ticketReport.createdAt)}</dd></div>
+                      <div><dt>Deleted after</dt><dd>{date(ticketReport.expiresAt)}</dd></div>
+                    </dl>
+                    {#if ticketReport.events.length === 0}
+                      <p class="empty">The report holds no events.</p>
+                    {:else}
+                      <h4 id="ticket-report-counts">Events by code</h4>
+                      <ul class="report-counts" aria-labelledby="ticket-report-counts">
+                        {#each reportCodeCounts(ticketReport.events) as [code, count] (code)}<li><code>{code}</code> <span>{formatCount(count)}</span></li>{/each}
+                      </ul>
+                      <h4 id="ticket-report-events">Events, newest first</h4>
+                      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                      <ol class="report-events" aria-labelledby="ticket-report-events" tabindex="0">
+                        {#each reportEventsNewestFirst(ticketReport.events) as event, index (index)}
+                          <li data-level={event.level}><strong>{event.code}</strong><small><span>{event.operation}</span> · <span>{sentenceCase(event.level)}</span> · <span>{eventTime(event.timestamp)}</span> · <span>Session {event.session}</span>{#if event.crashSite}<span class="crash-site">Crash site {event.crashSite}</span>{/if}</small></li>
+                        {/each}
+                      </ol>
+                    {/if}
+                  {/if}
+                </section>
+              {/if}
               <h3>Conversation</h3>
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
               <div class="thread" role="region" aria-label="Conversation messages" tabindex="0">
@@ -795,6 +848,7 @@
                     </select>
                   {/if}
                   <textarea aria-label="Reply to user" bind:value={replyBody} placeholder="Reply to the user. Do not include passwords, codes, or vault data." maxlength="8000"></textarea>
+                  {#if !selectedTicket.accountId}<p class="reply-boundary">Account changes are made only through the person's own signed-in account or a confirmation sent to the address on file.</p>{/if}
                   <div class="reply-actions">
                     <span class="field-help">Visible in the signed-in support portal. An email is queued only when the account opted in to support replies.</span>
                     <button class="primary" onclick={sendReply} disabled={busy || !replyBody.trim()}>Post reply</button>

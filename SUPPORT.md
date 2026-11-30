@@ -50,6 +50,50 @@ This file records the current boundary and the remaining release work.
 - Settings has a "Sesame support" entry that opens the website support form in the system browser, prefilled with only short, user-reviewed fields (app version, a safe diagnostic code, browser-integration status, a safe request ID). No diagnostic file, raw error, vault record, or account token is sent.
 - The entry reflects the desktop's own account-link state (Settings > Connections > Sesame account, a separate feature from Sync): linked desktops are told to sign in to the website in the same browser to keep replies with that account; unlinked desktops are told to sign in first if they want a history. The desktop does not know the linked account's email, so it cannot prefill or claim a sign-in on the account's behalf.
 
+### Diagnostics reports
+
+- The API accepts a diagnostics report at `POST /v1/support/diagnostics` in the
+  fixed `sesame-diagnostics-v1` shape that [API.md](API.md#diagnostics-reports)
+  describes. It holds the app version, the platform, the Sync state name and
+  events made of a time, a session tag, an operation, a code, a level and an
+  optional crash site number. It takes no file.
+- The operation and code are short lowercase names of up to 48 characters,
+  and the server cannot check them against the app's own lists, so a sender
+  can still put a few words of its choosing there. What the server checks is
+  each value's pattern, the length limits, a JSON body of at most 256 KiB in
+  UTF-8 with no repeated or differently cased keys, and the support intake's
+  secret patterns together with long hex runs and base32 runs that contain a
+  digit. It refuses the whole report on any failure and stores the values it
+  parsed, never the raw request. It keeps no client address, user agent or
+  token.
+- The answer is a report code such as `SD-7K2MQ-X9P4T`. It fits the
+  diagnostic code field of the support form, so a person can quote it in a
+  request and staff see the report beside the ticket.
+- A report from a linked desktop is tied to that desktop's account, and a
+  report sent from a signed-in portal session is tied to that account. Any
+  other report is anonymous. A desktop of a suspended account gets
+  `423 account_suspended`, but a suspended account's portal session counts
+  as no session, so a report sent with it is stored untied, the same way
+  support intake treats that session. A ticket never takes its account from
+  a report, because anyone can type a code.
+- An anonymous report holds at most 500 events. A network sends at most 10
+  anonymous reports a day, counted per /24 for IPv4 and per /56 for IPv6, and
+  the server keeps at most 1,000 anonymous reports that have not expired. Past
+  either limit it answers with the usual rate limit refusal and a
+  `Retry-After`. Tied reports are not counted against these limits.
+- An anonymous report is deleted 7 days after it arrives and a tied report
+  after 30 days, by the hourly maintenance run, and deleting an account
+  deletes its reports. Seven days covers the 3 business days the support form
+  promises for a first reply, and it keeps a flood of anonymous reports from
+  holding the ceiling for long. A report's own `expiresAt` answer says which
+  date applies. The diagnostic code typed into
+  a ticket stays in the ticket after the report is gone, and the audit rows
+  that record staff opening the report stay in the audit log. Nobody can read a report back
+  through the account portal or a desktop route, including the person who
+  sent it.
+- The desktop app does not send reports yet, so this route has no shipped
+  sender.
+
 ### Admin workspace
 
 - `super` and `support` administrators can list, filter, and inspect support requests.
@@ -94,6 +138,28 @@ This file records the current boundary and the remaining release work.
   focus is visible on the row, and the workspace announces loading, notices,
   and errors through an `aria-live` region.
 - Read-only and unrelated admin roles cannot mutate support data.
+- A ticket linked to a diagnostics report shows the report to `super` and
+  `support` administrators as plain rows: how it was tied, written as "Sent
+  from a linked desktop of account", "Sent from a signed-in session of
+  account" or "Not tied to an account", the app version, platform, Sync state,
+  a count of events by code, and the events newest first. When the report's
+  account is not the ticket's account, the ticket says so and calls the
+  report unconfirmed. On a guest ticket a tied report always carries a line
+  that the ticket's sender is not confirmed to be that account, even when the
+  typed email matches it. Other roles see
+  only that a report is linked.
+- A ticket that no session tied to an account marks its email "not verified",
+  and its reply area states that account changes are made only through the
+  person's own signed-in account or a confirmation sent to the address on
+  file.
+- Opening one ticket, one user or one diagnostics report writes an audit
+  entry. Listing users or tickets writes a `user.list` or `ticket.list` entry,
+  and a user or ticket search writes a `user.search` or `ticket.search` entry.
+  A search entry never stores the term. It holds a term key, the first 32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with `SESAME_ADMIN_IP_PEPPER`, so different searches write
+  different entries and the same term searched twice can be matched. The same
+  search by the same administrator with the same filters and page writes at
+  most one entry a minute. If an entry
+  cannot be written, nothing is shown.
 
 ### Database
 
@@ -111,6 +177,12 @@ This file records the current boundary and the remaining release work.
   SHA-256 token hash is stored, with the request id, the requester address, the
   expiry, and revocation timestamps. Rows cascade with the request, and the
   hourly purge removes expired and revoked links.
+- Migration `0056_diagnostics_reports.sql` adds the diagnostics report table.
+  Its checks hold each column to the same patterns the API applies, keep the
+  tie consistent with the account and device columns, and its rows cascade
+  with the account. It indexes expiry for the hourly purge and the anonymous
+  ceiling, and it adds the link from a support request to a report, which is
+  cleared when the report is deleted.
 - Ticket ownership is tied to the website account when the requester is signed in. A guest reference number is not an authentication credential.
 - Hourly maintenance deletes a closed request and its linked email outbox rows
   90 days after closure. Open, in-progress, and waiting requests are not deleted
@@ -131,7 +203,7 @@ instead of the raw outbox status, so a guest request, a turned-off account, and
 an unconfigured sender are distinguishable. Portal visibility does not depend
 on email delivery, and no notification contains the subject or support message.
 
-The public support flow is suitable for controlled beta testing, not a promise of continuous support. The response expectation shown to requesters is "We aim to reply within 3 business days." There is no attachment handling, live chat, phone support, automatic desktop-log upload, or vault recovery service.
+The public support flow is suitable for controlled beta testing, not a promise of continuous support. The response expectation shown to requesters is "We aim to reply within 3 business days." There is no attachment handling, live chat, phone support, automatic desktop-log upload, or vault recovery service. A diagnostics report reaches staff only when someone sends one, and it is kept for 7 days when anonymous and 30 days when tied to an account.
 
 ## Release checks still required
 

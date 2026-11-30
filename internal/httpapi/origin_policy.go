@@ -24,9 +24,10 @@ const (
 )
 
 type routePolicy struct {
-	audience         routeAudience
-	requireWebOrigin bool
-	streamsBody      bool
+	audience             routeAudience
+	requireWebOrigin     bool
+	streamsBody          bool
+	acceptsDesktopClient bool
 }
 
 const RequestDeadline = 15 * time.Second
@@ -199,6 +200,9 @@ func (a *api) enforce(response http.ResponseWriter, request *http.Request, polic
 	if isUnsafeMethod(request.Method) {
 		switch audience {
 		case audienceWebsiteSession:
+			if origin == "" && policy.acceptsDesktopClient {
+				break
+			}
 			if origin != expected {
 				writeError(response, http.StatusForbidden, "origin_not_allowed", "This request origin is not allowed.")
 				return false
