@@ -48,9 +48,9 @@ When the account store cannot be read, sign-in, the session check, a password
 confirmation, passkey sign-in, admin sign-in and the admin session check answer
 `503 service_unavailable` with
 `Retry-After` and the message "Sesame cannot check that right now. Try again
-shortly." instead of a `401`. Only an account or session that does not exist
-gets the `401` answer. Every budget above is spent before the lookup, and the
-answer is the same whether or not the email has an account.
+shortly." instead of a `401`. A wrong password and an account or session that
+does not exist still get the `401` answer. Every budget above is spent before
+the lookup, and the answer is the same whether or not the email has an account.
 
 A request that fails inside the server before any part of the answer was sent
 answers `500 internal_error` with a fixed message, and that answer is never
