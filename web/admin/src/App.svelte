@@ -25,6 +25,7 @@
   let refundReason = ''
   let refundPreview: RefundPreview | null = null
   let refundPreviewError = ''
+  let billingRefresh = 0
   let loading = true
   let page: Page = 'overview'
   let error = ''
@@ -491,6 +492,7 @@
       const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason, invoiceId: refundPreview.payment.invoiceId })
       cancelPending()
       showNotice(refundSentence(answer.refund))
+      billingRefresh += 1
       await inspectUser(id)
     } catch (reason) {
       showError(reason)
@@ -999,7 +1001,7 @@
                 <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
               {/if}
             {/if}
-            {#if projectProfile && billingConfigured}<BillingFacts accountId={selectedUser.id} />{/if}
+            {#if projectProfile && billingConfigured}<BillingFacts accountId={selectedUser.id} refresh={billingRefresh} />{/if}
             {#if canWriteLicences && projectProfile && billingConfigured}
               <h3>Refund</h3>
               {#if pending === 'refund' && refundPreviewError}

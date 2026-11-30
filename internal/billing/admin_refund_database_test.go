@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -60,5 +61,16 @@ func TestTheUpsertNeverMovesTheStartOfAnUnfinishedRefundLater(t *testing.T) {
 	after := env.pending("sub_upsert_order")
 	if !after.refundSince.Time.Equal(earlier) || after.attempts != 3 || !after.createdAt.Equal(before.createdAt) {
 		t.Fatalf("an upsert into an unfinished row changed it from %+v to %+v", before, after)
+	}
+}
+
+func TestTheAdminFactsOfADeletedAccountAreNotFound(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("facts-deleted")
+	if _, err := env.db.Exec(`DELETE FROM sesame_accounts WHERE id = $1`, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AdminBilling(context.Background(), account); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("a deleted account = %v", err)
 	}
 }

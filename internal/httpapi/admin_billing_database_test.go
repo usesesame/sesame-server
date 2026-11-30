@@ -25,7 +25,15 @@ type billingFacts struct {
 			AmountPaidMinor int64  `json:"amountPaidMinor"`
 			Currency        string `json:"currency"`
 		} `json:"invoices"`
-		InvoicesUnavailable bool `json:"invoicesUnavailable"`
+		InvoicesUnavailable bool   `json:"invoicesUnavailable"`
+		InvoicesProblem     string `json:"invoicesProblem"`
+		Subscriptions       []struct {
+			Status      string     `json:"status"`
+			WithdrawnAt *time.Time `json:"withdrawnAt"`
+		} `json:"subscriptions"`
+		Refusals []struct {
+			RefundPending bool `json:"refundPending"`
+		} `json:"refusals"`
 	} `json:"billing"`
 }
 
@@ -85,6 +93,14 @@ func TestTheBillingFactsNeedUsersReadAndAKnownAccount(t *testing.T) {
 	if refused, _ := env.billingFacts(ops, account.id); refused.Code != http.StatusForbidden {
 		t.Fatalf("an ops admin = %d", refused.Code)
 	}
+	request := httptest.NewRequest(http.MethodGet, "/v1/admin/users/"+account.id+"/billing", nil)
+	request.RemoteAddr = env.nextIP()
+	request.Header.Set("Origin", "https://admin.example.invalid")
+	anonymous := httptest.NewRecorder()
+	env.handler.ServeHTTP(anonymous, request)
+	if anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("no admin session = %d", anonymous.Code)
+	}
 	if missing, _ := env.billingFacts(readonly, "no-such-account"); missing.Code != http.StatusNotFound {
 		t.Fatalf("an unknown account = %d", missing.Code)
 	}
@@ -127,5 +143,103 @@ func TestAFailedPaymentShowsWhenItFailedAndWhenGraceEnds(t *testing.T) {
 	_, facts := env.billingFacts(admin, account.id)
 	if facts.Billing.Plan["state"] != "payment_due" || facts.Billing.Plan["firstFailureAt"] == nil || facts.Billing.Plan["graceEndsAt"] == nil {
 		t.Fatalf("plan with a failed payment = %v", facts.Billing.Plan)
+	}
+}
+
+func TestTheAdminSeesEveryWithdrawalAndRefusalAndTheInvoicesOfEachSubscription(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-facts-history")
+	env.subscribeAt(account, session, "sub_facts_history_a", time.Now().UTC().Add(-time.Hour))
+	if withdrawn := env.web(http.MethodPost, "/v1/account/billing/withdraw", session, nil); withdrawn.Code != http.StatusAccepted {
+		t.Fatalf("withdraw = %d", withdrawn.Code)
+	}
+	if hook := env.webhook("evt_facts_history_a", "customer.subscription.deleted", "subscription", "sub_facts_history_a", "", time.Now()); hook.Code != http.StatusOK {
+		t.Fatalf("webhook = %d", hook.Code)
+	}
+	env.subscribeAt(account, session, "sub_facts_history_b", time.Now().UTC().Add(-time.Minute))
+	if _, err := env.db.Exec(`DELETE FROM sesame_billing_customers WHERE account_id = $1`, account.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO sesame_billing_refusals (provider_subscription_id, account_id, livemode, created_at) VALUES ('sub_facts_history_refused', $1, FALSE, NOW() - INTERVAL '40 days')`, account.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(`INSERT INTO sesame_billing_subscriptions (provider_subscription_id, provider, account_id, livemode, status) VALUES ('sub_facts_history_live', 'stripe', $1, TRUE, 'active')`, account.id); err != nil {
+		t.Fatal(err)
+	}
+	recorder, facts := env.billingFacts(admin, account.id)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("billing facts = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(facts.Billing.Subscriptions) != 2 {
+		t.Fatalf("subscriptions of this mode = %+v", facts.Billing.Subscriptions)
+	}
+	withdrawals := 0
+	for _, item := range facts.Billing.Subscriptions {
+		if item.WithdrawnAt != nil {
+			withdrawals++
+		}
+	}
+	if withdrawals != 1 || len(facts.Billing.Refusals) != 1 {
+		t.Fatalf("the earlier withdrawal or the old refusal is missing: %s", recorder.Body.String())
+	}
+	if len(facts.Billing.Invoices) != 2 || facts.Billing.InvoicesUnavailable {
+		t.Fatalf("invoices of both subscriptions without a customer row = %+v", facts.Billing.Invoices)
+	}
+	if facts.Billing.Plan["state"] != "active" || facts.Billing.Plan["withdrawUntil"] == nil {
+		t.Fatalf("the current plan = %v", facts.Billing.Plan)
+	}
+}
+
+func TestEachInvoiceProblemIsNamed(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-facts-problems")
+	env.subscribeAt(account, session, "sub_facts_problems", time.Now().UTC().Add(-time.Hour))
+	for _, tc := range []struct {
+		name, want string
+		set, unset func()
+	}{
+		{"a refused key", "key_refused", func() { env.stripe.invoicesRefused.Store(true) }, func() { env.stripe.invoicesRefused.Store(false) }},
+		{"the other mode", "other_mode", func() { env.stripe.liveInvoices.Store(true) }, func() { env.stripe.liveInvoices.Store(false) }},
+		{"a malformed invoice", "invalid", func() { env.stripe.badInvoiceNumbers.Store(true) }, func() { env.stripe.badInvoiceNumbers.Store(false) }},
+		{"an outage", "unreachable", func() { env.stripe.setDown(true) }, func() { env.stripe.setDown(false) }},
+	} {
+		tc.set()
+		_, facts := env.billingFacts(admin, account.id)
+		tc.unset()
+		if !facts.Billing.InvoicesUnavailable || facts.Billing.InvoicesProblem != tc.want || facts.Billing.Plan["state"] != "active" {
+			t.Fatalf("%s gave %q", tc.name, facts.Billing.InvoicesProblem)
+		}
+	}
+}
+
+func TestASlowStripeKeepsTheStoredFactsWithinTheBudget(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, session := env.verifiedAccount("billing-facts-slow")
+	env.subscribeAt(account, session, "sub_facts_slow", time.Now().UTC().Add(-time.Hour))
+	env.stripe.invoiceDelay = 10 * time.Second
+	started := time.Now()
+	recorder, facts := env.billingFacts(admin, account.id)
+	env.stripe.invoiceDelay = 0
+	if recorder.Code != http.StatusOK || !facts.Billing.InvoicesUnavailable || time.Since(started) > 8*time.Second {
+		t.Fatalf("a slow Stripe = %d after %s: %s", recorder.Code, time.Since(started), recorder.Body.String())
+	}
+}
+
+func TestReadingBillingFactsHasABudgetPerAdmin(t *testing.T) {
+	env, admin := refundEnv(t, &transactionalRecordingSender{})
+	account, _ := env.verifiedAccount("billing-facts-budget")
+	if _, err := env.db.Exec(`DELETE FROM sesame_rate_limits WHERE key LIKE '%admin-billing-read%'`); err != nil {
+		t.Fatal(err)
+	}
+	last := 0
+	for range 61 {
+		recorder, _ := env.billingFacts(admin, account.id)
+		last = recorder.Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("the 61st read in a minute = %d", last)
+	}
+	if _, err := env.db.Exec(`DELETE FROM sesame_rate_limits WHERE key LIKE '%admin-billing-read%'`); err != nil {
+		t.Fatal(err)
 	}
 }

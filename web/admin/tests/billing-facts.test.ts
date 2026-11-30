@@ -21,6 +21,8 @@ function person(id: string, email: string): User {
 
 const facts = {
   plan: { state: 'active', status: 'active', interval: 'yearly', currentPeriodEnd: '2027-11-02T10:00:00Z', cancelAtPeriodEnd: true, startedAt: '2026-11-02T10:00:00Z' },
+  subscriptions: [{ status: 'active', interval: 'yearly', startedAt: '2026-11-02T10:00:00Z', refundPending: false }],
+  refusals: [] as { refusedAt: string; refundPending: boolean }[],
   refunds: [{ action: 'refund_keep', amountMinor: 1000, currency: 'eur', createdAt: '2026-11-20T10:00:00Z' }],
   invoices: [{ id: 'in_fictional0001', number: 'FIC-0001', status: 'paid', amountDueMinor: 1000, amountPaidMinor: 1000, currency: 'eur', createdAt: '2026-11-02T10:00:00Z', paidAt: '2026-11-02T10:00:05Z' }],
   invoicesUnavailable: false,
@@ -62,7 +64,7 @@ test('the user page shows the plan, the refunds and the last invoices', async ()
   await fireEvent.click(await screen.findByText('tester@example.invalid'))
   const detail = document.querySelector('aside.detail') as HTMLElement
   expect(await within(detail).findByText('Active, paid yearly')).toBeTruthy()
-  expect(within(detail).getByText('Ends')).toBeTruthy()
+  expect(within(detail).getByText('Period ends')).toBeTruthy()
   expect(within(detail).getByText('10.00 EUR refunded, Sync kept until the paid period ended')).toBeTruthy()
   expect(within(detail).getByText('FIC-0001')).toBeTruthy()
   expect(within(detail).getByText('Paid')).toBeTruthy()
@@ -141,4 +143,106 @@ test('a late answer for the previous user never shows under the next one', async
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(screen.queryByText('FIC-0001')).toBeNull()
   expect(screen.getByText('No plan')).toBeTruthy()
+})
+
+test('the panel loads once per account and not again when the same user is reloaded', async () => {
+  let detailCalls = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-test', 'tester@example.invalid')], total: 1 }
+    if (path === '/v1/admin/users/user-test') { detailCalls += 1; return { user: person('user-test', 'tester@example.invalid') } }
+    if (path === '/v1/admin/users/user-test/billing') return { billing: facts }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await screen.findByText('FIC-0001')
+  await fireEvent.click(screen.getAllByText('tester@example.invalid')[0])
+  await screen.findByText('FIC-0001')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(detailCalls).toBeGreaterThan(1)
+  expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing')).toHaveLength(1)
+})
+
+test('a late failure never replaces a newer answer for the same account', async () => {
+  let failFirst: (reason: unknown) => void = () => {}
+  let calls = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-one', 'one@example.invalid'), person('user-two', 'two@example.invalid')], total: 2 }
+    if (path === '/v1/admin/users/user-one') return { user: person('user-one', 'one@example.invalid') }
+    if (path === '/v1/admin/users/user-two') return { user: person('user-two', 'two@example.invalid') }
+    if (path === '/v1/admin/users/user-one/billing') {
+      calls += 1
+      if (calls === 1) return new Promise((_, reject) => { failFirst = reject })
+      return { billing: facts }
+    }
+    if (path === '/v1/admin/users/user-two/billing') return { billing: { ...facts, invoices: [], plan: { state: 'none', cancelAtPeriodEnd: false } } }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByText('one@example.invalid'))
+  await fireEvent.click(screen.getByText('two@example.invalid'))
+  await screen.findByText('No plan')
+  await fireEvent.click(screen.getByText('one@example.invalid'))
+  expect(await screen.findByText('FIC-0001')).toBeTruthy()
+  failFirst(new Error('fictional late failure'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.queryByText('fictional late failure')).toBeNull()
+  expect(screen.getByText('FIC-0001')).toBeTruthy()
+})
+
+test('labels follow the plan state, and earlier withdrawals, refusals and the invoice problem are named', async () => {
+  const history = {
+    ...facts,
+    plan: { state: 'active', interval: 'yearly', currentPeriodEnd: '2027-11-02T10:00:00Z', cancelAtPeriodEnd: false, withdrawnAt: '2026-11-03T10:00:00Z', refundPending: true, graceEndsAt: '2026-01-01T00:00:00Z' },
+    subscriptions: [{ status: 'active', refundPending: true, withdrawnAt: '2026-11-03T10:00:00Z' }, { status: 'canceled', refundPending: false, withdrawnAt: '2025-11-03T10:00:00Z' }],
+    refusals: [{ refusedAt: '2025-06-01T10:00:00Z', refundPending: false }],
+    invoices: [],
+    invoicesUnavailable: true,
+    invoicesProblem: 'key_refused',
+  }
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-test', 'tester@example.invalid')], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: person('user-test', 'tester@example.invalid') }
+    if (path === '/v1/admin/users/user-test/billing') return { billing: history }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  const detail = document.querySelector('aside.detail') as HTMLElement
+  expect(await within(detail).findByText('Period ends')).toBeTruthy()
+  expect(within(detail).queryByText('Renews')).toBeNull()
+  expect(within(detail).getByText('Grace ended')).toBeTruthy()
+  expect(within(detail).getByText('Withdrawn, refund still queued')).toBeTruthy()
+  expect(within(detail).getByText('Withdrawn, refund sent')).toBeTruthy()
+  expect(within(detail).getByText('Refused outside the EU, refund sent')).toBeTruthy()
+  expect(within(detail).getByText('The Stripe key may not read invoices, so the invoices are not shown.')).toBeTruthy()
+})
+
+test('the panel loads again after a refund from the console', async () => {
+  const billingAdmin: AdminAccount = { ...support, role: 'billing', permissions: ['users:read', 'licences:write'] }
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin: billingAdmin, deploymentProfile: 'project', billing: true }
+    if (path === '/v1/admin/overview') return { overview: {} }
+    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-test', 'tester@example.invalid')], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: person('user-test', 'tester@example.invalid') }
+    if (path === '/v1/admin/users/user-test/billing') return { billing: facts }
+    if (path === '/v1/admin/users/user-test/billing/refund') return { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false, refundablePayments: 1 }, periodEnd: '2027-11-02T10:00:00Z', withdrawn: false, canKeepSync: true }
+    return {}
+  })
+  api.mutate.mockResolvedValue({ refund: { action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false } })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  const detail = document.querySelector('aside.detail') as HTMLElement
+  await within(detail).findByText('FIC-0001')
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+  await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
+  await fireEvent.input(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'Fictional' } })
+  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
+  await screen.findByText(/^Refunded 10\.00 EUR\./)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing')).toHaveLength(2)
 })

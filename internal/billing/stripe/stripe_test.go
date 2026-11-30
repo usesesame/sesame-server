@@ -873,29 +873,29 @@ func TestTheLatestInvoiceIsReadWithItsAmountAndRefusedFromTheOtherMode(t *testin
 	}
 }
 
-func TestRecentInvoicesAreReadForTheCustomerAndCheckedField(t *testing.T) {
+func TestRecentInvoicesAreReadForTheSubscriptionAndChecked(t *testing.T) {
 	server, requests := fakeStripe(t, func(request recordedRequest) (int, string) {
-		switch request.form.Get("customer") {
-		case "cus_good":
+		switch request.form.Get("subscription") {
+		case "sub_good":
 			return 200, `{"data":[{"id":"in_1","number":"FIC-0001","livemode":false,"status":"paid","amount_due":1000,"amount_paid":1000,"currency":"eur","created":1800000000,"status_transitions":{"paid_at":1800000100},"customer_email":"canary@example.invalid"}]}`
-		case "cus_bad_status":
+		case "sub_bad_status":
 			return 200, `{"data":[{"id":"in_2","number":"FIC-0002","livemode":false,"status":"<b>","amount_due":1000,"amount_paid":0,"currency":"eur","created":1800000000}]}`
-		case "cus_bad_number":
+		case "sub_bad_number":
 			return 200, `{"data":[{"id":"in_3","number":"FIC 0003<script>","livemode":false,"status":"open","amount_due":1000,"amount_paid":0,"currency":"eur","created":1800000000}]}`
-		case "cus_live":
+		case "sub_live":
 			return 200, `{"data":[{"id":"in_4","number":"FIC-0004","livemode":true,"status":"paid","amount_due":1000,"amount_paid":1000,"currency":"eur","created":1800000000}]}`
 		}
 		return 500, `{"error":{"type":"api_error"}}`
 	})
 	client := testClient(t, server)
-	invoices, err := client.RecentInvoices(context.Background(), "cus_good")
+	invoices, err := client.RecentInvoices(context.Background(), "sub_good")
 	if err != nil || len(invoices) != 1 || invoices[0] != (billing.InvoiceSummary{ID: "in_1", Number: "FIC-0001", Status: "paid", AmountDue: 1000, AmountPaid: 1000, Currency: "eur", Created: time.Unix(1_800_000_000, 0).UTC(), PaidAt: time.Unix(1_800_000_100, 0).UTC()}) {
 		t.Fatalf("invoices = %+v %v", invoices, err)
 	}
 	if (*requests)[0].form.Get("limit") != "5" {
 		t.Fatalf("the invoice list asked for %v", (*requests)[0].form)
 	}
-	for _, customer := range []string{"cus_bad_status", "cus_bad_number", "cus_live", "cus_down"} {
+	for _, customer := range []string{"sub_bad_status", "sub_bad_number", "sub_live", "sub_down"} {
 		if _, err := client.RecentInvoices(context.Background(), customer); err == nil {
 			t.Fatalf("%s was accepted", customer)
 		}

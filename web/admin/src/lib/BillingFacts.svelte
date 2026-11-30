@@ -14,31 +14,43 @@
     withdrawUntil?: string
     withdrawnAt?: string
     refundPending?: boolean
-    refusedAt?: string
-    refusalPending?: boolean
   }
   type Facts = {
     plan: Plan
+    subscriptions: { status: string; interval?: string; currentPeriodEnd?: string; startedAt?: string; withdrawnAt?: string; refundPending: boolean }[]
+    refusals: { refusedAt: string; refundPending: boolean }[]
     refunds: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; createdAt: string }[]
     invoices: { id: string; number: string; status: string; amountDueMinor: number; amountPaidMinor: number; currency: string; createdAt: string; paidAt?: string }[]
     invoicesUnavailable: boolean
+    invoicesProblem?: 'unreachable' | 'key_refused' | 'other_mode' | 'invalid'
   }
 
-  const props: { accountId: string; heading?: string } = $props()
+  const props: { accountId: string; heading?: string; refresh?: number } = $props()
+  const accountId = $derived(props.accountId)
+  const refresh = $derived(props.refresh ?? 0)
   let facts: Facts | null = $state(null)
   let failure = $state('')
 
   $effect(() => {
-    const id = props.accountId
+    const id = accountId
+    void refresh
+    let current = true
     facts = null
     failure = ''
     request<{ billing: Facts }>(`/v1/admin/users/${id}/billing`)
-      .then((answer) => { if (props.accountId === id) facts = answer.billing })
-      .catch((reason) => { if (props.accountId === id) failure = reason instanceof Error ? reason.message : 'The billing facts could not be loaded.' })
+      .then((answer) => { if (current) facts = answer.billing })
+      .catch((reason) => { if (current) failure = reason instanceof Error ? reason.message : 'The billing facts could not be loaded.' })
+    return () => { current = false }
   })
 
   const stateNames: Record<Plan['state'], string> = { none: 'No plan', active: 'Active', payment_due: 'Payment due', ended: 'Ended', incomplete: 'Payment not finished', paused: 'Paused' }
   const invoiceStates: Record<string, string> = { draft: 'Draft', open: 'Open', paid: 'Paid', uncollectible: 'Uncollectible', void: 'Void' }
+  const problems: Record<NonNullable<Facts['invoicesProblem']>, string> = {
+    unreachable: 'Stripe could not be reached, so the invoices are not shown.',
+    key_refused: 'The Stripe key may not read invoices, so the invoices are not shown.',
+    other_mode: 'Stripe returned an invoice of the other mode, so the invoices are not shown. Check that the server uses the right Stripe key.',
+    invalid: 'Stripe returned an invoice Sesame could not read, so the invoices are not shown.',
+  }
 
   function day(value?: string) {
     return value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value)) : ''
@@ -48,14 +60,28 @@
     return value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : ''
   }
 
+  function past(value?: string) {
+    return Boolean(value) && new Date(value as string).getTime() <= Date.now()
+  }
+
   function planLine(plan: Plan) {
     const interval = plan.interval === 'yearly' ? ', paid yearly' : plan.interval === 'monthly' ? ', paid monthly' : ''
     return `${stateNames[plan.state]}${interval}`
   }
 
+  function periodLabel(plan: Plan) {
+    if (plan.state === 'active' && !plan.cancelAtPeriodEnd && !plan.withdrawnAt) return 'Renews'
+    return past(plan.currentPeriodEnd) ? 'Period ended' : 'Period ends'
+  }
+
   function refundLine(refund: Facts['refunds'][number]) {
     const sync = refund.action === 'refund_keep' ? 'Sync kept until the paid period ended' : 'Sync ended'
     return `${formatMinorAmount(refund.amountMinor, refund.currency)} refunded, ${sync}`
+  }
+
+  function invoiceLine(invoice: Facts['invoices'][number]) {
+    const amount = formatMinorAmount(invoice.status === 'paid' ? invoice.amountPaidMinor : invoice.amountDueMinor, invoice.currency)
+    return invoice.paidAt ? `${amount}, paid ${moment(invoice.paidAt)}` : `${amount}, issued ${day(invoice.createdAt)}`
   }
 </script>
 
@@ -68,34 +94,39 @@
   <dl>
     <div><dt>Plan</dt><dd>{planLine(facts.plan)}</dd></div>
     {#if facts.plan.currentPeriodEnd && facts.plan.state !== 'none'}
-      <div><dt>{facts.plan.cancelAtPeriodEnd || facts.plan.state === 'ended' ? 'Ends' : 'Renews'}</dt><dd>{day(facts.plan.currentPeriodEnd)}</dd></div>
+      <div><dt>{periodLabel(facts.plan)}</dt><dd>{day(facts.plan.currentPeriodEnd)}</dd></div>
     {/if}
     {#if facts.plan.startedAt}<div><dt>Bought</dt><dd>{moment(facts.plan.startedAt)}</dd></div>{/if}
     {#if facts.plan.firstFailureAt}<div><dt>Payment failed</dt><dd>{moment(facts.plan.firstFailureAt)}</dd></div>{/if}
-    {#if facts.plan.graceEndsAt}<div><dt>Sync works until</dt><dd>{moment(facts.plan.graceEndsAt)}</dd></div>{/if}
-    {#if facts.plan.withdrawnAt}
-      <div><dt>Withdrawn</dt><dd>{moment(facts.plan.withdrawnAt)}, {facts.plan.refundPending ? 'refund still queued' : 'refund sent'}</dd></div>
-    {:else if facts.plan.withdrawUntil}
-      <div><dt>Can withdraw until</dt><dd>{moment(facts.plan.withdrawUntil)}</dd></div>
-    {/if}
-    {#if facts.plan.refusedAt}
-      <div><dt>Refused outside the EU</dt><dd>{moment(facts.plan.refusedAt)}, {facts.plan.refusalPending ? 'refund still queued' : 'refund sent'}</dd></div>
-    {/if}
+    {#if facts.plan.graceEndsAt}<div><dt>{past(facts.plan.graceEndsAt) ? 'Grace ended' : 'Sync works until'}</dt><dd>{moment(facts.plan.graceEndsAt)}</dd></div>{/if}
+    {#if facts.plan.withdrawUntil && !facts.plan.withdrawnAt}<div><dt>Can withdraw until</dt><dd>{moment(facts.plan.withdrawUntil)}</dd></div>{/if}
   </dl>
-  {#if facts.refunds.length}
-    <h4>Refunds from the console</h4>
+  {#if facts.subscriptions.some((item) => item.withdrawnAt) || facts.refusals.length || facts.refunds.length}
+    <h4>Refunds</h4>
+    {#each facts.subscriptions.filter((item) => item.withdrawnAt) as item (item.withdrawnAt)}
+      <div class="compact-row"><div><strong>Withdrawn, {item.refundPending ? 'refund still queued' : 'refund sent'}</strong><small>{moment(item.withdrawnAt)}</small></div></div>
+    {/each}
+    {#each facts.refusals as refusal (refusal.refusedAt)}
+      <div class="compact-row"><div><strong>Refused outside the EU, {refusal.refundPending ? 'refund still queued' : 'refund sent'}</strong><small>{moment(refusal.refusedAt)}</small></div></div>
+    {/each}
     {#each facts.refunds as refund (refund.createdAt)}
       <div class="compact-row"><div><strong>{refundLine(refund)}</strong><small>{moment(refund.createdAt)}</small></div></div>
     {/each}
   {/if}
+  {#if facts.subscriptions.length > 1}
+    <h4>Subscriptions</h4>
+    {#each facts.subscriptions as item, index (index)}
+      <div class="compact-row"><div><strong>{item.status}{item.interval ? `, ${item.interval}` : ''}</strong><small>{item.startedAt ? `Bought ${moment(item.startedAt)}` : 'Purchase time not known'}</small></div></div>
+    {/each}
+  {/if}
   <h4>Invoices</h4>
   {#if facts.invoicesUnavailable}
-    <p class="empty">Stripe could not be reached, so the invoices are not shown.</p>
+    <p class="empty">{problems[facts.invoicesProblem ?? 'unreachable']}</p>
   {:else if facts.invoices.length === 0}
     <p class="empty">No invoices.</p>
   {:else}
     {#each facts.invoices as invoice (invoice.id)}
-      <div class="compact-row"><div><strong>{invoice.number || invoice.id}</strong><small>{day(invoice.createdAt)}, {formatMinorAmount(invoice.status === 'paid' ? invoice.amountPaidMinor : invoice.amountDueMinor, invoice.currency)}</small></div><span>{invoiceStates[invoice.status] ?? invoice.status}</span></div>
+      <div class="compact-row"><div><strong>{invoice.number || invoice.id}</strong><small>{invoiceLine(invoice)}</small></div><span>{invoiceStates[invoice.status] ?? invoice.status}</span></div>
     {/each}
   {/if}
 {/if}

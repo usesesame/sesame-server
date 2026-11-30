@@ -36,6 +36,8 @@ var errModeMismatch error = failure("the Stripe object comes from the other mode
 
 var ErrModeMismatch = errModeMismatch
 
+var ErrInvalidInvoice error = failure("the Stripe invoice is not valid")
+
 type APIError struct {
 	Status int
 	Code   string
@@ -588,12 +590,12 @@ func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bo
 
 const adminInvoiceCount = 5
 
-func (c *Client) RecentInvoices(ctx context.Context, customerID string) ([]billing.InvoiceSummary, error) {
-	if err := validID(customerID); err != nil {
+func (c *Client) RecentInvoices(ctx context.Context, subscriptionID string) ([]billing.InvoiceSummary, error) {
+	if err := validID(subscriptionID); err != nil {
 		return nil, err
 	}
 	query := url.Values{}
-	query.Set("customer", customerID)
+	query.Set("subscription", subscriptionID)
 	query.Set("limit", strconv.Itoa(adminInvoiceCount))
 	var page struct {
 		Data []struct {
@@ -622,7 +624,7 @@ func (c *Client) RecentInvoices(ctx context.Context, customerID string) ([]billi
 			return nil, err
 		}
 		if !currencyPattern.MatchString(item.Currency) || !invoiceNumberPattern.MatchString(item.Number) || !invoiceStatusPattern.MatchString(item.Status) {
-			return nil, failure("the Stripe invoice is not valid")
+			return nil, ErrInvalidInvoice
 		}
 		invoice := billing.InvoiceSummary{ID: item.ID, Number: item.Number, Status: item.Status, AmountDue: item.AmountDue, AmountPaid: item.AmountPaid, Currency: item.Currency, Created: time.Unix(item.Created, 0).UTC()}
 		if item.StatusTransitions.PaidAt > 0 {

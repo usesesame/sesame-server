@@ -169,9 +169,12 @@ func (s *Store) ReadDiagnosticsReport(ctx context.Context, actor Account, code, 
 }
 
 func (s *Store) RecordBillingRead(ctx context.Context, actor Account, accountID, ipHash string) error {
-	user, err := s.User(ctx, accountID)
-	if err != nil {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE id = $1)`, accountID).Scan(&exists); err != nil {
 		return err
 	}
-	return s.recordRead(ctx, actor, "user.billing.read", "account", user.ID, ipHash)
+	if !exists {
+		return ErrNotFound
+	}
+	return s.recordRead(ctx, actor, "user.billing.read", "account", accountID, ipHash)
 }

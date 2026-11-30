@@ -114,6 +114,9 @@ type fakeStripe struct {
 	splitPayments       map[string]bool
 	keyRefused          atomic.Bool
 	liveInvoices        atomic.Bool
+	badInvoiceNumbers   atomic.Bool
+	invoicesRefused     atomic.Bool
+	invoiceDelay        time.Duration
 	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
@@ -186,21 +189,12 @@ func (f *fakeStripe) subscriptionJSON(id string, sub *fakeSubscription) string {
 
 func (f *fakeStripe) paidInvoicesJSON(subscription string) string {
 	items := make([]string, 0, len(f.paid[subscription]))
-	for _, invoice := range f.paid[subscription] {
-		items = append(items, fmt.Sprintf(`{"id":%q,"livemode":false,"status":"paid","status_transitions":{"paid_at":%d},"parent":{"subscription_details":{"subscription":%q}}}`, invoice.ID, invoice.PaidAt.Unix(), subscription))
-	}
-	return `{"object":"list","has_more":false,"data":[` + strings.Join(items, ",") + `]}`
-}
-
-func (f *fakeStripe) customerInvoicesJSON(customer string) string {
-	items := []string{}
-	for subscription, sub := range f.subs {
-		if sub.Customer != customer {
-			continue
+	for index, invoice := range f.paid[subscription] {
+		number := fmt.Sprintf("FIC-%04d", index+1)
+		if f.badInvoiceNumbers.Load() {
+			number = "FIC <bad>"
 		}
-		for index, invoice := range f.paid[subscription] {
-			items = append(items, fmt.Sprintf(`{"id":%q,"number":"FIC-%04d","livemode":%t,"status":"paid","amount_due":%d,"amount_paid":%d,"currency":"eur","created":%d,"status_transitions":{"paid_at":%d},"customer_email":%q,"customer_name":%q,"customer_address":{"line1":%q},"payment_intent":"pi_for_%s"}`, invoice.ID, index+1, f.liveInvoices.Load(), invoice.Amount, invoice.Amount, invoice.PaidAt.Unix(), invoice.PaidAt.Unix(), canaryBillingEmail, canaryName, canaryAddress, invoice.ID))
-		}
+		items = append(items, fmt.Sprintf(`{"id":%q,"number":%q,"livemode":%t,"status":"paid","amount_due":%d,"amount_paid":%d,"currency":"eur","created":%d,"status_transitions":{"paid_at":%d},"customer_email":%q,"customer_name":%q,"customer_address":{"line1":%q},"payment_intent":"pi_for_%s","parent":{"subscription_details":{"subscription":%q}}}`, invoice.ID, number, f.liveInvoices.Load(), invoice.Amount, invoice.Amount, invoice.PaidAt.Unix(), invoice.PaidAt.Unix(), canaryBillingEmail, canaryName, canaryAddress, invoice.ID, subscription))
 	}
 	return `{"object":"list","has_more":false,"data":[` + strings.Join(items, ",") + `]}`
 }
@@ -231,6 +225,13 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	if request.Method == http.MethodPost && request.URL.Path == "/v1/checkout/sessions" && f.checkoutGate != nil {
 		f.checkoutArrived.Add(1)
 		<-f.checkoutGate
+	}
+	if request.Method == http.MethodGet && request.URL.Path == "/v1/invoices" && f.invoiceDelay > 0 {
+		select {
+		case <-time.After(f.invoiceDelay):
+		case <-request.Context().Done():
+			return
+		}
 	}
 	if request.Method == http.MethodDelete && f.onCancel != nil {
 		f.onCancel()
@@ -376,8 +377,8 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, `{"object":"list","has_more":false,"data":[]}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices" && f.endlessInvoices.Load():
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
-	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("customer") != "":
-		f.write(response, 200, f.customerInvoicesJSON(form.Get("customer")))
+	case request.Method == http.MethodGet && path == "/v1/invoices" && f.invoicesRefused.Load():
+		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices":
 		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
 	case path == "/v1/invoice_payments" && f.splitPayments[form.Get("invoice")]:
