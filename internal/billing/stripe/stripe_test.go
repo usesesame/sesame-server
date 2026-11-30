@@ -714,3 +714,51 @@ func TestTheFailureTimeComesFromTheLatestInvoice(t *testing.T) {
 		t.Fatalf("without an invoice time the failure time = %v %v, want the period start", view.FailedAt, err)
 	}
 }
+
+func TestTheSubscriptionStartComesFromStartDateAndIsEmptyWithoutIt(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/subscriptions/sub_started":
+			return 200, `{"id":"sub_started","object":"subscription","status":"active","livemode":false,"start_date":1800000000,"items":{"data":[]}}`
+		case "/v1/subscriptions/sub_unknown":
+			return 200, `{"id":"sub_unknown","object":"subscription","status":"active","livemode":false,"items":{"data":[]}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	started, err := client.FetchSubscription(context.Background(), "sub_started")
+	if err != nil || !started.StartedAt.Equal(time.Unix(1_800_000_000, 0)) {
+		t.Fatalf("start = %v %v", started.StartedAt, err)
+	}
+	unknown, err := client.FetchSubscription(context.Background(), "sub_unknown")
+	if err != nil || !unknown.StartedAt.IsZero() {
+		t.Fatalf("a subscription without start_date has a start of %v %v", unknown.StartedAt, err)
+	}
+}
+
+func TestARefundStripeAlreadyMadeCountsAsDone(t *testing.T) {
+	server, requests := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/invoices":
+			return 200, `{"data":[{"id":"in_done","livemode":false,"status":"paid","status_transitions":{"paid_at":1800000500},"parent":{"subscription_details":{"subscription":"sub_1"}}}]}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[{"invoice":"in_done","status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_done"}}]}`
+		case "/v1/refunds":
+			return 400, `{"error":{"code":"charge_already_refunded","type":"invalid_request_error"}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	if err := client.RefundInvoicesPaidSince(context.Background(), "sub_1", time.Unix(1_800_000_000, 0)); err != nil {
+		t.Fatalf("a payment refunded in the dashboard = %v", err)
+	}
+	refunds := 0
+	for _, request := range *requests {
+		if request.path == "/v1/refunds" {
+			refunds++
+		}
+	}
+	if refunds != 1 {
+		t.Fatalf("refund calls = %d", refunds)
+	}
+}

@@ -36,6 +36,7 @@ type fakeProvider struct {
 	paidSince     []paidSinceCall
 	resume        chan struct{}
 	failCancel    bool
+	failRefund    bool
 }
 
 func newFakeProvider() *fakeProvider {
@@ -97,7 +98,7 @@ func (p *fakeProvider) ListSubscriptions(ctx context.Context, status, after stri
 func (p *fakeProvider) RefundInvoicesPaidSince(_ context.Context, id string, since time.Time) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.down {
+	if p.down || p.failRefund {
 		return errors.New("fictional provider outage")
 	}
 	p.paidSince = append(p.paidSince, paidSinceCall{id: id, since: since})

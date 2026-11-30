@@ -333,7 +333,7 @@ func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscript
 	}
 	var refund, completed bool
 	var since time.Time
-	err := tx.QueryRowContext(ctx, `SELECT refund, completed, created_at FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1`, subscriptionID).Scan(&refund, &completed, &since)
+	err := tx.QueryRowContext(ctx, `SELECT refund, completed, COALESCE(refund_since, created_at) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1`, subscriptionID).Scan(&refund, &completed, &since)
 	wasBound := err == nil && !refund
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return releaseIgnored, err

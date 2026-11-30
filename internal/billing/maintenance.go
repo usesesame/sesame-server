@@ -348,9 +348,9 @@ func recordPendingCancelOn(ctx context.Context, q querier, provider, subscriptio
 const pendingCancelInsert = `
 	INSERT INTO sesame_billing_pending_cancels (provider_subscription_id, provider, refund, completed) VALUES ($1, $2, $3, $4)
 	ON CONFLICT (provider_subscription_id) DO UPDATE SET
-		refund = sesame_billing_pending_cancels.refund AND EXCLUDED.refund,
-		completed = EXCLUDED.completed,
-		created_at = NOW(),
+		refund = CASE WHEN sesame_billing_pending_cancels.refund_since IS NULL THEN sesame_billing_pending_cancels.refund AND EXCLUDED.refund ELSE sesame_billing_pending_cancels.refund END,
+		completed = CASE WHEN sesame_billing_pending_cancels.refund_since IS NULL THEN EXCLUDED.completed ELSE sesame_billing_pending_cancels.completed END,
+		created_at = CASE WHEN sesame_billing_pending_cancels.refund_since IS NULL THEN NOW() ELSE sesame_billing_pending_cancels.created_at END,
 		next_attempt_at = NOW()
 `
 
@@ -404,6 +404,13 @@ func cancelForAccountDeletion(ctx context.Context, q querier, provider Provider,
 		return err
 	}
 	for _, item := range subscriptions {
+		withdrawing, err := hasWithdrawalRow(ctx, q, item.id)
+		if err != nil {
+			return err
+		}
+		if withdrawing {
+			continue
+		}
 		completed := finished(item.status)
 		if !completed && provider != nil && provider.Name() == item.provider {
 			if _, err := provider.CancelSubscription(ctx, item.id); err == nil || errors.Is(err, ErrSubscriptionGone) {
@@ -449,7 +456,7 @@ func pendingBackoff(attempts int) time.Duration {
 func (s *Store) RunPendingCancels(ctx context.Context, provider Provider, limit int) (int, error) {
 	done := 0
 	for range limit {
-		handled, cancelled, err := s.runOnePendingCancel(ctx, provider)
+		handled, cancelled, err := s.runPendingCancel(ctx, provider, "")
 		if err != nil || !handled {
 			return done, err
 		}
@@ -460,7 +467,7 @@ func (s *Store) RunPendingCancels(ctx context.Context, provider Provider, limit 
 	return done, nil
 }
 
-func (s *Store) runOnePendingCancel(ctx context.Context, provider Provider) (bool, bool, error) {
+func (s *Store) runPendingCancel(ctx context.Context, provider Provider, only string) (bool, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, false, err
@@ -469,19 +476,23 @@ func (s *Store) runOnePendingCancel(ctx context.Context, provider Provider) (boo
 	now := s.now()
 	var subscriptionID string
 	var attempts int
-	var refund bool
+	var refund, cancelDone bool
 	var createdAt time.Time
+	var refundSince sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT provider_subscription_id, attempts, refund, created_at FROM sesame_billing_pending_cancels
-		WHERE provider = $1 AND NOT completed AND next_attempt_at <= $2
+		SELECT provider_subscription_id, attempts, refund, created_at, refund_since, cancel_done FROM sesame_billing_pending_cancels
+		WHERE provider = $1 AND NOT completed AND (($3 = '' AND next_attempt_at <= $2) OR provider_subscription_id = $3)
 		ORDER BY next_attempt_at LIMIT 1
 		FOR UPDATE SKIP LOCKED
-	`, provider.Name(), now).Scan(&subscriptionID, &attempts, &refund, &createdAt)
+	`, provider.Name(), now, only).Scan(&subscriptionID, &attempts, &refund, &createdAt, &refundSince, &cancelDone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
+	}
+	if refundSince.Valid {
+		return s.runWithdrawal(ctx, tx, provider, subscriptionID, attempts, cancelDone, refundSince.Time)
 	}
 	var bound bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_subscriptions WHERE provider_subscription_id = $1)`, subscriptionID).Scan(&bound); err != nil {
@@ -505,9 +516,7 @@ func (s *Store) runOnePendingCancel(ctx context.Context, provider Provider) (boo
 		cancelErr = cancelAndRefundRenewals(ctx, provider, subscriptionID, createdAt)
 	}
 	if cancelErr != nil {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE sesame_billing_pending_cancels SET attempts = attempts + 1, next_attempt_at = $2 WHERE provider_subscription_id = $1
-		`, subscriptionID, now.Add(pendingBackoff(attempts+1))); err != nil {
+		if err := backOffPendingCancel(ctx, tx, subscriptionID, attempts, now); err != nil {
 			return false, false, err
 		}
 		return true, false, tx.Commit()
@@ -516,6 +525,13 @@ func (s *Store) runOnePendingCancel(ctx context.Context, provider Provider) (boo
 		return false, false, err
 	}
 	return true, true, tx.Commit()
+}
+
+func backOffPendingCancel(ctx context.Context, tx *sql.Tx, subscriptionID string, attempts int, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE sesame_billing_pending_cancels SET attempts = attempts + 1, next_attempt_at = $2 WHERE provider_subscription_id = $1
+	`, subscriptionID, now.Add(pendingBackoff(attempts+1)))
+	return err
 }
 
 func (s *Store) RunMaintenance(ctx context.Context, provider Provider, interval time.Duration) {
@@ -585,36 +601,32 @@ type PlanState struct {
 	CurrentPeriodEnd  *time.Time
 	CancelAtPeriodEnd bool
 	GraceEndsAt       *time.Time
+	Provider          string
+	WithdrawUntil     *time.Time
+	WithdrawnAt       *time.Time
+	RefundPending     bool
 }
 
 func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, error) {
-	var status, priceID string
-	var periodEnd, firstFailure sql.NullTime
-	var cancelAtEnd bool
-	err := s.db.QueryRowContext(ctx, `
-		SELECT status, price_id, current_period_end, cancel_at_period_end, first_failure_at
-		FROM sesame_billing_subscriptions WHERE account_id = $1 AND livemode = $2
-		ORDER BY CASE WHEN status IN ('active', 'trialing', 'past_due', 'unpaid') THEN 0 WHEN status IN ('incomplete', 'paused') THEN 1 ELSE 2 END, updated_at DESC
-		LIMIT 1
-	`, accountID, s.live).Scan(&status, &priceID, &periodEnd, &cancelAtEnd, &firstFailure)
+	current, err := currentSubscription(ctx, s.db, accountID, s.live, false)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlanState{State: PlanNone}, nil
 	}
 	if err != nil {
 		return PlanState{}, err
 	}
-	state := PlanState{PriceID: priceID, CancelAtPeriodEnd: cancelAtEnd}
-	if periodEnd.Valid {
-		value := periodEnd.Time.UTC()
+	state := PlanState{PriceID: current.priceID, CancelAtPeriodEnd: current.cancelAtEnd, Provider: current.provider}
+	if current.periodEnd.Valid {
+		value := current.periodEnd.Time.UTC()
 		state.CurrentPeriodEnd = &value
 	}
-	switch status {
+	switch current.status {
 	case StatusActive, StatusTrialing:
 		state.State = PlanActive
 	case StatusPastDue, StatusUnpaid:
 		state.State = PlanPaymentDue
-		if firstFailure.Valid {
-			value := firstFailure.Time.UTC().Add(GracePeriod)
+		if current.firstFailure.Valid {
+			value := current.firstFailure.Time.UTC().Add(GracePeriod)
 			state.GraceEndsAt = &value
 		}
 	case StatusIncomplete:
@@ -623,6 +635,13 @@ func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, err
 		state.State = PlanPaused
 	default:
 		state.State = PlanEnded
+	}
+	if current.withdrawnAt.Valid {
+		value := current.withdrawnAt.Time.UTC()
+		state.WithdrawnAt = &value
+		state.RefundPending = current.refundPending
+	} else if deadline, ok := current.withdrawalDeadline(s.now()); ok {
+		state.WithdrawUntil = &deadline
 	}
 	return state, nil
 }

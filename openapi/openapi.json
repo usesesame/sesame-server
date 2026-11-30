@@ -315,6 +315,42 @@
         "x-sesame-registration-pattern": "/v1/account/billing/portal"
       }
     },
+    "/v1/account/billing/withdraw": {
+      "post": {
+        "operationId": "postV1AccountBillingWithdraw",
+        "summary": "POST account billing withdraw",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "accountBillingWithdraw",
+        "x-sesame-registration-pattern": "/v1/account/billing/withdraw"
+      }
+    },
     "/v1/account/bootstrap": {
       "get": {
         "operationId": "getV1AccountBootstrap",
@@ -6070,5 +6106,5 @@
     "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 150
+  "x-sesame-operation-count": 151
 }

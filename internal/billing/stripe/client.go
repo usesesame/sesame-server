@@ -342,6 +342,7 @@ type subscriptionObject struct {
 	Livemode          bool              `json:"livemode"`
 	Customer          json.RawMessage   `json:"customer"`
 	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+	StartDate         int64             `json:"start_date"`
 	LatestInvoice     json.RawMessage   `json:"latest_invoice"`
 	Metadata          map[string]string `json:"metadata"`
 	Items             struct {
@@ -366,6 +367,9 @@ func (c *Client) view(object subscriptionObject) (billing.SubscriptionView, erro
 		Status:            object.Status,
 		CancelAtPeriodEnd: object.CancelAtPeriodEnd,
 		LatestInvoiceID:   idOf(object.LatestInvoice),
+	}
+	if object.StartDate > 0 {
+		view.StartedAt = time.Unix(object.StartDate, 0).UTC()
 	}
 	if len(object.Items.Data) > 0 {
 		item := object.Items.Data[0]
