@@ -63,13 +63,19 @@ navigation. The current roles are:
 | Role | Additional authority beyond its own audit entries |
 | --- | --- |
 | `super` | Every administration permission, including account deletion and administrator management |
-| `support` | Read and manage users and support requests |
+| `support` | Read and manage users and support requests, and read diagnostics reports |
 | `ops` | Manage feature flags and release controls; read system state |
 | `billing` | Read users and manage product plans |
-| `readonly` | Read all admin data and the full audit log |
+| `readonly` | Read all admin data except diagnostics reports, and the full audit log |
 
 Every administrative mutation writes an allowlisted audit record in the same
-database transaction. If the audit write fails, the change fails. Audit records
+database transaction. If the audit write fails, the change fails. Opening one
+user, one support ticket or one diagnostics report writes a `user.read`,
+`ticket.read` or `diagnostics.read` record. A user or ticket list writes
+`user.list` or `ticket.list`, and a search writes `user.search` or
+`ticket.search` with a keyed fingerprint of the term instead of the term, at
+most once a minute per administrator for the same term, page and filters. If that record cannot be
+written, the read answers `503` and shows nothing. Audit records
 are append-only through the API. Only `super` and `readonly` can read or export
 the full log. Other roles see their own entries.
 
@@ -95,7 +101,8 @@ portal controls rollout and publication; it does not create artifact evidence.
 | Release candidate | A signed pipeline submission with immutable artifact evidence |
 | Release record | An accepted candidate plus mutable publication, rollout, update, and kill-switch controls |
 | Support request | A secret-filtered text conversation owned by a guest email or website account |
-| Audit entry | An append-only record of an administrative mutation |
+| Diagnostics report | Fixed operation and code names a desktop sent, kept for 7 days when anonymous and 30 days when tied, and readable only by `super` and `support` |
+| Audit entry | An append-only record of an administrative mutation or of opening one person, ticket or report |
 
 Support replies appear in the signed-in account portal. Email is queued only
 for accounts that opted in. Delivery state is separate from portal visibility.

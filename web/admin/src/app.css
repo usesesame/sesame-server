@@ -246,6 +246,24 @@ tbody tr[role="button"]:focus-visible { outline: 2px solid var(--focus-ring); ou
 .reply-actions { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
 .reply-actions .check { margin-right: auto; }
 
+.unverified { margin-left: 8px; color: var(--gold-text); font-size: var(--type-2); white-space: nowrap; }
+.reply-boundary { margin: 8px 0 0; color: var(--text-muted); font-size: var(--type-2); line-height: 1.5; }
+.ticket-report { margin-bottom: 6px; }
+.ticket-report h4 { margin: 14px 0 6px; font-family: var(--font-ui); color: var(--text-muted); font-size: var(--type-2); font-weight: var(--weight-bold); }
+.report-tie { margin: 0 0 10px; color: var(--text-heading); font-size: var(--type-3); line-height: 1.5; }
+.ticket-report .message { margin-bottom: 12px; }
+.report-counts, .report-events { margin: 0; padding: 0; list-style: none; }
+.report-counts li { display: flex; justify-content: space-between; gap: 15px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: var(--type-2); }
+.report-counts code { color: var(--text-heading); }
+.report-events { max-height: min(40vh, 420px); overflow-y: auto; }
+.report-events li { padding: 9px 0; border-bottom: 1px solid var(--border); }
+.report-events strong, .report-events small { display: block; overflow-wrap: anywhere; }
+.report-events strong { color: var(--text-heading); font-family: var(--font-code); font-size: var(--type-2); }
+.report-events small { margin-top: 3px; color: var(--text-muted); font-size: var(--type-2); }
+.report-events li[data-level="error"] strong { color: var(--danger); }
+.report-events .crash-site::before { content: " · "; }
+.report-events:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
 .saved-replies { margin-top: 18px; }
 .saved-replies summary { cursor: pointer; color: var(--text-heading); font-size: var(--type-4); font-weight: var(--weight-bold); }
 .saved-reply-list { margin: 14px 0; }
