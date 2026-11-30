@@ -126,7 +126,18 @@ These settings are optional or have a default:
   Generate it with `openssl rand -hex 32`, and set it before the first vault
   exists, because a different value later no longer finds the existing vaults.
   A deployment that already holds Sync vaults cannot adopt it, because no
-  rekey path exists.
+  rekey path exists. The first start with a usable value stores a check
+  derived from it in `sesame_sync3_owner_key_check`. If a later start has a
+  different value, Sync stays closed and the log names the fix. While Sync
+  vaults exist and the value is missing, too short or different, account
+  deletion, staff deletion and Delete synced vault in the account portal refuse
+  with a 503. To recover, set the earlier value again and restart every API
+  process. If no vault exists yet, you can instead delete that row and restart
+  every API process with the new value. If the earlier value is lost while
+  vaults exist, those vaults cannot be matched to accounts again, and deletion
+  stays refused until the vault rows are removed by hand. A database that
+  already held vaults before this check existed binds the value it next starts
+  with, so an earlier change of the value stays undetected.
 - `SESAME_CHROME_EXTENSION_ID` is the Chrome Web Store id of the published
   extension, 32 letters from a to p. `GET /v1/extensions` builds the store
   address from it, so the website cannot link a listing the server was not

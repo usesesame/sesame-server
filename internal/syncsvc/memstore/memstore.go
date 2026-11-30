@@ -77,8 +77,26 @@ func (s *state) clone() *state {
 }
 
 type Store struct {
-	mutex sync.Mutex
-	data  *state
+	mutex      sync.Mutex
+	data       *state
+	ownerCheck string
+}
+
+var _ syncsvc.OwnerKeyCheckStorage = (*Store)(nil)
+
+func (s *Store) BindOwnerKeyCheck(ctx context.Context, check string) (string, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.ownerCheck == "" {
+		s.ownerCheck = check
+	}
+	return s.ownerCheck, nil
+}
+
+func (s *Store) AnyVault(ctx context.Context) (bool, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return len(s.data.vaults) > 0, nil
 }
 
 func New() *Store {

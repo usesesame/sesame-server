@@ -235,8 +235,10 @@ func main() {
 		os.Exit(1)
 	}
 	config.Sync = syncService
-	if config.SyncOwnerPepper != "" && len(config.SyncOwnerPepper) < httpapi.SyncOwnerPepperMinimumLength {
-		slog.Warn("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER is too short", "minimumLength", httpapi.SyncOwnerPepperMinimumLength)
+	config.SyncOwnerPepper, err = openSyncOwnerPepper(ctx, syncService, config.SyncOwnerPepper)
+	if err != nil {
+		slog.Error("Sesame API could not check SESAME_SYNC_OWNER_PEPPER against the stored vaults", "error", err)
+		os.Exit(1)
 	}
 	backgroundJobs.Add(1)
 	go func() {
@@ -703,4 +705,36 @@ func configuredOrigin(name string) (string, error) {
 		return "", errors.New(name + " must use HTTPS (HTTP is allowed only for loopback development)")
 	}
 	return strings.TrimSuffix(parsed.String(), "/"), nil
+}
+
+type syncOwnerKeyBinder interface {
+	BindOwnerKeyCheck(ctx context.Context, check string) error
+	HasVaults(ctx context.Context) (bool, error)
+}
+
+func openSyncOwnerPepper(ctx context.Context, binder syncOwnerKeyBinder, pepper string) (string, error) {
+	if pepper == "" {
+		return "", nil
+	}
+	if len(pepper) < httpapi.SyncOwnerPepperMinimumLength {
+		slog.Warn("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER is too short", "minimumLength", httpapi.SyncOwnerPepperMinimumLength)
+		return pepper, nil
+	}
+	err := binder.BindOwnerKeyCheck(ctx, httpapi.SyncOwnerKeyCheck(pepper))
+	if errors.Is(err, syncsvc.ErrOwnerKeyMismatch) {
+		exists, existsErr := binder.HasVaults(ctx)
+		if existsErr != nil {
+			return "", existsErr
+		}
+		fix := "restore the SESAME_SYNC_OWNER_PEPPER the stored vaults were saved with"
+		if !exists {
+			fix = "restore the earlier SESAME_SYNC_OWNER_PEPPER, or delete the row in sesame_sync3_owner_key_check because no synced vault exists"
+		}
+		slog.Error("Sesame Sync stays closed because SESAME_SYNC_OWNER_PEPPER differs from the value this database first used", "vaultsExist", exists, "fix", fix)
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return pepper, nil
 }

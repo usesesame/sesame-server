@@ -536,3 +536,26 @@ func (t *transaction) PurgeExpired(now time.Time) error {
 	}
 	return t.exec(`DELETE FROM sesame_sync3_pairings WHERE expires_at <= $1`, now)
 }
+
+var _ syncsvc.OwnerKeyCheckStorage = (*Store)(nil)
+
+func (s *Store) BindOwnerKeyCheck(ctx context.Context, check string) (string, error) {
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO sesame_sync3_owner_key_check (id, digest) VALUES (TRUE, $1)
+		ON CONFLICT (id) DO NOTHING`, check); err != nil {
+		return "", fmt.Errorf("bind sync owner key check: %w", err)
+	}
+	var bound string
+	if err := s.db.QueryRowContext(ctx, `SELECT digest FROM sesame_sync3_owner_key_check WHERE id`).Scan(&bound); err != nil {
+		return "", fmt.Errorf("read sync owner key check: %w", err)
+	}
+	return bound, nil
+}
+
+func (s *Store) AnyVault(ctx context.Context) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_sync3_vaults)`).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check for sync vaults: %w", err)
+	}
+	return exists, nil
+}
