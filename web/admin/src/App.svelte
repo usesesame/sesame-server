@@ -42,6 +42,8 @@
   let users: User[] = []
   let userQuery = ''
   let userLookup = ''
+  let lookupState: 'idle' | 'loading' | 'done' | 'failed' = 'idle'
+  let lookupTurn = 0
   let selectedUser: User | null = null
   let flags: Flag[] = []
   let plans: Plan[] = []
@@ -217,7 +219,7 @@
 
   async function openPage(next: Page) {
     page = next; selectedUser = null; error = ''; notice = ''; cancelPending(); stagedFlag = null; stagedRole = null
-    if (next === 'users') { users = []; userQuery = ''; userLookup = '' }
+    if (next === 'users') { lookupTurn++; users = []; userQuery = ''; userLookup = ''; lookupState = 'idle' }
     try {
       if (next === 'overview') { overview = null; projectNumbers = null; projectNumbersUnavailable = false; const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview'); overview = answer.overview; projectNumbers = answer.numbers ?? null; projectNumbersUnavailable = answer.numbersUnavailable === true }
       if (next === 'support') { await loadTickets(); void loadAssignees(); void loadSavedReplies() }
@@ -249,20 +251,28 @@
     } catch (reason) { showError(reason) }
   }
 
-  async function loadUsers() {
+  async function loadUsers(turn = lookupTurn) {
     if (!userLookup) { users = []; return }
-    users = (await request<{ users: User[] }>(`/v1/admin/users?query=${encodeURIComponent(userLookup)}`)).users
+    const found = (await request<{ users: User[] }>(`/v1/admin/users?query=${encodeURIComponent(userLookup)}`)).users
+    if (turn === lookupTurn) users = found
   }
 
   async function findUser(event: SubmitEvent) {
     event.preventDefault()
     const term = userQuery.trim()
     if (!term) return
-    userLookup = term; selectedUser = null; cancelPending(); error = ''
+    const turn = ++lookupTurn
+    userLookup = term; users = []; selectedUser = null; cancelPending(); error = ''; lookupState = 'loading'
     try {
-      await loadUsers()
+      await loadUsers(turn)
+      if (turn !== lookupTurn) return
+      lookupState = 'done'
       if (users.length === 1) await inspectUser(users[0].id)
-    } catch (reason) { showError(reason) }
+    } catch (reason) {
+      if (turn !== lookupTurn) return
+      lookupState = 'failed'
+      showError(reason)
+    }
   }
 
   function ticketQueryParams() {
@@ -418,7 +428,13 @@
 
   async function inspectUser(id: string) {
     if (selectedUser?.id !== id) cancelPending()
-    try { selectedUser = (await request<{ user: User }>(`/v1/admin/users/${id}`)).user } catch (reason) { showError(reason) }
+    const turn = ++lookupTurn
+    try {
+      const found = (await request<{ user: User }>(`/v1/admin/users/${id}`)).user
+      if (turn !== lookupTurn) return
+      if (selectedUser?.id !== found.id) cancelPending()
+      selectedUser = found
+    } catch (reason) { if (turn === lookupTurn) showError(reason) }
   }
 
   async function userAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
@@ -896,7 +912,7 @@
         </div>
       {:else if page === 'users'}
         <form class="toolbar" onsubmit={findUser}><input class="search" type="search" aria-label="Find a user" placeholder="Full email address or account id" autocomplete="off" bind:value={userQuery} /><button class="primary" type="submit" disabled={!userQuery.trim()}>Find</button></form>
-        {#if userLookup && users.length === 0}<p class="empty">No account has that email address or id.</p>{/if}
+        {#if lookupState === 'done' && users.length === 0}<p class="empty">No account has that email address or id.</p>{/if}
         <div class="split-view">{#if users.length}<section class="table-panel"><table><thead><tr><th>Email</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{user.email}</strong><small>{user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.emailVerified ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>{/if}
           {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{selectedUser.email}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div><div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div></dl>
             {#if selectedUser.betaAccess && !selectedUser.emailVerified}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
