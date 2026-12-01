@@ -9,11 +9,11 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
 | `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
-| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times | 30 days | Yes |
+| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
-| `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name | 180 days | Yes |
+| `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
@@ -87,8 +87,8 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## Tables with no personal data
 
-`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran.
+`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran. `sesame_daily_totals` keeps one row of totals per UTC day for 2 years, such as the number of accounts, active desktops and Sync vaults, and nothing that names or links to a person. While there are very few accounts, a total can still describe one person, so only admins who may already read users see these totals.
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, session, desktop, vault, licence and support request tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.

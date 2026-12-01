@@ -46,3 +46,17 @@ test('the table scan follows creates and drops in order', () => {
   ])
   assert.deepEqual([...tables].sort(), ['sesame_second', 'sesame_third'])
 })
+
+function sourceFiles(dir) {
+  return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+    const relative = join(dir, entry.name)
+    if (entry.isDirectory()) return sourceFiles(relative)
+    return entry.name.endsWith('.go') ? [relative] : []
+  })
+}
+
+test('the self-hosted server never touches the daily totals', () => {
+  for (const file of [...sourceFiles(join('cmd', 'sesame-server')), ...sourceFiles(join('internal', 'selfhost'))]) {
+    assert.doesNotMatch(readFileSync(join(root, file), 'utf8'), /daily_totals|DailyTotals/, `${file} names the daily totals`)
+  }
+})
