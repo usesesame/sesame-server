@@ -583,6 +583,7 @@ func lastAddrInPrefix(prefix netip.Prefix) netip.Addr {
 type maintenanceStore interface {
 	accounts.MaintenanceStore
 	DB() *sql.DB
+	RecordDailyTotals(context.Context, time.Time) error
 }
 
 func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifications.Outbox, maintenance *httpapi.MaintenanceState, capabilityKey ed25519.PrivateKey, capabilityKeyID string) {
@@ -619,6 +620,9 @@ func runMaintenanceOnce(ctx context.Context, store maintenanceStore, outbox noti
 		} else if n > 0 {
 			slog.Info("purged failed email outbox records", "count", n)
 		}
+	}
+	if err := store.RecordDailyTotals(ctx, time.Now()); err != nil {
+		slog.Warn("Sesame API could not record the daily totals", "error", err)
 	}
 	status = verifyAuditChain(ctx, store.DB(), capabilityKey, capabilityKeyID, status)
 	maintenance.Record(status, time.Now().UTC())

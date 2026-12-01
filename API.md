@@ -873,6 +873,15 @@ database transaction as the change. Requests are decoded with a small body
 limit and unknown-field rejection, and vault-shaped fields are rejected before
 route decoding.
 
+- `GET /v1/admin/overview` answers any signed-in admin with `{overview,numbers}`.
+  `numbers` holds counts only and never an email or id. It covers accounts,
+  verified accounts, new accounts in the last 30 days, accounts signed in on
+  the website in the last 30 days, linked desktops, desktops seen in the last 7
+  days, Sync vaults, live Sync licences, and the linked desktops by platform
+  and by app version. It also holds `days`, the last 182 rows of
+  `sesame_daily_totals`. The hourly maintenance pass writes one row of totals
+  for each finished UTC day and never changes it later, and rows older than two
+  years are deleted.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database
   readiness, release pipeline and artifact delivery state, capped email outbox

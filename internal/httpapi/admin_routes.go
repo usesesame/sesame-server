@@ -612,7 +612,12 @@ func (a *api) adminOverview(response http.ResponseWriter, request *http.Request)
 		adminStoreError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"overview": overview})
+	numbers, err := a.config.Admin.ProjectNumbers(request.Context())
+	if err != nil {
+		adminStoreError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"overview": overview, "numbers": numbers})
 }
 
 type ticketReplyRequest struct {

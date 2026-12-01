@@ -86,8 +86,8 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## Tables with no personal data
 
-`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran.
+`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran. `sesame_daily_totals` keeps one row of totals per UTC day for 2 years, such as the number of accounts, active desktops and Sync vaults, and nothing that names or links to a person.
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The Overview shows project totals and their history from `sesame_daily_totals`, counts only. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
