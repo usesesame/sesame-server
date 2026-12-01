@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApiError } from '../src/lib/api'
-import { StripeAddressError, billingFailure, formatPrice, formatWait, getBillingState, getSyncPrices, isStripeAddress, openBillingPortal, startCheckout } from '../src/lib/billing'
+import { StripeAddressError, billingFailure, formatPrice, formatWait, getBillingState, getSyncPrices, isStripeAddress, lastWithdrawalMinute, openBillingPortal, startCheckout, withdrawPurchase } from '../src/lib/billing'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -123,4 +123,24 @@ test('the billing state reader accepts the unfinished and paused states', async 
     stubApi({ 'GET /v1/account/billing': () => json(200, { state, cancelAtPeriodEnd: false }) })
     expect((await getBillingState()).state).toBe(state)
   }
+})
+
+test('a withdrawal posts with the CSRF token and returns the new state', async () => {
+  const fetchMock = stubApi({ 'POST /v1/account/billing/withdraw': () => json(202, { state: 'active', cancelAtPeriodEnd: false, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: true }) })
+  expect(await withdrawPurchase()).toEqual({ state: 'active', cancelAtPeriodEnd: false, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: true })
+  const call = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/v1/account/billing/withdraw'))
+  expect(call?.[1]?.method).toBe('POST')
+  expect(new Headers(call?.[1]?.headers).get('X-Sesame-CSRF')).toBe('csrf-test')
+  stubApi({ 'POST /v1/account/billing/withdraw': () => json(409, { error: { code: 'withdrawal_period_over', message: 'x' } }) })
+  await expect(withdrawPurchase()).rejects.toMatchObject({ code: 'withdrawal_period_over' })
+})
+
+test('the last minute to withdraw is one minute before the deadline, and a bad deadline gives none', () => {
+  expect(lastWithdrawalMinute('2026-12-15T22:00:00Z')?.toISOString()).toBe('2026-12-15T21:59:00.000Z')
+  expect(lastWithdrawalMinute('not a date')).toBeNull()
+})
+
+test('the withdrawal refusals each have their own sentence', () => {
+  expect(billingFailure(new ApiError('x', { code: 'withdrawal_period_over', status: 409 }))).toBe('The 14 days to withdraw from this purchase are over, so nothing was changed. You can still cancel the plan so it does not renew.')
+  expect(billingFailure(new ApiError('x', { code: 'withdrawal_not_available', status: 409 }))).toBe('This account has no purchase that can be withdrawn, so nothing was changed. Reload the page to see your plan.')
 })

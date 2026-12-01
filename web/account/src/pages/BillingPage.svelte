@@ -17,6 +17,7 @@
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
   import Icon from '../lib/Icon.svelte'
+  import WithdrawPurchase from '../lib/WithdrawPurchase.svelte'
 
   export let account: Account | null
   export let authState: AuthState = { state: 'loading' }
@@ -148,6 +149,11 @@
     return value === 'yearly' ? 'Paid yearly' : value === 'monthly' ? 'Paid monthly' : 'Sesame Sync'
   }
 
+  function changed(state: BillingState, message = '') {
+    plan = state
+    actionError = message
+  }
+
   function priceFor(value: BillingInterval) {
     const amount = value === 'monthly' ? prices?.monthly : prices?.yearly
     if (!amount || !prices) return ''
@@ -189,6 +195,12 @@
       </Notice>
     {:else if !plan}
       <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your plan</p></div>
+    {:else if plan.withdrawnAt && plan.state !== 'ended' && plan.state !== 'none'}
+      <section class="group" aria-labelledby="billing-withdrawn-title">
+        <h2 class="section-title" id="billing-withdrawn-title">Withdrawal received</h2>
+        <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}, and your Sesame Sync plan ends.</p>
+        <p class="group-note">{plan.refundPending ? 'The refund to the card you paid with is on its way. Sesame keeps sending it until Stripe confirms it, so you do not need to do anything.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
+      </section>
     {:else if plan.state === 'active'}
       <section class="group" aria-labelledby="billing-plan-title">
         <h2 class="section-title" id="billing-plan-title">Your plan</h2>
@@ -206,6 +218,7 @@
           <p class="field-hint">This opens Stripe, where you can change the plan or the card, cancel, and read invoices.</p>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'payment_due'}
       <section class="group" aria-labelledby="billing-due-title">
@@ -217,6 +230,7 @@
           <div class="button-row"><button class="button" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Update payment method'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'incomplete'}
       <section class="group" aria-labelledby="billing-incomplete-title">
@@ -239,11 +253,15 @@
           <div class="button-row"><a class="button" href="/support/request">Ask support</a><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else}
       <section class="group" aria-labelledby="billing-start-title">
         <h2 class="section-title" id="billing-start-title">{plan.state === 'ended' ? 'Your plan has ended' : 'Sesame Sync'}</h2>
-        {#if plan.state === 'ended'}
+        {#if plan.state === 'ended' && plan.withdrawnAt}
+          <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
+          <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
+        {:else if plan.state === 'ended'}
           <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
         {:else}
           <p class="group-note">Sesame Sync keeps your encrypted vault the same on every device you approve.</p>
@@ -268,6 +286,7 @@
           <div class="button-row"><button class="button" type="button" on:click={checkout} disabled={busy}>{busy ? 'Opening Stripe…' : plan.state === 'ended' ? 'Start Sync again' : 'Continue to payment'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {/if}
   {:else}

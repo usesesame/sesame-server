@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 )
@@ -23,7 +24,15 @@ type AccountEvent struct {
 	ExpiresAt time.Time         `json:"expiresAt"`
 }
 
+type accountEventWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 func (s *PostgresStore) RecordAccountEvent(ctx context.Context, event AccountEvent) error {
+	return RecordAccountEventOn(ctx, s.db, event)
+}
+
+func RecordAccountEventOn(ctx context.Context, writer accountEventWriter, event AccountEvent) error {
 	if event.AccountID == "" || event.Type == "" {
 		return nil
 	}
@@ -44,7 +53,7 @@ func (s *PostgresStore) RecordAccountEvent(ctx context.Context, event AccountEve
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = writer.ExecContext(ctx, `
 		INSERT INTO sesame_account_events (id, account_id, event_type, label, metadata, created_at, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, event.ID, event.AccountID, event.Type, event.Label, metadata, event.CreatedAt, event.ExpiresAt)

@@ -647,7 +647,7 @@ func TestTheCanaryValuesNeverReachTheLogsOrTheDatabase(t *testing.T) {
 	}
 	for column := range columns {
 		switch column {
-		case "provider_subscription_id", "provider", "account_id", "status", "price_id", "current_period_end", "cancel_at_period_end", "first_failure_at", "reconcile_after", "reconcile_failures", "missing_checks", "livemode", "updated_at":
+		case "provider_subscription_id", "provider", "account_id", "status", "price_id", "current_period_end", "cancel_at_period_end", "first_failure_at", "reconcile_after", "reconcile_failures", "missing_checks", "livemode", "updated_at", "started_at", "withdrawn_at":
 		default:
 			t.Fatalf("the subscription row has an unexpected column %s", column)
 		}

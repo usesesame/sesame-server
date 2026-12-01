@@ -89,12 +89,12 @@ func bindCustomer(ctx context.Context, tx *sql.Tx, provider, accountID, customer
 
 func upsertSubscription(ctx context.Context, tx *sql.Tx, provider, accountID string, view SubscriptionView, now time.Time, live bool) error {
 	var owner, status, priceID string
-	var periodEnd, firstFailure sql.NullTime
+	var periodEnd, firstFailure, startedAt sql.NullTime
 	var cancelAtEnd bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT account_id, status, price_id, current_period_end, cancel_at_period_end, first_failure_at
+		SELECT account_id, status, price_id, current_period_end, cancel_at_period_end, first_failure_at, started_at
 		FROM sesame_billing_subscriptions WHERE provider_subscription_id = $1 FOR UPDATE
-	`, view.SubscriptionID).Scan(&owner, &status, &priceID, &periodEnd, &cancelAtEnd, &firstFailure)
+	`, view.SubscriptionID).Scan(&owner, &status, &priceID, &periodEnd, &cancelAtEnd, &firstFailure, &startedAt)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -118,19 +118,20 @@ func upsertSubscription(ctx context.Context, tx *sql.Tx, provider, accountID str
 	}
 	if !found {
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO sesame_billing_subscriptions (provider_subscription_id, provider, account_id, livemode, status, price_id, current_period_end, cancel_at_period_end, first_failure_at, updated_at)
-			VALUES ($1, $2, $3, $10, $4, $5, $6, $7, $8, $9)
-		`, view.SubscriptionID, provider, accountID, view.Status, view.PriceID, nullTime(view.CurrentPeriodEnd), view.CancelAtPeriodEnd, failure, now, live)
+			INSERT INTO sesame_billing_subscriptions (provider_subscription_id, provider, account_id, livemode, status, price_id, current_period_end, cancel_at_period_end, first_failure_at, updated_at, started_at)
+			VALUES ($1, $2, $3, $10, $4, $5, $6, $7, $8, $9, $11)
+		`, view.SubscriptionID, provider, accountID, view.Status, view.PriceID, nullTime(view.CurrentPeriodEnd), view.CancelAtPeriodEnd, failure, now, live, nullTime(view.StartedAt))
 		return err
 	}
-	if status == view.Status && priceID == view.PriceID && sameTime(periodEnd, view.CurrentPeriodEnd) && cancelAtEnd == view.CancelAtPeriodEnd && failureUnchanged {
+	startUnchanged := view.StartedAt.IsZero() || sameTime(startedAt, view.StartedAt)
+	if status == view.Status && priceID == view.PriceID && sameTime(periodEnd, view.CurrentPeriodEnd) && cancelAtEnd == view.CancelAtPeriodEnd && failureUnchanged && startUnchanged {
 		return nil
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE sesame_billing_subscriptions
-		SET status = $2, price_id = $3, current_period_end = $4, cancel_at_period_end = $5, first_failure_at = $6, updated_at = $7
+		SET status = $2, price_id = $3, current_period_end = $4, cancel_at_period_end = $5, first_failure_at = $6, updated_at = $7, started_at = COALESCE($8, started_at)
 		WHERE provider_subscription_id = $1
-	`, view.SubscriptionID, view.Status, view.PriceID, nullTime(view.CurrentPeriodEnd), view.CancelAtPeriodEnd, failure, now)
+	`, view.SubscriptionID, view.Status, view.PriceID, nullTime(view.CurrentPeriodEnd), view.CancelAtPeriodEnd, failure, now, nullTime(view.StartedAt))
 	return err
 }
 

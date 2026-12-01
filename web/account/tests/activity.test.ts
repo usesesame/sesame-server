@@ -11,6 +11,7 @@ function recordedEventTypes() {
     if (!name.endsWith('.go') || name.endsWith('_test.go')) continue
     const source = readFileSync(join(serverRoutes, name), 'utf8')
     for (const match of source.matchAll(/recordAccountEvent\([^,]+,[^,]+,\s*"([a-z_]+)"/g)) types.add(match[1])
+    for (const match of source.matchAll(/AccountEvent\{[^}]*Type:\s*"([a-z_]+)"/g)) types.add(match[1])
   }
   return [...types].sort()
 }
