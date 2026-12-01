@@ -42,6 +42,12 @@ type fakeSubscription struct {
 	CancelAtEnd   bool
 	LatestInvoice string
 	Price         string
+	StartDate     time.Time
+}
+
+type fakePaidInvoice struct {
+	ID     string
+	PaidAt time.Time
 }
 
 func metadataFor(account string) string {
@@ -104,6 +110,9 @@ type fakeStripe struct {
 	refunded            []string
 	expired             []string
 	idempo              map[string]string
+	paid                map[string][]fakePaidInvoice
+	refundsDown         atomic.Bool
+	onCancel            func()
 }
 
 type recordedStripeRequest struct {
@@ -128,14 +137,51 @@ func (f *fakeStripe) customerDetails() string {
 }
 
 func (f *fakeStripe) subscriptionJSON(id string, sub *fakeSubscription) string {
-	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%q,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
-		id, sub.Status, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, sub.LatestInvoice, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
+	start := ""
+	if !sub.StartDate.IsZero() {
+		start = fmt.Sprintf(`"start_date":%d,`, sub.StartDate.Unix())
+	}
+	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,%s"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%q,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
+		id, sub.Status, start, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, sub.LatestInvoice, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
+}
+
+func (f *fakeStripe) paidInvoicesJSON(subscription string) string {
+	items := make([]string, 0, len(f.paid[subscription]))
+	for _, invoice := range f.paid[subscription] {
+		items = append(items, fmt.Sprintf(`{"id":%q,"livemode":false,"status":"paid","status_transitions":{"paid_at":%d},"parent":{"subscription_details":{"subscription":%q}}}`, invoice.ID, invoice.PaidAt.Unix(), subscription))
+	}
+	return `{"object":"list","has_more":false,"data":[` + strings.Join(items, ",") + `]}`
+}
+
+func (f *fakeStripe) addPaidInvoice(subscription, invoice string, paidAt time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paid == nil {
+		f.paid = map[string][]fakePaidInvoice{}
+	}
+	f.paid[subscription] = append(f.paid[subscription], fakePaidInvoice{ID: invoice, PaidAt: paidAt})
+	f.invoices[invoice] = subscription
+}
+
+func (f *fakeStripe) refundCount(intent string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, value := range f.refunded {
+		if value == intent {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodPost && request.URL.Path == "/v1/checkout/sessions" && f.checkoutGate != nil {
 		f.checkoutArrived.Add(1)
 		<-f.checkoutGate
+	}
+	if request.Method == http.MethodDelete && f.onCancel != nil {
+		f.onCancel()
 	}
 	if f.hang.Load() && (request.Method == http.MethodDelete || strings.HasSuffix(request.URL.Path, "/expire")) {
 		<-request.Context().Done()
@@ -205,6 +251,8 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case request.Method == http.MethodPost && strings.HasSuffix(path, "/expire"):
 		f.expired = append(f.expired, strings.TrimSuffix(strings.TrimPrefix(path, "/v1/checkout/sessions/"), "/expire"))
 		f.write(response, 200, `{"status":"expired"}`)
+	case request.Method == http.MethodPost && path == "/v1/refunds" && f.refundsDown.Load():
+		f.write(response, 503, `{"error":{"type":"api_error"}}`)
 	case request.Method == http.MethodPost && path == "/v1/refunds":
 		f.refunded = append(f.refunded, form.Get("payment_intent"))
 		f.write(response, 200, `{"id":"re_fake","status":"succeeded"}`)
@@ -250,7 +298,7 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case request.Method == http.MethodGet && path == "/v1/invoices" && f.endlessInvoices.Load():
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
 	case request.Method == http.MethodGet && path == "/v1/invoices":
-		f.write(response, 200, `{"object":"list","data":[]}`)
+		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
 	case path == "/v1/invoice_payments" && form.Get("invoice") != "":
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"id":"inpay_fake","invoice":%q,"status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_for_%s"}}]}`, form.Get("invoice"), form.Get("invoice")))
 	case path == "/v1/invoice_payments":
@@ -349,18 +397,18 @@ type billingEnv struct {
 	client  *stripe.Client
 }
 
-func newBillingEnv(t *testing.T) *billingEnv {
+func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
 	t.Helper()
 	fake := newFakeStripe(t)
 	client := fake.client(t)
 	var store *billing.Store
-	env := newSyncHostEnv(t, func(config *Config) {
+	env := newSyncHostEnv(t, append([]func(*Config){func(config *Config) {
 		config.DeploymentProfile = DeploymentProfileProject
 		config.AdminStepUpTTL = time.Minute
 		store = billing.NewStore(config.Accounts.(*accounts.PostgresStore).DB(), "price_fictionalMonthly", "price_fictionalYearly")
 		config.Billing = store
 		config.Stripe = client
-	})
+	}}, options...)...)
 	env.api.config.Billing = store
 	env.api.config.BillingProvider = client
 	if _, err := env.db.ExecContext(context.Background(), `TRUNCATE sesame_billing_events, sesame_billing_pending_cancels, sesame_billing_checkouts, sesame_billing_prices`); err != nil {
@@ -456,6 +504,11 @@ func (e *billingEnv) canUpload(account syncHostAccount) bool {
 
 func (e *billingEnv) subscribe(account syncHostAccount, session, subscription string) {
 	e.t.Helper()
+	e.subscribeAt(account, session, subscription, time.Time{})
+}
+
+func (e *billingEnv) subscribeAt(account syncHostAccount, session, subscription string, startDate time.Time) {
+	e.t.Helper()
 	started := e.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
 	if started.Code != http.StatusOK {
 		e.t.Fatalf("checkout = %d %s", started.Code, started.Body.String())
@@ -467,10 +520,13 @@ func (e *billingEnv) subscribe(account syncHostAccount, session, subscription st
 		e.t.Fatal(err)
 	}
 	checkout := body.URL[strings.LastIndex(body.URL, "/")+1:]
-	e.stripe.setSubscription(subscription, fakeSubscription{Status: "active", Account: account.id, Customer: "cus_" + strings.TrimPrefix(subscription, "sub_"), PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour), LatestInvoice: "in_" + strings.TrimPrefix(subscription, "sub_")})
+	e.stripe.setSubscription(subscription, fakeSubscription{Status: "active", Account: account.id, Customer: "cus_" + strings.TrimPrefix(subscription, "sub_"), PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour), LatestInvoice: "in_" + strings.TrimPrefix(subscription, "sub_"), StartDate: startDate})
 	e.stripe.mu.Lock()
 	e.stripe.invoices["in_"+strings.TrimPrefix(subscription, "sub_")] = subscription
 	e.stripe.mu.Unlock()
+	if !startDate.IsZero() {
+		e.stripe.addPaidInvoice(subscription, "in_"+strings.TrimPrefix(subscription, "sub_"), startDate.Add(5*time.Second))
+	}
 	e.stripe.completeCheckout(checkout, subscription)
 	if done := e.webhook("evt_done_"+subscription, "checkout.session.completed", "checkout.session", checkout, "", time.Now()); done.Code != http.StatusOK {
 		e.t.Fatalf("checkout webhook = %d %s", done.Code, done.Body.String())

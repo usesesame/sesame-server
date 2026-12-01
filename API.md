@@ -722,9 +722,14 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
 
 - `GET /v1/account/billing` is limited to 60 reads per client per minute, like
   the other account reads, and returns
-  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?}`
+  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?,withdrawUntil?,withdrawnAt?,refundPending?}`
   for the signed-in account. `interval` is `monthly` or `yearly`. It carries
-  no provider id.
+  no provider id. `withdrawUntil` is the first instant the purchase can no
+  longer be withdrawn. It is the end of the 14th day after the purchase day in
+  Lithuanian time, and never less than 14 days after the purchase. It is left
+  out when Stripe has not reported the purchase time, when the first payment
+  never succeeded, and after a withdrawal. `withdrawnAt` and `refundPending`
+  appear once the purchase was withdrawn.
 - `POST /v1/account/billing/checkout` with `{interval:"monthly"|"yearly"}`
   returns `{url}`, a Stripe Checkout address on `stripe.com`. It needs a
   verified email, CSRF and the account origin, and it is rate limited per
@@ -739,6 +744,18 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   customer portal session for the account's own customer, where the person
   changes plan, updates the card and reads invoices. It answers
   `404 billing_customer_not_found` before the first payment.
+- `POST /v1/account/billing/withdraw` with no body withdraws the current
+  purchase while `withdrawUntil` is in the future. It needs a session, CSRF
+  and the account origin, but not a verified email, and it is rate limited per
+  client and per account. Inside the account's billing lock it stores a
+  pending cancel that refunds every invoice of the subscription, records a
+  `billing_withdrawn` account event and queues the confirmation email in one
+  transaction, then asks Stripe to cancel and refund. If Stripe does not
+  answer, the billing maintenance loop retries until both are done. It answers
+  `202` with the state above, also when the purchase was already withdrawn,
+  `409 withdrawal_period_over` after the deadline and
+  `409 withdrawal_not_available` when there is nothing to withdraw. Sync ends
+  when Stripe confirms the cancel through the webhook.
 - `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
   no CSRF token, it refuses any request with an `Origin` header, and the body
   limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body

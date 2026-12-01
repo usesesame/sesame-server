@@ -47,6 +47,7 @@ type SubscriptionView struct {
 	CancelAtPeriodEnd bool
 	LatestInvoiceID   string
 	FailedAt          time.Time
+	StartedAt         time.Time
 }
 
 type Provider interface {
