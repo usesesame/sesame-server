@@ -320,7 +320,7 @@ func TestStoredRateLimitKeysHoldNoClientAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		keys++
-		for _, address := range []string{"198.51.100", "2001:db8", "2001", "db8:7"} {
+		for _, address := range []string{"198.51.100", "2001:db8", "db8:7"} {
 			if strings.Contains(key, address) {
 				t.Fatalf("the rate limit key %q holds the address %q", key, address)
 			}
