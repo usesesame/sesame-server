@@ -659,7 +659,10 @@ func (s *Store) planStateOn(ctx context.Context, q querier, accountID string) (P
 	current, err := currentSubscription(ctx, q, accountID, s.live, false)
 	if errors.Is(err, sql.ErrNoRows) {
 		state := PlanState{State: PlanNone}
-		return state, s.addRefusal(ctx, q, accountID, &state)
+		if err := s.addRefusal(ctx, q, accountID, &state); err != nil {
+			return PlanState{}, err
+		}
+		return state, nil
 	}
 	if err != nil {
 		return PlanState{}, err

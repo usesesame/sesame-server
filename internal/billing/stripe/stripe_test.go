@@ -638,6 +638,14 @@ func TestTheCheckoutKeyChangesWithThePriceAndTheGeneration(t *testing.T) {
 	}
 }
 
+func TestTheCheckoutKeyChangesWithTheRequestFormat(t *testing.T) {
+	day := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	earlier := sha256.Sum256([]byte("acct-a" + "\x00" + IntervalYearly + "\x00" + "" + "\x00" + "price_a" + "\x00" + "0" + "\x00" + day.Format("2006-01-02")))
+	if checkoutKey("acct-a", IntervalYearly, "", "price_a", 0, day) == "sesame-checkout-"+hex.EncodeToString(earlier[:]) {
+		t.Fatalf("a checkout in the new request format reused the key of the earlier format, so Stripe would refuse a same-day retry after a deploy")
+	}
+}
+
 func TestACheckoutForACustomerStripeDeletedSaysSo(t *testing.T) {
 	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
 		if request.form.Get("customer") != "" {
