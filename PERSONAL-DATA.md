@@ -2,7 +2,7 @@
 
 This page lists every table in the hosted server's PostgreSQL database, what each one holds about a person, how long it is kept and whether deleting the account removes it. The self-hosted server keeps its own SQLite store, which this page does not cover. The server never holds vault contents in a form it can read, because Sesame Sync stores only ciphertext. A contract test fails when a migration adds a table this page does not name.
 
-The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row.
+The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row. When it was not verified, the trigger makes the address eligible for the beta again instead, so a stranger who signed up with someone else's address cannot lock that person out.
 
 ## Accounts and sign-in
 
@@ -15,7 +15,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name | 180 days | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
-| `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row, when the address was verified |
+| `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
 | `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
 

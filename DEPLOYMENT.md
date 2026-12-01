@@ -87,8 +87,9 @@ These values matter most. The comments in the example explain them as well.
   and queued email can never be delivered. The API refuses to start when SMTP
   is configured without this key. Back it up somewhere that survives this
   disk.
-- `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses in rate-limit
-  rows and admin audit entries, and of admin search terms. The API refuses to
+- `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
+  addresses in rate-limit rows, of admin addresses in audit entries, and of
+  admin search terms. The API refuses to
   start when it is shorter than 32 characters, so make it with
   `openssl rand -hex 32`. Changing it only resets rate limits and makes older
   audit hashes stop matching new ones.

@@ -14,6 +14,8 @@ BEGIN
      OR (OLD.email_verified_at IS NOT NULL AND account_id IS NULL AND LOWER(email) = LOWER(OLD.email));
   DELETE FROM sesame_beta_eligibility
   WHERE OLD.email_verified_at IS NOT NULL AND LOWER(email) = LOWER(OLD.email) AND status = 'registered';
+  UPDATE sesame_beta_eligibility SET status = 'eligible', registered_at = NULL
+  WHERE OLD.email_verified_at IS NULL AND LOWER(email) = LOWER(OLD.email) AND status = 'registered';
   RETURN OLD;
 END $$ LANGUAGE plpgsql;
 

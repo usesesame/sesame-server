@@ -353,6 +353,9 @@ func TestDeletingAnUnverifiedAccountKeepsTicketsSentFromItsAddress(t *testing.T)
 	if left := count(`SELECT COUNT(*) FROM sesame_support_requests WHERE id = $1`, account.id+"-linked"); left != 0 {
 		t.Fatal("the ticket the account itself opened was kept")
 	}
+	if left := count(`SELECT COUNT(*) FROM sesame_email_outbox WHERE support_message_id IS NULL AND kind = 'support-reply' AND to_email = $1`, account.email); left != 0 {
+		t.Fatal("the reply email of the account's own ticket was kept")
+	}
 	for table, column := range map[string]string{"sesame_support_requests": "id", "sesame_support_messages": "ticket_id", "sesame_support_notes": "ticket_id", "sesame_support_access_links": "ticket_id"} {
 		if left := count(`SELECT COUNT(*) FROM `+table+` WHERE `+column+` = $1`, account.id+"-typed"); left != 1 {
 			t.Fatalf("%s lost a ticket sent from an address the account never proved it owns", table)
@@ -361,7 +364,7 @@ func TestDeletingAnUnverifiedAccountKeepsTicketsSentFromItsAddress(t *testing.T)
 	if left := count(`SELECT COUNT(*) FROM sesame_email_outbox WHERE support_message_id = $1`, account.id+"-typed-reply"); left != 1 {
 		t.Fatal("the reply email of a ticket from an unproved address was deleted")
 	}
-	if left := count(`SELECT COUNT(*) FROM sesame_beta_eligibility WHERE email = $1 AND status = 'registered'`, account.email); left != 1 {
-		t.Fatal("an unverified account's deletion removed the beta row of its address")
+	if left := count(`SELECT COUNT(*) FROM sesame_beta_eligibility WHERE email = $1 AND status = 'eligible' AND registered_at IS NULL`, account.email); left != 1 {
+		t.Fatal("an unverified account's deletion did not make its address eligible again")
 	}
 }
