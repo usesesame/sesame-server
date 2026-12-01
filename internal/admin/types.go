@@ -449,3 +449,35 @@ var VaultShapedFields = map[string]struct{}{
 	"passwords": {}, "totpSecret": {}, "totpSeed": {}, "backupCodes": {}, "recoveryKit": {},
 	"recoveryNotes": {}, "credentialImport": {}, "vaultKey": {}, "ciphertext": {},
 }
+
+type ProjectNumbers struct {
+	Accounts         int           `json:"accounts"`
+	VerifiedAccounts int           `json:"verifiedAccounts"`
+	NewAccounts30d   int           `json:"newAccounts30d"`
+	WebActive30d     int           `json:"webActive30d"`
+	DesktopsLinked   int           `json:"desktopsLinked"`
+	DesktopsActive7d int           `json:"desktopsActive7d"`
+	SyncVaults       int           `json:"syncVaults"`
+	SyncLicences     int           `json:"syncLicences"`
+	Platforms        []NamedCount  `json:"platforms"`
+	Versions         []NamedCount  `json:"versions"`
+	Days             []DailyTotals `json:"days"`
+}
+
+type NamedCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+type DailyTotals struct {
+	Day              string `json:"day"`
+	Accounts         int    `json:"accounts"`
+	VerifiedAccounts int    `json:"verifiedAccounts"`
+	NewAccounts      int    `json:"newAccounts"`
+	WebActive30d     int    `json:"webActive30d"`
+	DesktopsLinked   int    `json:"desktopsLinked"`
+	DesktopsActive7d int    `json:"desktopsActive7d"`
+	SyncVaults       int    `json:"syncVaults"`
+	SyncLicences     int    `json:"syncLicences"`
+	NewTickets       int    `json:"newTickets"`
+}

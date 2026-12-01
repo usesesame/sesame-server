@@ -11,6 +11,9 @@ export type ReleaseArtifact = { id: string; format: 'nsis' | 'appimage' | 'deb' 
 export type Release = { id: string; channel: string; platform: string; architecture: string; version: string; url: string; sha256: string; signature: string; signingKeyId: string; supportedWindows: string; releaseNotesUrl: string; rollbackNotice: string; status: 'draft' | 'published' | 'withdrawn'; rolloutPercent: number; updateEnabled: boolean; killSwitch: boolean; manifestRevision: number; releaseSetDigest: string; releaseSetVerifiedAt?: string; artifacts: ReleaseArtifact[]; publicationBlockers: string[]; audit: AuditEntry[]; publishedAt?: string; artifact?: ReleaseArtifact }
 export type AuditEntry = { id: number; adminEmail: string; action: string; targetType: string; targetId?: string; detail: Record<string, unknown>; createdAt: string }
 export type Overview = { users: number; newUsersThisWeek: number; betaUsers: number; unverifiedUsers: number; suspendedUsers: number; activeAdminSessions: number; openTickets: number; unassignedTickets: number; urgentTickets: number }
+export type NamedCount = { name: string; count: number }
+export type DailyTotals = { day: string; accounts: number; verifiedAccounts: number; newAccounts: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; newTickets: number }
+export type ProjectNumbers = { accounts: number; verifiedAccounts: number; newAccounts30d: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; platforms: NamedCount[]; versions: NamedCount[]; days: DailyTotals[] }
 export type OperationalStatus = 'ready' | 'degraded' | 'unavailable' | 'not_configured' | 'not_run'
 export type OperationalSnapshot = {
   api: { status: OperationalStatus }

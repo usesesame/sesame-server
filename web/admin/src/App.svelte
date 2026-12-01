@@ -6,10 +6,11 @@
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
+  import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
   import { REFUND_REASON_LABELS, REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
-  import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
+  import type { AdminAccount, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
   type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean }
@@ -43,6 +44,8 @@
   let stepUpBusy = false
   let stepUpResolvers: ((renewed: boolean) => void)[] = []
   let overview: Overview | null = null
+  let projectNumbers: ProjectNumbers | null = null
+  let projectNumbersUnavailable = false
   let users: User[] = []
   let userQuery = ''
   let userLookup = ''
@@ -227,7 +230,7 @@
     page = next; selectedUser = null; error = ''; notice = ''; cancelPending(); stagedFlag = null; stagedRole = null
     if (next === 'users') { lookupTurn++; users = []; userQuery = ''; userLookup = ''; lookupState = 'idle' }
     try {
-      if (next === 'overview') { overview = null; overview = (await request<{ overview: Overview }>('/v1/admin/overview')).overview }
+      if (next === 'overview') { overview = null; projectNumbers = null; projectNumbersUnavailable = false; const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview'); overview = answer.overview; projectNumbers = answer.numbers ?? null; projectNumbersUnavailable = answer.numbersUnavailable === true }
       if (next === 'support') { await loadTickets(); void loadAssignees(); void loadSavedReplies() }
       if (next === 'flags') flags = (await request<{ flags: Flag[] }>('/v1/admin/flags')).flags
       if (next === 'plans') plans = (await request<{ plans: Plan[] }>('/v1/admin/plans')).plans
@@ -799,6 +802,7 @@
               {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
             </dl>
           {/if}
+          {#if projectNumbers}<ProjectNumbersPanel numbers={projectNumbers} />{:else if projectNumbersUnavailable}<p class="message error">The project numbers could not be loaded. Open the Overview again in a moment.</p>{/if}
         {/if}
       {:else if page === 'support'}
         <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Support status">{supportAnnouncement}</p>
