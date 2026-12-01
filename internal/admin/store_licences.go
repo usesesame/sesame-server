@@ -105,14 +105,12 @@ func (s *Store) syncLicences(ctx context.Context, accountID string) ([]UserLicen
 }
 
 type BillingRefund struct {
-	Action         string
-	AmountMinor    int64
-	Currency       string
-	KeepUntil      time.Time
-	Reason         string
-	InvoiceID      string
-	SubscriptionID string
-	Since          time.Time
+	Action      string
+	AmountMinor int64
+	Currency    string
+	KeepUntil   time.Time
+	Reason      string
+	Since       time.Time
 }
 
 type KeptLicence struct {
@@ -122,7 +120,7 @@ type KeptLicence struct {
 func (s *Store) RecordBillingRefundTx(ctx context.Context, tx *sql.Tx, actor Account, accountID string, refund BillingRefund, ipHash string) (KeptLicence, error) {
 	detail := map[string]any{
 		"action": refund.Action, "reason": refund.Reason, "amountMinor": refund.AmountMinor, "currency": refund.Currency,
-		"invoiceId": refund.InvoiceID, "subscriptionId": refund.SubscriptionID, "refundsPaidSince": refund.Since.UTC().Format(time.RFC3339),
+		"refundsPaidSince": refund.Since.UTC().Format(time.RFC3339),
 	}
 	var kept KeptLicence
 	if refund.KeepUntil.IsZero() {

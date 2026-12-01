@@ -81,3 +81,10 @@ export function formatMinorAmount(amount: number, currency: string): string {
   const whole = String(Math.trunc(amount)).padStart(digits + 1, '0')
   return digits === 0 ? `${whole} ${code}` : `${whole.slice(0, -digits)}.${whole.slice(-digits)} ${code}`
 }
+
+export const REFUND_REASON_LABELS: Record<string, string> = {
+  withdrawal_by_message: 'Asked to withdraw by message',
+  service_problem: 'Sync did not work for them',
+  charged_in_error: 'Charged by mistake',
+  goodwill: 'Goodwill',
+}

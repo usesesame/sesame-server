@@ -893,14 +893,16 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
 - `POST /v1/admin/users/{accountID}/billing/refund` with
   `{action:"refund_keep"|"refund_end",reason,invoiceId}` refunds the latest payment of
   the account's current subscription. It exists only when billing is on, needs
-  the `licences:write` permission and a fresh step-up, and takes a plain ASCII
-  reason of at most 200 characters with no card number or email address. The
+  the `licences:write` permission and a fresh step-up, and takes a `reason`
+  that is one of `withdrawal_by_message`, `service_problem`,
+  `charged_in_error` or `goodwill`, so no free text reaches the audit log.
+  Any other reason answers `400 invalid_refund_reason`. The
   `invoiceId` must still be the latest invoice, or it answers
   `409 refund_payment_changed`. It reads the latest invoice from Stripe,
   then, inside the account's billing lock and one transaction, records the
   refund, a pending cancel that cancels the subscription and refunds every
   invoice paid since that payment, the `user.billing.refund` audit entry with
-  the action, reason, amount and currency, and the email to the person. With
+  the action, reason code, amount and currency but no Stripe id, and the email to the person. With
   `refund_keep` it also grants or extends a Sync licence of the source
   `refund` until the end of the paid period, and never shortens it. With
   `refund_end` it revokes a `refund` licence that an earlier refund kept. It

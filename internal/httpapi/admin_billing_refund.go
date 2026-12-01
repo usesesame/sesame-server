@@ -28,15 +28,9 @@ type adminRefundRequest struct {
 	InvoiceID string `json:"invoiceId"`
 }
 
-var (
-	invoiceIDPattern = regexp.MustCompile(`^in_[A-Za-z0-9_]{1,250}$`)
-	longDigitRun     = regexp.MustCompile(`[0-9](?:[ -]?[0-9]){11,}`)
-	emailShape       = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
-)
+var invoiceIDPattern = regexp.MustCompile(`^in_[A-Za-z0-9_]{1,250}$`)
 
-func safeRefundReason(reason string) bool {
-	return reason != "" && safeReason(reason) && !longDigitRun.MatchString(reason) && !emailShape.MatchString(reason)
-}
+var refundReasons = map[string]bool{"withdrawal_by_message": true, "service_problem": true, "charged_in_error": true, "goodwill": true}
 
 func (a *api) adminBillingRefundPreview(response http.ResponseWriter, request *http.Request) {
 	accountID := request.PathValue("accountID")
@@ -118,9 +112,9 @@ func (a *api) adminBillingRefund(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusBadRequest, "invalid_refund_action", "Choose whether Sync ends now or at the end of the paid period.")
 		return
 	}
-	reason := strings.TrimSpace(input.Reason)
-	if !safeRefundReason(reason) {
-		writeError(response, http.StatusBadRequest, "invalid_refund_reason", "Give a reason in plain ASCII of at most 200 characters, with no card number or email address.")
+	reason := input.Reason
+	if !refundReasons[reason] {
+		writeError(response, http.StatusBadRequest, "invalid_refund_reason", "Choose a reason from the list.")
 		return
 	}
 	if !invoiceIDPattern.MatchString(input.InvoiceID) {
@@ -196,7 +190,7 @@ func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, a
 	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
 	var message AccountEmail
 	refund, err := lock.RefundLatest(ctx, a.config.Stripe.Name(), action, subscriptionID, expectedInvoice, invoice, func(ctx context.Context, tx *sql.Tx, refund billing.AdminRefund) error {
-		recorded, err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason, InvoiceID: refund.InvoiceID, SubscriptionID: refund.SubscriptionID, Since: refund.Since}, ipHash)
+		recorded, err := a.config.Admin.RecordBillingRefundTx(ctx, tx, actor, accountID, adminstore.BillingRefund{Action: refund.Action, AmountMinor: refund.AmountMinor, Currency: refund.Currency, KeepUntil: refund.KeepUntil, Reason: reason, Since: refund.Since}, ipHash)
 		if err != nil {
 			return err
 		}

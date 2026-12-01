@@ -6,7 +6,7 @@
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
-  import { REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { REFUND_REASON_LABELS, REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
@@ -482,12 +482,12 @@
   }
 
   async function refundLatest() {
-    if (!selectedUser || busy || confirmBusy || !refundReason.trim() || !refundAction || !refundPreview) return
+    if (!selectedUser || busy || confirmBusy || !refundReason || !refundAction || !refundPreview) return
     const id = selectedUser.id
     confirmBusy = true
     busy = true
     try {
-      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason.trim(), invoiceId: refundPreview.payment.invoiceId })
+      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason, invoiceId: refundPreview.payment.invoiceId })
       cancelPending()
       showNotice(refundSentence(answer.refund))
       await inspectUser(id)
@@ -1006,13 +1006,13 @@
                 <p class="empty">{refundBlocked(refundPreview)}</p>
                 <div class="action-grid"><button onclick={cancelPending}>Close</button></div>
               {:else if pending === 'refund' && refundPreview}
-                <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason.trim() !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
+                <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
                   <fieldset class="confirm-field refund-choice">
                     <legend>Sync after the refund</legend>
                     <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
                     <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End the plan now</label>
                   </fieldset>
-                  <label class="confirm-field">Reason, shown only to staff<input bind:value={refundReason} maxlength="200" /></label>
+                  <label class="confirm-field">Reason, shown only to staff<select bind:value={refundReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(REFUND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                 </ConfirmRow>
               {:else}
                 <div class="action-grid"><button onclick={openRefund} disabled={busy}>Refund the latest payment</button></div>
