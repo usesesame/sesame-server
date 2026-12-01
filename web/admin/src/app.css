@@ -328,3 +328,29 @@ code, dd, td small { overflow-wrap: anywhere; }
 .toolbar > span { white-space: nowrap; }
 .reply-actions button { white-space: nowrap; }
 .setting-row select { width: 11rem; min-width: 0; }
+
+:root { --chart-series: #2f7a46; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --chart-series: #5aae72; } }
+:root[data-theme="dark"] { --chart-series: #5aae72; }
+.project { max-width: 1040px; margin-top: var(--space-6); }
+.project h2 { margin-bottom: var(--space-2); font-size: var(--type-5); }
+.project h3 { margin: 0 0 var(--space-2); font-size: var(--type-3); }
+.project > .empty { margin: var(--space-3) 0 0; }
+.project-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-4); margin-top: var(--space-4); }
+.project-chart { min-width: 0; margin: 0; }
+.project-chart figcaption { margin-bottom: var(--space-1); color: var(--text-heading); font-size: var(--type-3); font-weight: var(--weight-medium); }
+.chart-frame { position: relative; min-width: 0; }
+.chart-frame svg { display: block; overflow: visible; }
+.chart-frame .grid { stroke: var(--border); stroke-width: 1; }
+.chart-frame .tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart-frame .mark-line { fill: none; stroke: var(--chart-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-frame .mark-fill { fill: var(--chart-series); }
+.chart-frame .mark-dot { fill: var(--chart-series); stroke: var(--bg); stroke-width: 2; }
+.chart-frame .crosshair { stroke: var(--text-muted); stroke-width: 1; }
+.chart-frame .hit { fill: transparent; cursor: default; }
+.chart-tip { position: absolute; top: -6px; transform: translate(-50%, -100%); display: grid; gap: 2px; margin: 0; padding: 6px 10px; border-radius: var(--control-radius); background: var(--surface); box-shadow: var(--shadow-raised); color: var(--text-muted); font-size: var(--type-2); white-space: nowrap; pointer-events: none; }
+.chart-tip strong { color: var(--text-heading); font-weight: var(--weight-medium); }
+.project-chart details { margin-top: var(--space-2); font-size: var(--type-2); }
+.project-chart summary { color: var(--text-muted); cursor: pointer; }
+.project-chart table { margin-top: var(--space-2); }
+.project-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
