@@ -1,11 +1,3 @@
 {
-  "entries": [
-    {
-      "id": "GHSA-ghv9-86vm-4v8m",
-      "package": "cross-spawn",
-      "reason": "The fixed 7.1 releases are younger than the seven day minimum release age that npm enforces here. cross-spawn is a development dependency that eslint uses on Linux, it is not part of anything shipped, and the flaw needs Windows batch files.",
-      "reviewed": "2026-12-01",
-      "expires": "2026-12-08"
-    }
-  ]
+  "entries": []
 }
