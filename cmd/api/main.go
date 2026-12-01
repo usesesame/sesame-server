@@ -280,7 +280,7 @@ func main() {
 			tracker.Run(ctx, activity.RefreshInterval)
 		}()
 	}
-	runMaintenanceOnce(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
+	maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	backgroundJobs.Add(1)
 	go func() {
 		defer backgroundJobs.Done()
@@ -596,10 +596,21 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purgeContext, cancel := context.WithTimeout(ctx, 30*time.Second)
-			runMaintenanceOnce(purgeContext, store, outbox, maintenance, capabilityKey, capabilityKeyID)
-			cancel()
+			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
 		}
+	}
+}
+
+var maintenanceBudget = 30 * time.Second
+
+func maintenancePass(ctx context.Context, store maintenanceStore, outbox notifications.Outbox, maintenance *httpapi.MaintenanceState, capabilityKey ed25519.PrivateKey, capabilityKeyID string) {
+	purgeContext, cancel := context.WithTimeout(ctx, maintenanceBudget)
+	runMaintenanceOnce(purgeContext, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+	cancel()
+	totalsContext, cancelTotals := context.WithTimeout(ctx, dailyTotalsBudget)
+	defer cancelTotals()
+	if err := store.RecordDailyTotalsNow(totalsContext); err != nil {
+		slog.Warn("Sesame API could not record the daily totals", "error", err)
 	}
 }
 
@@ -625,11 +636,6 @@ func runMaintenanceOnce(ctx context.Context, store maintenanceStore, outbox noti
 	}
 	status = verifyAuditChain(ctx, store.DB(), capabilityKey, capabilityKeyID, status)
 	maintenance.Record(status, time.Now().UTC())
-	totalsContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), dailyTotalsBudget)
-	defer cancel()
-	if err := store.RecordDailyTotalsNow(totalsContext); err != nil {
-		slog.Warn("Sesame API could not record the daily totals", "error", err)
-	}
 }
 
 func verifyAuditChain(ctx context.Context, db *sql.DB, capabilityKey ed25519.PrivateKey, capabilityKeyID string, status httpapi.OperationalStatus) httpapi.OperationalStatus {

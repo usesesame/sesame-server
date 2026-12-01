@@ -57,7 +57,7 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 	}{
 		{"daily-totals-before", dayStart.Add(-time.Microsecond), dayStart.Add(-time.Microsecond)},
 		{"daily-totals-first", dayStart, dayStart.Add(time.Hour)},
-		{"daily-totals-last", dayEnd.Add(-time.Microsecond), dayEnd},
+		{"daily-totals-last", dayEnd.Add(-time.Microsecond), nil},
 		{"daily-totals-after", dayEnd, dayEnd},
 	} {
 		exec(`INSERT INTO sesame_accounts (id, email, password_hash, created_at, email_verified_at) VALUES ($1, $1 || '@example.invalid', 'fictional-hash', $2, $3)`, account.id, account.created, account.verified)
@@ -109,7 +109,7 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 	if err := store.RecordDailyTotals(ctx, firstPass); err != nil {
 		t.Fatal(err)
 	}
-	want := dailyRow{accounts: 3, verified: 3, newAccounts: 2, webActive: 3, desktopsLinked: 3, desktopsActive: 2, vaults: 1, licences: 1, newTickets: 2}
+	want := dailyRow{accounts: 3, verified: 2, newAccounts: 2, webActive: 3, desktopsLinked: 3, desktopsActive: 2, vaults: 1, licences: 1, newTickets: 2}
 	row, found := readDailyRow(t, db, "2001-03-10")
 	if !found || row != want {
 		t.Fatalf("the row for 2001-03-10 = %+v found %v, want %+v", row, found, want)
@@ -307,5 +307,16 @@ func TestTheMaintenanceEntryTakesTheDayFromTheDatabaseClock(t *testing.T) {
 	}
 	if _, found := readDailyRow(t, db, "2001-07-03"); !found {
 		t.Fatal("the maintenance entry did not take the day from the database clock")
+	}
+}
+
+func TestTheActivityEventsHaveAnIndexForTheSignInCount(t *testing.T) {
+	_, db := lifecycleTestStore(t)
+	var definition string
+	if err := db.QueryRowContext(context.Background(), `SELECT indexdef FROM pg_indexes WHERE indexname = 'sesame_account_events_type_time_idx'`).Scan(&definition); err != nil {
+		t.Fatalf("the sign-in count index is missing: %v", err)
+	}
+	if !strings.Contains(definition, "(event_type, created_at)") {
+		t.Fatalf("the sign-in count index = %s", definition)
 	}
 }

@@ -11,6 +11,3 @@ CREATE TABLE IF NOT EXISTS sesame_daily_totals (
   new_tickets INTEGER NOT NULL CHECK (new_tickets >= 0),
   recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-CREATE INDEX IF NOT EXISTS sesame_account_events_type_time_idx
-  ON sesame_account_events (event_type, created_at);

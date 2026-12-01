@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"regexp"
 	"sort"
+	"time"
+
+	"usesesame.app/backend/internal/accounts"
 )
 
 func (s *Store) Overview(ctx context.Context) (Overview, error) {
@@ -37,6 +40,11 @@ func (s *Store) SchemaVersion(ctx context.Context) (string, error) {
 
 const projectHistoryDays = 182
 
+func HistoryStart(today time.Time) time.Time {
+	start := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -projectHistoryDays)
+	return start.AddDate(0, 0, -((int(start.Weekday()) + 6) % 7))
+}
+
 func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 	numbers := ProjectNumbers{Platforms: []NamedCount{}, Versions: []NamedCount{}, Days: []DailyTotals{}}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -44,23 +52,17 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 		return ProjectNumbers{}, err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM sesame_accounts),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE email_verified_at IS NOT NULL),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= NOW() - INTERVAL '30 days'),
-			(SELECT COUNT(*) FROM (
-				SELECT account_id FROM sesame_account_events WHERE event_type IN ('sign_in', 'password_recovered') AND created_at >= NOW() - INTERVAL '30 days'
-				UNION
-				SELECT account_id FROM sesame_sessions WHERE created_at >= NOW() - INTERVAL '30 days'
-			) signed_in),
-			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE expires_at > NOW()),
-			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE last_seen_at >= NOW() - INTERVAL '7 days' AND expires_at > NOW()),
-			(SELECT COUNT(*) FROM sesame_sync3_vaults),
-			(SELECT COUNT(*) FROM sesame_licences WHERE product = 'sync' AND status IN ('active', 'grace_period'))
-	`).Scan(&numbers.Accounts, &numbers.VerifiedAccounts, &numbers.NewAccounts30d, &numbers.WebActive30d, &numbers.DesktopsLinked, &numbers.DesktopsActive7d, &numbers.SyncVaults, &numbers.SyncLicences); err != nil {
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&now); err != nil {
 		return ProjectNumbers{}, err
 	}
+	totals, err := accounts.ProjectTotalsAt(ctx, tx, now, now.Add(-30*24*time.Hour))
+	if err != nil {
+		return ProjectNumbers{}, err
+	}
+	numbers.Accounts, numbers.VerifiedAccounts, numbers.NewAccounts30d = totals.Accounts, totals.VerifiedAccounts, totals.NewAccounts
+	numbers.WebActive30d, numbers.DesktopsLinked, numbers.DesktopsActive7d = totals.SignedIn30d, totals.DesktopsLinked, totals.DesktopsActive7d
+	numbers.SyncVaults, numbers.SyncLicences = totals.SyncVaults, totals.SyncLicences
 	platforms, err := desktopCounts(ctx, tx, "platform", knownPlatform)
 	if err != nil {
 		return ProjectNumbers{}, err
@@ -74,9 +76,9 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 		SELECT to_char(day, 'YYYY-MM-DD'), accounts, verified_accounts, new_accounts, web_active_30d,
 			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets
 		FROM sesame_daily_totals
-		WHERE day >= date_trunc('week', (NOW() AT TIME ZONE 'UTC')::date - $1::int)::date
+		WHERE day >= $1::date
 		ORDER BY day
-	`, projectHistoryDays)
+	`, HistoryStart(now.UTC()).Format("2006-01-02"))
 	if err != nil {
 		return ProjectNumbers{}, err
 	}

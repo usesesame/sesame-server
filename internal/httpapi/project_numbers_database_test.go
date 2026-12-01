@@ -72,6 +72,7 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 	after, _, body := env.projectNumbers(t, reader)
 	deltas := map[string][2]int{
 		"accounts":        {before.Accounts, after.Accounts - 2},
+		"new accounts":    {before.NewAccounts30d, after.NewAccounts30d - 2},
 		"desktops linked": {before.DesktopsLinked, after.DesktopsLinked - 3},
 		"desktops active": {before.DesktopsActive7d, after.DesktopsActive7d - 1},
 		"sync licences":   {before.SyncLicences, after.SyncLicences - 1},

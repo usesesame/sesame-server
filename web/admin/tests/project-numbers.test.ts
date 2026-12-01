@@ -149,3 +149,13 @@ test('an admin whose role cannot read users sees no project section and no error
   expect(screen.queryByRole('region', { name: 'Project' })).toBeNull()
   expect(screen.queryByText(/could not be loaded/)).toBeNull()
 })
+
+test('a week alone between gaps still shows as a point on the line', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+  mockApp(numbers([day('2026-11-02', { accounts: 8 }), day('2026-11-23', { accounts: 9 }), day('2026-11-30', { accounts: 12 })]))
+  render(App)
+  const section = await screen.findByRole('region', { name: 'Project' })
+  const chart = section.querySelectorAll('.project-chart')[0]
+  expect(chart.querySelectorAll('circle.lone')).toHaveLength(1)
+})

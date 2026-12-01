@@ -875,25 +875,29 @@ route decoding.
 
 - `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
   adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
-  counts only. It covers accounts, verified accounts, new accounts in the last
-  30 days, accounts that signed in on the website in the last 30 days, linked
+  counts only, taken from one read-only snapshot at the database's current
+  time. It covers accounts, verified accounts, new accounts in the last 30
+  days, accounts that signed in on the website in the last 30 days, linked
   desktops, linked desktops seen in the last 7 days, Sync vaults and live Sync
   licences. A sign-in is a `sign_in` or `password_recovered` activity entry or
   a website session started in that time, which covers the session that email
-  verification starts. It also counts linked desktops by platform and by app version.
-  Only `linux`, `windows` and `macos`, and versions shaped like `0.7.0`, are
-  named. Any other value a desktop reports is counted as `other`, and the
-  smallest known groups past the first seven are folded into `other` too, while
-  an empty value stays its own group. `days` holds the rows of
-  `sesame_daily_totals` from the Monday on or before the date 182 days ago. The hourly
-  maintenance pass writes one row for each finished UTC day by the database
-  clock. It counts the accounts, desktops, vaults and licences created before
-  that day ended, and the sign-ins, new accounts and tickets inside it. A
-  desktop counts as active when it was seen in the 7 days before the pass, and
-  an account as verified when it is verified at the pass. The row never
-  changes later, and rows older than two years are deleted. If the numbers
-  cannot be read, the overview answers without them and with
-  `numbersUnavailable: true`.
+  verification starts. It also counts linked desktops by platform and by app
+  version, after trimming spaces. Only `linux`, `windows` and `macos`, and
+  versions shaped like `0.7.0`, are named. Any other value a desktop reports
+  is counted as `other`, the smallest known groups past the first seven are
+  folded into `other` too, and an empty value stays its own group. `days`
+  holds the rows of `sesame_daily_totals` from the Monday on or before the date
+  182 days ago. If the numbers cannot be read, the overview answers without
+  them and with `numbersUnavailable: true`.
+- After each hourly maintenance pass, on its own 30 second budget, the server
+  writes one row of `sesame_daily_totals` for the UTC day that last ended by
+  the database clock, unless that day already has a row. The row is counted
+  the same way as `numbers`, as of the end of that day: accounts, desktops,
+  vaults and licences created before it ended, desktops seen in the 7 days
+  before it ended or since, sign-ins in the 30 days before it ended, and the
+  new accounts and tickets inside the day. Verification and licence status are
+  read when the row is written. The row never changes later, and rows older
+  than two years are deleted.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database
   readiness, release pipeline and artifact delivery state, capped email outbox

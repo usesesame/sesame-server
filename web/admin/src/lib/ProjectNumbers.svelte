@@ -60,6 +60,12 @@
     return weeks.map((week, index) => `${index === 0 || weeksBetween(weeks[index - 1].start, week.start) > 1 ? 'M' : 'L'}${shape.x(index).toFixed(1)},${shape.y(item.value(week)).toFixed(1)}`).join(' ')
   }
 
+  function alone(index: number) {
+    const before = index === 0 || weeksBetween(weeks[index - 1].start, weeks[index].start) > 1
+    const after = index === weeks.length - 1 || weeksBetween(weeks[index].start, weeks[index + 1].start) > 1
+    return before && after
+  }
+
   function barPath(x: number, top: number, baseline: number, width: number) {
     const radius = Math.min(4, (baseline - top) / 2, width / 2)
     const left = x - width / 2
@@ -94,6 +100,9 @@
                 {/each}
               {:else}
                 <path class="mark-line" d={linePath(chart, item)} />
+                {#each weeks as week, index (week.start)}
+                  {#if alone(index) && index !== weeks.length - 1}<circle class="mark-dot lone" cx={shape.x(index)} cy={shape.y(item.value(week))} r="4" />{/if}
+                {/each}
                 <circle class="mark-dot" cx={shape.x(weeks.length - 1)} cy={shape.y(item.value(weeks[weeks.length - 1]))} r="4" />
               {/if}
               <text class="tick" x={shape.x(0)} y={height - 6} text-anchor={item.kind === 'bars' ? 'middle' : 'start'}>{weekLabel(weeks[0].start)}</text>

@@ -9,7 +9,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
 | `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
-| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times | 30 days | Yes |
+| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
@@ -90,4 +90,4 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, desktop, vault and licence tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, session, desktop, vault, licence and support request tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.

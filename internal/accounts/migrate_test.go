@@ -38,8 +38,17 @@ func TestEmbeddedMigrationsParse(t *testing.T) {
 			t.Fatalf("ordinary migration %s must run its file unchanged", m.version)
 		}
 	}
-	if len(concurrent) != 1 || concurrent["0053_account_events_expiry_index"] != "idx_account_events_expires_at" {
-		t.Fatalf("concurrent index migrations = %v, want only 0053 building idx_account_events_expires_at", concurrent)
+	want := map[string]string{
+		"0053_account_events_expiry_index":    "idx_account_events_expires_at",
+		"0065_account_events_type_time_index": "sesame_account_events_type_time_idx",
+	}
+	if len(concurrent) != len(want) {
+		t.Fatalf("concurrent index migrations = %v, want %v", concurrent, want)
+	}
+	for version, index := range want {
+		if concurrent[version] != index {
+			t.Fatalf("concurrent index migrations = %v, want %v", concurrent, want)
+		}
 	}
 }
 
