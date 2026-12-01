@@ -54,7 +54,7 @@ func TestTheConsoleShowsThePlanInvoicesAndRefundsWithoutCardData(t *testing.T) {
 	support := env.seedAdmin("billing-facts-support", adminstore.RoleSupport)
 	account, session := env.verifiedAccount("billing-facts-flow")
 	env.subscribeAt(account, session, "sub_facts_flow", time.Now().UTC().Add(-30*24*time.Hour))
-	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "Fictional goodwill"}); done.Code != http.StatusOK {
+	if done := env.refund(admin, account.id, map[string]string{"action": "refund_keep", "reason": "goodwill"}); done.Code != http.StatusOK {
 		t.Fatalf("refund = %d %s", done.Code, done.Body.String())
 	}
 	recorder, facts := env.billingFacts(support, account.id)
