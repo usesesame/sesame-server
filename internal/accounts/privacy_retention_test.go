@@ -130,3 +130,46 @@ func TestPurgeExpiredRemovesExpiredDesktopUpdateTicketsOnly(t *testing.T) {
 		t.Fatalf("update tickets left = %d, want the unexpired one", got)
 	}
 }
+
+func TestTheForgetMigrationClearsTypedSuspensionReasons(t *testing.T) {
+	_, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	cleanup := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id IN ('account-typed-reason', 'account-coded-reason')`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason) VALUES
+			('account-typed-reason', 'typed-reason@example.invalid', 'fictional-hash', NOW(), 'Chargeback from Casey, card ending 4242'),
+			('account-coded-reason', 'coded-reason@example.invalid', 'fictional-hash', NOW(), 'payment_fraud')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	for _, m := range migrations {
+		if m.version == "0063_forget_deleted_accounts" {
+			if _, err := db.ExecContext(ctx, m.sql); err != nil {
+				t.Fatal(err)
+			}
+			ran = true
+		}
+	}
+	if !ran {
+		t.Fatal("migration 0063 was not found")
+	}
+	for id, want := range map[string]sql.NullString{"account-typed-reason": {}, "account-coded-reason": {String: "payment_fraud", Valid: true}} {
+		var reason sql.NullString
+		var suspended bool
+		if err := db.QueryRowContext(ctx, `SELECT suspended_reason, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, id).Scan(&reason, &suspended); err != nil {
+			t.Fatal(err)
+		}
+		if reason != want || !suspended {
+			t.Fatalf("%s = reason %v suspended %v, want %v and still suspended", id, reason, suspended, want)
+		}
+	}
+}

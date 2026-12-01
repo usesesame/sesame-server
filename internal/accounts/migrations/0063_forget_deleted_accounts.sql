@@ -27,3 +27,7 @@ FOR EACH ROW EXECUTE FUNCTION sesame_forget_deleted_account();
 
 CREATE INDEX IF NOT EXISTS sesame_support_requests_lower_email_idx
   ON sesame_support_requests (LOWER(email));
+
+UPDATE sesame_accounts SET suspended_reason = NULL
+WHERE suspended_reason IS NOT NULL
+  AND suspended_reason NOT IN ('abuse', 'account_takeover', 'payment_fraud', 'legal_order', 'person_asked');

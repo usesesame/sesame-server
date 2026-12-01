@@ -8,7 +8,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. A suspension made before reasons became a list keeps its typed reason | While the account exists | Yes |
+| `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
 | `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |

@@ -89,6 +89,9 @@ func TestAUserIsFoundOnlyByTheFullEmailOrAccountID(t *testing.T) {
 			t.Fatalf("a user.search entry = %s", detail)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if searches == 0 {
 		t.Fatal("no lookup was audited")
 	}
@@ -328,6 +331,9 @@ func TestStoredRateLimitKeysHoldNoClientAddress(t *testing.T) {
 		if !strings.HasPrefix(key, operation+":client:") || len(key) != len(operation)+len(":client:")+32 {
 			t.Fatalf("the rate limit key %q is not a hashed client key", key)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	if keys != 4 {
 		t.Fatalf("rate limit keys = %d, want one per client and one per /64", keys)
