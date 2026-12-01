@@ -171,6 +171,9 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if !SellsTo(country) {
+			if err := forgetCheckout(ctx, tx, session); err != nil {
+				return EventResult{}, err
+			}
 			if err := s.refuseOutsideEU(ctx, tx, provider.Name(), accountID, event.SubscriptionID); err != nil {
 				return EventResult{}, err
 			}
@@ -428,10 +431,7 @@ func cancelAndRefund(ctx context.Context, provider Provider, subscriptionID stri
 	if !cancelled(ctx, provider, subscriptionID) {
 		return errCancelNotConfirmed
 	}
-	if err := provider.RefundLatestPayment(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
-		return err
-	}
-	return nil
+	return provider.RefundLatestPayment(ctx, subscriptionID)
 }
 
 func refusedBefore(ctx context.Context, q querier, subscriptionID string) (bool, error) {
@@ -467,10 +467,7 @@ func cancelThenRefundLatest(ctx context.Context, tx *sql.Tx, provider Provider, 
 			return err
 		}
 	}
-	if err := provider.RefundLatestPayment(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
-		return err
-	}
-	return nil
+	return provider.RefundLatestPayment(ctx, subscriptionID)
 }
 
 func claimedAccount(event Event, stored string, view SubscriptionView) (string, Rejection) {

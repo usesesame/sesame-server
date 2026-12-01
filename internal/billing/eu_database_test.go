@@ -471,3 +471,63 @@ func TestLaterEventsNeverCutTheBackoffShort(t *testing.T) {
 		t.Fatalf("a later event moved the next try from %v to %v", due, after)
 	}
 }
+
+func TestARefusedPurchaseWhoseRefundStripeCannotFindStaysQueuedAndAlerts(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("outside-eu-refund-gone")
+	env.provider.latestErr = ErrSubscriptionGone
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	env.refuse(account, "sub_refund_gone")
+	env.store.now = func() time.Time { return time.Now().UTC().Add(time.Hour) }
+	if _, err := env.store.RunPendingCancels(context.Background(), env.provider, 10); err != nil {
+		t.Fatal(err)
+	}
+	if env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_refund_gone' AND refund AND NOT completed`) != 1 {
+		t.Fatalf("a refund Stripe could not find was marked done although nothing was refunded")
+	}
+	if state, _ := env.store.PlanState(context.Background(), account); state.RefusedAt == nil || !state.RefusalPending {
+		t.Fatalf("a refusal whose refund never happened is shown as refunded: %+v", state)
+	}
+	if !bytes.Contains(captured.Bytes(), []byte("Refund the payment in the Stripe dashboard")) {
+		t.Fatalf("a refund Stripe could not find raised no alert: %s", captured.String())
+	}
+}
+
+func TestAnOrphanWhoseRefundStripeCannotFindIsLeftToTheQueue(t *testing.T) {
+	env := newCoreEnv(t)
+	account := env.account("orphan-refund-gone")
+	env.paidView(account, "sub_orphan_refund_gone")
+	if _, err := env.db.Exec(`DELETE FROM sesame_accounts WHERE id = $1`, account); err != nil {
+		t.Fatal(err)
+	}
+	env.provider.latestErr = ErrSubscriptionGone
+	if _, err := env.store.HandleEvent(context.Background(), env.provider, Event{ID: "evt_orphan_refund_gone", Type: "customer.subscription.updated", SubscriptionID: "sub_orphan_refund_gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if env.provider.cancelCount("sub_orphan_refund_gone") != 1 {
+		t.Fatalf("the orphan was not cancelled")
+	}
+	if env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_orphan_refund_gone' AND refund AND NOT completed`) != 1 {
+		t.Fatalf("an orphan whose refund Stripe could not find was not left to the queue")
+	}
+}
+
+func TestARefusalRetiresItsCheckoutWhenTheSubscriptionEventComesFirst(t *testing.T) {
+	env := newCoreEnv(t)
+	ctx := context.Background()
+	account := env.account("outside-eu-checkout-row")
+	if err := env.store.RecordCheckout(ctx, "fake", account, "cs_auto_sub_checkout_row"); err != nil {
+		t.Fatal(err)
+	}
+	generation := env.count(`SELECT COALESCE((SELECT generation FROM sesame_billing_checkout_generations WHERE account_id = $1), 0)`, account)
+	env.refuse(account, "sub_checkout_row")
+	if env.count(`SELECT COUNT(*) FROM sesame_billing_checkouts WHERE provider_session_id = 'cs_auto_sub_checkout_row'`) != 0 {
+		t.Fatalf("the refused checkout stayed open, so a retry the same day could get it back")
+	}
+	if env.count(`SELECT COALESCE((SELECT generation FROM sesame_billing_checkout_generations WHERE account_id = $1), 0)`, account) != generation+1 {
+		t.Fatalf("the checkout generation did not move on after the refusal")
+	}
+}
