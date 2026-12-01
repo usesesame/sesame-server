@@ -878,8 +878,8 @@ route decoding.
   counts only, counted as of the database's current time. It covers accounts,
   verified accounts, new accounts in the last 30 days, accounts that signed in
   on the website in the last 30 days, linked desktops, linked desktops seen in
-  the last 7 days, Sync vaults, and accounts with a live Sync licence, which
-  uses the same rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
+  the last 7 days, Sync vaults, and verified accounts with a live Sync
+  licence, judged by the same licence rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
   a website session started in that time, which covers the session that email
   verification starts. It also counts linked desktops by platform and by app
   version, after trimming spaces. Only `linux`, `windows` and `macos`, and
@@ -893,11 +893,12 @@ route decoding.
   30 second budget, the server writes one row of `sesame_daily_totals` for the
   UTC day that last ended by the database clock, unless that day already has a
   row. The row is counted the same way as `numbers`, as of the end of that
-  day: accounts, vaults and licences created before it ended, desktops created
-  before it ended and not expired then, desktops among those seen in the 7 days
-  before it ended or since, sign-ins in the 30 days before it ended, and the
-  new accounts and tickets inside the day. Verification and licence status are
-  read when the row is written. The row never changes later, and rows older
+  day: accounts and vaults created before it ended, verified accounts with a
+  Sync licence that was live when it ended, desktops created before it ended
+  and not expired then, desktops among those seen in the 7 days before it
+  ended or since, sign-ins in the 30 days before it ended, and the new
+  accounts and tickets inside the day. Verification and the licence status
+  itself are read when the row is written. The row never changes later, and rows older
   than two years are deleted.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database

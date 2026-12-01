@@ -25,7 +25,9 @@ func TestProjectNumbersCountAsOfTheDatabaseClockAndTheLast30Days(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash, created_at) VALUES
 		('clock-numbers-recent', 'clock-numbers-recent@example.invalid', 'fictional-hash', '2001-06-10 12:00:00+00'),
 		('clock-numbers-older', 'clock-numbers-older@example.invalid', 'fictional-hash', '2001-05-20 12:00:00+00'),
-		('clock-numbers-later', 'clock-numbers-later@example.invalid', 'fictional-hash', '2001-07-05 12:00:00+00')`); err != nil {
+		('clock-numbers-later', 'clock-numbers-later@example.invalid', 'fictional-hash', '2001-07-05 12:00:00+00'),
+		('clock-numbers-edge-in', 'clock-numbers-edge-in@example.invalid', 'fictional-hash', '2001-06-04 00:30:00+00'),
+		('clock-numbers-edge-out', 'clock-numbers-edge-out@example.invalid', 'fictional-hash', '2001-06-04 00:29:59.999999+00')`); err != nil {
 		t.Fatal(err)
 	}
 	separator := "?"
@@ -41,7 +43,7 @@ func TestProjectNumbersCountAsOfTheDatabaseClockAndTheLast30Days(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if numbers.Accounts != 2 || numbers.NewAccounts30d != 1 {
-		t.Fatalf("as of 2001-07-04 the numbers are %d accounts and %d new in 30 days, want 2 and 1", numbers.Accounts, numbers.NewAccounts30d)
+	if numbers.Accounts != 4 || numbers.NewAccounts30d != 2 {
+		t.Fatalf("as of 2001-07-04 the numbers are %d accounts and %d new in 30 days, want 4 and 2", numbers.Accounts, numbers.NewAccounts30d)
 	}
 }

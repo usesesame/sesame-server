@@ -39,7 +39,7 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 	if err := s.db.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM sesame_licences
-			WHERE account_id = $1 AND product = $2 AND (`+liveLicenceCondition("$3")+`)
+			WHERE account_id = $1 AND product = $2 AND `+liveLicenceCondition("$3")+`
 		)
 	`, accountID, SyncProduct, now).Scan(&live); err != nil {
 		return SyncAccess{}, err

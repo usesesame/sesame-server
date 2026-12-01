@@ -127,9 +127,11 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 		{"daily-totals-edge-0", "sync", "grace_period", dayStart, nil, dayEnd.Add(-time.Hour)},
 		{"daily-totals-edge-1", "other", "active", dayStart, nil, nil},
 		{"daily-totals-edge-2", "sync", "active", dayEnd, nil, nil},
+		{"daily-totals-edge-3", "sync", "active", dayStart, nil, nil},
 	} {
 		exec(`INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at, expires_at, grace_ends_at) VALUES ($1, $2, $3, $4, 'manual', $5, $6, $7)`, fmt.Sprintf("daily-totals-licence-%d", index), licence.account, licence.product, licence.status, licence.issued, licence.expires, licence.graceEnds)
 	}
+	exec(`INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at) VALUES ('daily-totals-licence-billing', 'daily-totals-first', 'sync', 'active', 'billing', $1)`, dayStart)
 	firstPass := dayEnd.Add(5 * time.Minute)
 	if err := store.RecordDailyTotals(ctx, firstPass); err != nil {
 		t.Fatal(err)
