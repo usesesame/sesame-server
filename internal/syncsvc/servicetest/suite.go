@@ -36,6 +36,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("a live pairing belongs to the session that began it", func(t *testing.T) { testPairingClaim(t, factory) })
 	t.Run("a revoked device cannot list devices", func(t *testing.T) { testDevicesNeedApproval(t, factory) })
 	t.Run("checkpoints stay inside the stored range and the vault head", func(t *testing.T) { testCheckpointBounds(t, factory) })
+	t.Run("a key package is deleted once its device activates it", func(t *testing.T) { testKeyPackagesGoAtActivation(t, factory) })
 	t.Run("the device list stops growing at its cap except for removals", func(t *testing.T) { testDeviceListCap(t, factory) })
 }
 
@@ -1036,4 +1037,57 @@ func testDeviceListCap(t *testing.T, factory Factory) {
 	if syncsvc.MaxDeviceListEntries != 2000 {
 		t.Fatalf("the default device list cap = %d", syncsvc.MaxDeviceListEntries)
 	}
+}
+
+func testKeyPackagesGoAtActivation(t *testing.T, factory Factory) {
+	e := newEnv(t, factory, syncsvc.Config{})
+	ctx := context.Background()
+	laptop, desktop, phone := e.newDevice("laptop"), e.newDevice("desktop"), e.newDevice("phone")
+	e.createVault(laptop)
+	approveOnly := func(newcomer device) {
+		e.confirmPairing(laptop, newcomer)
+		entry := e.addEntry(laptop, newcomer)
+		input := syncsvc.ApproveInput{Entry: entry, Package: e.keyPackage(laptop, newcomer, e.list(laptop).Epoch(), entry.Digest())}
+		if err := e.svc.Approve(ctx, e.caller(laptop), e.sign(laptop, "POST", "/v1/sync/approve", []byte("approve")), input); err != nil {
+			t.Fatalf("approve %s: %v", newcomer.id, err)
+		}
+	}
+	activate := func(d device, digest string) error {
+		return e.svc.Activate(ctx, e.caller(d), e.sign(d, "POST", "/v1/sync/activate", []byte("activate")), syncsvc.ActivateInput{PackageDigest: digest})
+	}
+	approveOnly(desktop)
+	approveOnly(phone)
+	pkg, err := e.svc.KeyPackage(ctx, e.caller(desktop))
+	if err != nil {
+		t.Fatalf("the new device has no package: %v", err)
+	}
+
+	expect(t, activate(desktop, "wrong-digest"), syncsvc.ErrConflict)
+	if _, err := e.svc.KeyPackage(ctx, e.caller(desktop)); err != nil {
+		t.Fatalf("a refused activation deleted the package: %v", err)
+	}
+
+	if err := activate(desktop, pkg.Digest()); err != nil {
+		t.Fatalf("activation was refused: %v", err)
+	}
+	expect(t, func() error { _, err := e.svc.KeyPackage(ctx, e.caller(desktop)); return err }(), syncsvc.ErrNotFound)
+	if _, err := e.svc.KeyPackage(ctx, e.caller(phone)); err != nil {
+		t.Fatalf("another device's package went with it: %v", err)
+	}
+	if err := activate(desktop, pkg.Digest()); err != nil {
+		t.Fatalf("activating again after a lost answer was refused: %v", err)
+	}
+	if e.vault(laptop).Epoch != 1 {
+		t.Fatal("a repeated activation changed the vault")
+	}
+
+	e.activate(phone)
+	if err := e.remove(laptop, phone, desktop); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := e.svc.KeyPackage(ctx, e.caller(desktop)); err != nil {
+		t.Fatalf("the survivor has no new package: %v", err)
+	}
+	e.activate(desktop)
+	expect(t, func() error { _, err := e.svc.KeyPackage(ctx, e.caller(desktop)); return err }(), syncsvc.ErrNotFound)
 }

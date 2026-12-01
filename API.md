@@ -697,7 +697,9 @@ into any Sync handler.
   epoch by one without removing a device, with a new key package for every other
   device.
 - `GET /v1/sync/key-package` and `POST /v1/sync/activate` hand a device its
-  package and record that it holds the key.
+  package and record that it holds the key. Activation deletes the package, so
+  a fetch afterwards answers `404 sync_not_found`, and activating again at the
+  same epoch succeeds without one.
 - `POST /v1/sync/snapshots` stores a signed header and one padded ciphertext.
   `409 sync_conflict` means another device got there first, and a client never
   retries by overwriting.

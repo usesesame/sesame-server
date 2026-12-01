@@ -394,6 +394,7 @@ func TestHappyPathOverHTTP(t *testing.T) {
 
 	expectStatus(t, f.signedJSON(newcomer, http.MethodPost, "/v1/sync/activate",
 		map[string]any{"packageDigest": got.Digest()}), http.StatusNoContent)
+	expectError(t, f.get(newcomer, "/v1/sync/key-package"), http.StatusNotFound, "sync_not_found")
 
 	list = f.verifiedList(owner)
 	ciphertext := bytes.Repeat([]byte{9}, 1024)

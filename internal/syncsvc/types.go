@@ -132,6 +132,7 @@ type Tx interface {
 	PutKeyPackage(pkg KeyPackage) error
 	KeyPackage(vaultID, recipientDeviceID string) (KeyPackage, error)
 	DeleteKeyPackages(vaultID string) error
+	DeleteKeyPackage(vaultID, recipientDeviceID string) error
 
 	InsertHeader(header StoredHeader) error
 	Headers(vaultID string, after uint64, limit int) ([]StoredHeader, error)
