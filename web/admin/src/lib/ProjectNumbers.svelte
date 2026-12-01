@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ProjectNumbers } from './types'
-  import { desktopLabel, weeklyTotals, niceCeiling, type WeekTotal } from './projectNumbers'
+  import { desktopLabel, weekNote, weeklyTotals, weeksBetween, niceCeiling, type WeekTotal } from './projectNumbers'
 
   const props: { numbers: ProjectNumbers } = $props()
   const numbers = $derived(props.numbers)
@@ -35,22 +35,24 @@
   }
 
   function weekName(index: number) {
-    const week = weeks[index]
-    const partial = index === weeks.length - 1 && week.days < 7
-    return `${weekLabel(week.start)}${partial ? ' so far' : ''}`
+    return `${weekLabel(weeks[index].start)}${weekNote(weeks[index], new Date().toISOString().slice(0, 10))}`
   }
 
   function geometry(chart: number, item: Series) {
     const width = Math.max(widths[chart], 200)
     const top = niceCeiling(Math.max(...weeks.map(item.value), 1))
-    const plotWidth = width - pad.left - pad.right
+    const left = Math.max(pad.left, count(top).length * 7 + 12)
+    const plotWidth = width - left - pad.right
     const plotHeight = height - pad.top - pad.bottom
-    const step = weeks.length > 1 ? plotWidth / (weeks.length - 1) : plotWidth
-    const band = plotWidth / Math.max(weeks.length, 1)
-    const x = (index: number) => item.kind === 'bars' ? pad.left + band * index + band / 2 : pad.left + step * index
+    const span = Math.max(weeksBetween(weeks[0].start, weeks[weeks.length - 1].start), 1)
+    const slots = span + 1
+    const band = plotWidth / slots
+    const position = (index: number) => weeksBetween(weeks[0].start, weeks[index].start)
+    const x = (index: number) => item.kind === 'bars' ? left + band * position(index) + band / 2 : left + (plotWidth / span) * position(index)
     const y = (value: number) => pad.top + plotHeight - (value / top) * plotHeight
     const barWidth = Math.min(24, Math.max(band - 2, 2))
-    return { width, top, x, y, band, barWidth, baseline: pad.top + plotHeight }
+    const hitWidth = item.kind === 'bars' ? band : plotWidth / span
+    return { width, top, left, x, y, band, hitWidth, barWidth, baseline: pad.top + plotHeight }
   }
 
   function linePath(chart: number, item: Series) {
@@ -73,7 +75,7 @@
     {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{count(figure[1])}</dd></div>{/each}
   </dl>
   {#if weeks.length < 2}
-    <p class="empty">The history starts after the first full day and needs two weeks to draw a chart.</p>
+    <p class="empty">The charts appear once the server has kept daily totals for two weeks.</p>
   {:else}
     <div class="project-charts">
       {#each series as item, chart (item.title)}
@@ -83,8 +85,8 @@
           <div class="chart-frame" bind:clientWidth={widths[chart]}>
             <svg width={shape.width} height={height} role="img" aria-label={`${item.title}, ${weekLabel(weeks[0].start)} to ${weekLabel(weeks[weeks.length - 1].start)}`}>
               {#each [0, shape.top / 2, shape.top] as tick (tick)}
-                <line class="grid" x1={pad.left} x2={shape.width - pad.right} y1={shape.y(tick)} y2={shape.y(tick)} />
-                <text class="tick" x={pad.left - 6} y={shape.y(tick) + 4} text-anchor="end">{count(tick)}</text>
+                <line class="grid" x1={shape.left} x2={shape.width - pad.right} y1={shape.y(tick)} y2={shape.y(tick)} />
+                <text class="tick" x={shape.left - 6} y={shape.y(tick) + 4} text-anchor="end">{count(tick)}</text>
               {/each}
               {#if item.kind === 'bars'}
                 {#each weeks as week, index (week.start)}
@@ -102,7 +104,7 @@
                 {#if item.kind === 'line'}<circle class="mark-dot" cx={shape.x(hovered.index)} cy={shape.y(item.value(week))} r="4" />{/if}
               {/if}
               {#each weeks as week, index (week.start)}
-                <rect class="hit" x={shape.x(index) - shape.band / 2} y={pad.top} width={shape.band} height={shape.baseline - pad.top} aria-hidden="true" onpointerenter={() => { hovered = { chart, index } }} onpointerleave={() => { hovered = null }} />
+                <rect class="hit" x={shape.x(index) - shape.hitWidth / 2} y={pad.top} width={shape.hitWidth} height={shape.baseline - pad.top} aria-hidden="true" onpointerenter={() => { hovered = { chart, index } }} onpointerleave={() => { hovered = null }} />
               {/each}
             </svg>
             {#if hovered?.chart === chart}

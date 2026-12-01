@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"testing"
-	"time"
 
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/httpapi"
@@ -24,7 +23,7 @@ func (s *failingTotalsStore) PurgeExpired(context.Context) error {
 	return nil
 }
 
-func (s *failingTotalsStore) RecordDailyTotals(context.Context, time.Time) error {
+func (s *failingTotalsStore) RecordDailyTotalsNow(context.Context) error {
 	s.totals++
 	return errors.New("fictional database outage")
 }

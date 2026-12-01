@@ -873,15 +873,20 @@ database transaction as the change. Requests are decoded with a small body
 limit and unknown-field rejection, and vault-shaped fields are rejected before
 route decoding.
 
-- `GET /v1/admin/overview` answers any signed-in admin with `{overview,numbers}`.
-  `numbers` holds counts only and never an email or id. It covers accounts,
-  verified accounts, new accounts in the last 30 days, accounts signed in on
-  the website in the last 30 days, linked desktops, desktops seen in the last 7
-  days, Sync vaults, live Sync licences, and the linked desktops by platform
-  and by app version. It also holds `days`, the last 182 rows of
-  `sesame_daily_totals`. The hourly maintenance pass writes one row of totals
-  for each finished UTC day and never changes it later, and rows older than two
-  years are deleted.
+- `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
+  adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
+  counts only. It covers accounts, verified accounts, new accounts in the last
+  30 days, accounts with a website sign-in in the last 30 days, linked
+  desktops, linked desktops seen in the last 7 days, Sync vaults and live Sync
+  licences. It also counts linked desktops by platform and by app version.
+  Only `linux`, `windows` and `macos`, and versions shaped like `0.7.0`, are
+  named. Any other value a desktop reports is counted as `other`, and the
+  smallest groups past the first seven are folded into `other` too. `days`
+  holds the rows of `sesame_daily_totals` from the last 182 days. The hourly
+  maintenance pass writes one row for each finished UTC day by the database
+  clock, counting what was true at the end of that day, and never changes it
+  later. Rows older than two years are deleted. If the numbers cannot be read,
+  the overview answers without them.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database
   readiness, release pipeline and artifact delivery state, capped email outbox

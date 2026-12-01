@@ -90,4 +90,4 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The Overview shows project totals and their history from `sesame_daily_totals`, counts only. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals and their history from `sesame_daily_totals`, counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.

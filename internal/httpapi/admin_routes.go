@@ -604,7 +604,8 @@ func (a *api) adminSystemConfig(response http.ResponseWriter, request *http.Requ
 }
 
 func (a *api) adminOverview(response http.ResponseWriter, request *http.Request) {
-	if _, ok := a.adminForRequest(response, request); !ok {
+	account, ok := a.adminForRequest(response, request)
+	if !ok {
 		return
 	}
 	overview, err := a.config.Admin.Overview(request.Context())
@@ -612,12 +613,16 @@ func (a *api) adminOverview(response http.ResponseWriter, request *http.Request)
 		adminStoreError(response, err)
 		return
 	}
-	numbers, err := a.config.Admin.ProjectNumbers(request.Context())
-	if err != nil {
-		adminStoreError(response, err)
-		return
+	body := map[string]any{"overview": overview}
+	if adminstore.Allowed(account.Role, adminstore.PermissionUsersRead) {
+		numbers, err := a.config.Admin.ProjectNumbers(request.Context())
+		if err != nil {
+			requestLog(request.Context()).Warn("Sesame admin could not read the project numbers", "error", err)
+		} else {
+			body["numbers"] = numbers
+		}
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"overview": overview, "numbers": numbers})
+	writeJSON(response, http.StatusOK, body)
 }
 
 type ticketReplyRequest struct {

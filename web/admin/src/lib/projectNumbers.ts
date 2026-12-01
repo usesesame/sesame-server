@@ -26,7 +26,7 @@ export function weeklyTotals(days: DailyTotals[]): WeekTotal[] {
 export function niceCeiling(value: number): number {
   if (value <= 4) return 4
   const magnitude = 10 ** Math.floor(Math.log10(value))
-  for (const step of [1, 2, 2.5, 5, 10]) {
+  for (const step of [1, 2, 3, 4, 6, 8, 10]) {
     if (step * magnitude >= value) return step * magnitude
   }
   return 10 * magnitude
@@ -36,5 +36,16 @@ const PLATFORM_NAMES: Record<string, string> = { linux: 'Linux', windows: 'Windo
 
 export function desktopLabel(name: string, kind: 'platform' | 'version'): string {
   if (!name) return 'Unknown'
+  if (name === 'other') return 'Other'
   return kind === 'platform' ? PLATFORM_NAMES[name] ?? name : name
+}
+
+export function weeksBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / (7 * 86400000))
+}
+
+export function weekNote(week: WeekTotal, today: string): string {
+  if (week.days >= 7) return ''
+  if (week.start === weekStart(today)) return ' so far'
+  return week.days === 1 ? ', 1 of 7 days recorded' : `, ${week.days} of 7 days recorded`
 }
