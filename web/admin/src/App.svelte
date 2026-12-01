@@ -38,6 +38,7 @@
   let stepUpResolvers: ((renewed: boolean) => void)[] = []
   let overview: Overview | null = null
   let projectNumbers: ProjectNumbers | null = null
+  let projectNumbersUnavailable = false
   let users: User[] = []
   let userQuery = ''
   let userLookup = ''
@@ -218,7 +219,7 @@
     page = next; selectedUser = null; error = ''; notice = ''; cancelPending(); stagedFlag = null; stagedRole = null
     if (next === 'users') { users = []; userQuery = ''; userLookup = '' }
     try {
-      if (next === 'overview') { overview = null; projectNumbers = null; const answer = await request<{ overview: Overview; numbers?: ProjectNumbers }>('/v1/admin/overview'); overview = answer.overview; projectNumbers = answer.numbers ?? null }
+      if (next === 'overview') { overview = null; projectNumbers = null; projectNumbersUnavailable = false; const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview'); overview = answer.overview; projectNumbers = answer.numbers ?? null; projectNumbersUnavailable = answer.numbersUnavailable === true }
       if (next === 'support') { await loadTickets(); void loadAssignees(); void loadSavedReplies() }
       if (next === 'flags') flags = (await request<{ flags: Flag[] }>('/v1/admin/flags')).flags
       if (next === 'plans') plans = (await request<{ plans: Plan[] }>('/v1/admin/plans')).plans
@@ -715,7 +716,7 @@
               {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
             </dl>
           {/if}
-          {#if projectNumbers}<ProjectNumbersPanel numbers={projectNumbers} />{/if}
+          {#if projectNumbers}<ProjectNumbersPanel numbers={projectNumbers} />{:else if projectNumbersUnavailable}<p class="message error">The project numbers could not be loaded. Open the Overview again in a moment.</p>{/if}
         {/if}
       {:else if page === 'support'}
         <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Support status">{supportAnnouncement}</p>

@@ -57,7 +57,7 @@
 
   function linePath(chart: number, item: Series) {
     const shape = geometry(chart, item)
-    return weeks.map((week, index) => `${index === 0 ? 'M' : 'L'}${shape.x(index).toFixed(1)},${shape.y(item.value(week)).toFixed(1)}`).join(' ')
+    return weeks.map((week, index) => `${index === 0 || weeksBetween(weeks[index - 1].start, week.start) > 1 ? 'M' : 'L'}${shape.x(index).toFixed(1)},${shape.y(item.value(week)).toFixed(1)}`).join(' ')
   }
 
   function barPath(x: number, top: number, baseline: number, width: number) {
@@ -75,7 +75,7 @@
     {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{count(figure[1])}</dd></div>{/each}
   </dl>
   {#if weeks.length < 2}
-    <p class="empty">The charts appear once the server has kept daily totals for two weeks.</p>
+    <p class="empty">The charts appear once daily totals cover two calendar weeks.</p>
   {:else}
     <div class="project-charts">
       {#each series as item, chart (item.title)}

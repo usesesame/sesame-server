@@ -618,6 +618,7 @@ func (a *api) adminOverview(response http.ResponseWriter, request *http.Request)
 		numbers, err := a.config.Admin.ProjectNumbers(request.Context())
 		if err != nil {
 			requestLog(request.Context()).Warn("Sesame admin could not read the project numbers", "error", err)
+			body["numbersUnavailable"] = true
 		} else {
 			body["numbers"] = numbers
 		}

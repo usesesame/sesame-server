@@ -49,7 +49,11 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 			(SELECT COUNT(*) FROM sesame_accounts),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE email_verified_at IS NOT NULL),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= NOW() - INTERVAL '30 days'),
-			(SELECT COUNT(DISTINCT account_id) FROM sesame_account_events WHERE event_type = 'sign_in' AND created_at >= NOW() - INTERVAL '30 days'),
+			(SELECT COUNT(*) FROM (
+				SELECT account_id FROM sesame_account_events WHERE event_type IN ('sign_in', 'password_recovered') AND created_at >= NOW() - INTERVAL '30 days'
+				UNION
+				SELECT account_id FROM sesame_sessions WHERE created_at >= NOW() - INTERVAL '30 days'
+			) signed_in),
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE last_seen_at >= NOW() - INTERVAL '7 days' AND expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_sync3_vaults),
@@ -70,7 +74,7 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 		SELECT to_char(day, 'YYYY-MM-DD'), accounts, verified_accounts, new_accounts, web_active_30d,
 			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets
 		FROM sesame_daily_totals
-		WHERE day >= (NOW() AT TIME ZONE 'UTC')::date - $1::int
+		WHERE day >= date_trunc('week', (NOW() AT TIME ZONE 'UTC')::date - $1::int)::date
 		ORDER BY day
 	`, projectHistoryDays)
 	if err != nil {
@@ -137,8 +141,9 @@ func groupDesktopCounts(raw map[string]int, known func(string) bool) []NamedCoun
 	}
 	counts := make([]NamedCount, 0, len(grouped))
 	other := grouped[desktopGroupOther]
+	unknown := grouped[""]
 	for name, count := range grouped {
-		if name != desktopGroupOther {
+		if name != desktopGroupOther && name != "" {
 			counts = append(counts, NamedCount{Name: name, Count: count})
 		}
 	}
@@ -153,6 +158,9 @@ func groupDesktopCounts(raw map[string]int, known func(string) bool) []NamedCoun
 			other += folded.Count
 		}
 		counts = counts[:desktopGroupsShown]
+	}
+	if unknown > 0 {
+		counts = append(counts, NamedCount{Name: "", Count: unknown})
 	}
 	if other > 0 {
 		counts = append(counts, NamedCount{Name: desktopGroupOther, Count: other})

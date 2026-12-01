@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	adminstore "usesesame.app/backend/internal/admin"
 )
@@ -58,22 +59,27 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 	exec(`INSERT INTO sesame_desktop_connections (token_hash, account_id, device_id, device_name, platform, app_version, expires_at, last_seen_at) VALUES
 		('\x0c01'::bytea, 'numbers-account', 'numbers-device-live', 'Casey laptop', 'linux', '0.7.0', NOW() + INTERVAL '30 days', NOW()),
 		('\x0c02'::bytea, 'numbers-account', 'numbers-device-expired', 'Old laptop', 'windows', '0.6.0', NOW() - INTERVAL '1 minute', NOW()),
-		('\x0c03'::bytea, 'numbers-account', 'numbers-device-odd', 'Casey tower', 'casey@example.invalid', '0.7.0-casey', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days')`)
+		('\x0c03'::bytea, 'numbers-account', 'numbers-device-odd', 'Casey tower', 'casey@example.invalid', '0.7.0-casey', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days'),
+		('\x0c04'::bytea, 'numbers-account', 'numbers-device-spaced', 'Casey desk', ' linux ', ' 0.7.0 ', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days')`)
+	exec(`INSERT INTO sesame_accounts (id, email, password_hash) VALUES ('numbers-event-only', 'numbers-event-only@example.invalid', 'fictional-hash')`)
+	t.Cleanup(func() {
+		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = 'numbers-event-only'`)
+	})
 	exec(`INSERT INTO sesame_licences (id, account_id, product, status, source) VALUES ('numbers-licence-live', 'numbers-account', 'sync', 'active', 'manual')`)
 	exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES
-		('numbers-event-now', 'numbers-account', 'sign_in', 'Firefox on Linux', NOW(), NOW() + INTERVAL '180 days'),
+		('numbers-event-now', 'numbers-event-only', 'sign_in', 'Firefox on Linux', NOW(), NOW() + INTERVAL '180 days'),
 		('numbers-event-old', 'numbers-account', 'password_changed', 'Firefox on Linux', NOW(), NOW() + INTERVAL '180 days')`)
 	after, _, body := env.projectNumbers(t, reader)
 	deltas := map[string][2]int{
-		"accounts":        {before.Accounts, after.Accounts - 1},
-		"desktops linked": {before.DesktopsLinked, after.DesktopsLinked - 2},
+		"accounts":        {before.Accounts, after.Accounts - 2},
+		"desktops linked": {before.DesktopsLinked, after.DesktopsLinked - 3},
 		"desktops active": {before.DesktopsActive7d, after.DesktopsActive7d - 1},
 		"sync licences":   {before.SyncLicences, after.SyncLicences - 1},
-		"signed in":       {before.WebActive30d, after.WebActive30d - 1},
-		"linux":           {namedCount(before.Platforms, "linux"), namedCount(after.Platforms, "linux") - 1},
+		"signed in":       {before.WebActive30d, after.WebActive30d - 2},
+		"linux":           {namedCount(before.Platforms, "linux"), namedCount(after.Platforms, "linux") - 2},
 		"windows":         {namedCount(before.Platforms, "windows"), namedCount(after.Platforms, "windows")},
 		"other platform":  {namedCount(before.Platforms, "other"), namedCount(after.Platforms, "other") - 1},
-		"version 0.7.0":   {namedCount(before.Versions, "0.7.0"), namedCount(after.Versions, "0.7.0") - 1},
+		"version 0.7.0":   {namedCount(before.Versions, "0.7.0"), namedCount(after.Versions, "0.7.0") - 2},
 		"version 0.6.0":   {namedCount(before.Versions, "0.6.0"), namedCount(after.Versions, "0.6.0")},
 		"other version":   {namedCount(before.Versions, "other"), namedCount(after.Versions, "other") - 1},
 	}
@@ -109,7 +115,41 @@ func TestTheOverviewStillAnswersWhenTheProjectNumbersFail(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = env.db.ExecContext(context.Background(), `ALTER TABLE sesame_daily_totals_away RENAME TO sesame_daily_totals`)
 	})
-	if _, shown, body := env.projectNumbers(t, reader); shown {
-		t.Fatalf("the numbers came back while their table was missing: %s", body)
+	if _, shown, body := env.projectNumbers(t, reader); shown || !strings.Contains(body, `"numbersUnavailable":true`) {
+		t.Fatalf("the overview with its numbers table missing = %s", body)
+	}
+}
+
+func TestTheHistoryWindowStartsOnAMonday(t *testing.T) {
+	env := newSupportTestEnv(t)
+	reader := env.seedAdmin(t, "numbers-window", "numbers-window@example.invalid", adminstore.RoleReadonly)
+	var today time.Time
+	if err := env.db.QueryRowContext(context.Background(), `SELECT (NOW() AT TIME ZONE 'UTC')::date`).Scan(&today); err != nil {
+		t.Fatal(err)
+	}
+	var inserted []string
+	for back := 196; back >= 168; back-- {
+		day := today.AddDate(0, 0, -back).Format("2006-01-02")
+		result, err := env.db.ExecContext(context.Background(), `INSERT INTO sesame_daily_totals (day, accounts, verified_accounts, new_accounts, web_active_30d, desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets) VALUES ($1::date, 0, 0, 0, 0, 0, 0, 0, 0, 0) ON CONFLICT (day) DO NOTHING`, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if affected, _ := result.RowsAffected(); affected == 1 {
+			inserted = append(inserted, day)
+		}
+	}
+	t.Cleanup(func() {
+		for _, day := range inserted {
+			_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_daily_totals WHERE day = $1::date`, day)
+		}
+	})
+	numbers, shown, body := env.projectNumbers(t, reader)
+	if !shown || len(numbers.Days) == 0 {
+		t.Fatalf("no history came back: %s", body)
+	}
+	earliest := today.AddDate(0, 0, -182)
+	earliest = earliest.AddDate(0, 0, -((int(earliest.Weekday()) + 6) % 7))
+	if numbers.Days[0].Day != earliest.Format("2006-01-02") {
+		t.Fatalf("the history starts on %s, want the Monday %s", numbers.Days[0].Day, earliest.Format("2006-01-02"))
 	}
 }

@@ -580,6 +580,8 @@ func lastAddrInPrefix(prefix netip.Prefix) netip.Addr {
 	return netip.AddrFrom16(raw)
 }
 
+const dailyTotalsBudget = 30 * time.Second
+
 type maintenanceStore interface {
 	accounts.MaintenanceStore
 	DB() *sql.DB
@@ -623,7 +625,9 @@ func runMaintenanceOnce(ctx context.Context, store maintenanceStore, outbox noti
 	}
 	status = verifyAuditChain(ctx, store.DB(), capabilityKey, capabilityKeyID, status)
 	maintenance.Record(status, time.Now().UTC())
-	if err := store.RecordDailyTotalsNow(ctx); err != nil {
+	totalsContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), dailyTotalsBudget)
+	defer cancel()
+	if err := store.RecordDailyTotalsNow(totalsContext); err != nil {
 		slog.Warn("Sesame API could not record the daily totals", "error", err)
 	}
 }

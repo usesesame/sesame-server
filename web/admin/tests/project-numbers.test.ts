@@ -109,7 +109,7 @@ test('a fresh install with too little history says when the charts start', async
   mockApp(numbers([day('2026-12-01')]))
   render(App)
   const section = await screen.findByRole('region', { name: 'Project' })
-  expect(within(section).getByText('The charts appear once the server has kept daily totals for two weeks.')).toBeTruthy()
+  expect(within(section).getByText('The charts appear once daily totals cover two calendar weeks.')).toBeTruthy()
   expect(within(section).queryByText('Show as a table')).toBeNull()
 })
 
@@ -123,4 +123,29 @@ test('weeks keep their place by date when weeks are missing between them', async
   const xs = [...line.matchAll(/[ML]([0-9.]+),/g)].map((match) => Number(match[1]))
   expect(xs).toHaveLength(3)
   expect((xs[2] - xs[1]) / (xs[1] - xs[0])).toBeCloseTo(3, 1)
+  expect([...line.matchAll(/[ML]/g)].map((match) => match[0]).join('')).toBe('MLM')
+})
+
+test('an admin is told when the project numbers could not be loaded', async () => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin }
+    if (path === '/v1/admin/overview') return { overview: { users: 12 }, numbersUnavailable: true }
+    return {}
+  })
+  render(App)
+  expect(await screen.findByText('The project numbers could not be loaded. Open the Overview again in a moment.')).toBeTruthy()
+  expect(screen.queryByRole('region', { name: 'Project' })).toBeNull()
+})
+
+test('an admin whose role cannot read users sees no project section and no error', async () => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin: { ...admin, role: 'ops', permissions: [] } }
+    if (path === '/v1/admin/overview') return { overview: { users: 12 } }
+    return {}
+  })
+  render(App)
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.queryByRole('region', { name: 'Project' })).toBeNull()
+  expect(screen.queryByText(/could not be loaded/)).toBeNull()
 })

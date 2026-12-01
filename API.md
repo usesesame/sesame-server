@@ -876,17 +876,24 @@ route decoding.
 - `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
   adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
   counts only. It covers accounts, verified accounts, new accounts in the last
-  30 days, accounts with a website sign-in in the last 30 days, linked
+  30 days, accounts that signed in on the website in the last 30 days, linked
   desktops, linked desktops seen in the last 7 days, Sync vaults and live Sync
-  licences. It also counts linked desktops by platform and by app version.
+  licences. A sign-in is a `sign_in` or `password_recovered` activity entry or
+  a website session started in that time, which covers the session that email
+  verification starts. It also counts linked desktops by platform and by app version.
   Only `linux`, `windows` and `macos`, and versions shaped like `0.7.0`, are
   named. Any other value a desktop reports is counted as `other`, and the
-  smallest groups past the first seven are folded into `other` too. `days`
-  holds the rows of `sesame_daily_totals` from the last 182 days. The hourly
+  smallest known groups past the first seven are folded into `other` too, while
+  an empty value stays its own group. `days` holds the rows of
+  `sesame_daily_totals` from the Monday on or before the date 182 days ago. The hourly
   maintenance pass writes one row for each finished UTC day by the database
-  clock, counting what was true at the end of that day, and never changes it
-  later. Rows older than two years are deleted. If the numbers cannot be read,
-  the overview answers without them.
+  clock. It counts the accounts, desktops, vaults and licences created before
+  that day ended, and the sign-ins, new accounts and tickets inside it. A
+  desktop counts as active when it was seen in the 7 days before the pass, and
+  an account as verified when it is verified at the pass. The row never
+  changes later, and rows older than two years are deleted. If the numbers
+  cannot be read, the overview answers without them and with
+  `numbersUnavailable: true`.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database
   readiness, release pipeline and artifact delivery state, capped email outbox

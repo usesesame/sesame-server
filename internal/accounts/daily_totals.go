@@ -39,11 +39,15 @@ func (s *PostgresStore) RecordDailyTotals(ctx context.Context, now time.Time) er
 		SELECT
 			($1::timestamptz AT TIME ZONE 'UTC')::date,
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $2),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $2 AND email_verified_at < $2),
+			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $2 AND email_verified_at IS NOT NULL),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= $1 AND created_at < $2),
-			(SELECT COUNT(DISTINCT account_id) FROM sesame_account_events WHERE event_type = 'sign_in' AND created_at >= $2::timestamptz - INTERVAL '30 days' AND created_at < $2),
+			(SELECT COUNT(*) FROM (
+				SELECT account_id FROM sesame_account_events WHERE event_type IN ('sign_in', 'password_recovered') AND created_at >= $2::timestamptz - INTERVAL '30 days' AND created_at < $2
+				UNION
+				SELECT account_id FROM sesame_sessions WHERE created_at >= $2::timestamptz - INTERVAL '30 days' AND created_at < $2
+			) signed_in),
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE created_at < $2 AND expires_at > $2),
-			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE last_seen_at >= $2::timestamptz - INTERVAL '7 days' AND last_seen_at < $2 AND expires_at > $2),
+			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE created_at < $2 AND last_seen_at >= $2::timestamptz - INTERVAL '7 days' AND expires_at > $2),
 			(SELECT COUNT(*) FROM sesame_sync3_vaults WHERE created_at < $2),
 			(SELECT COUNT(*) FROM sesame_licences WHERE product = 'sync' AND status IN ('active', 'grace_period') AND issued_at < $2),
 			(SELECT COUNT(*) FROM sesame_support_requests WHERE created_at >= $1 AND created_at < $2)

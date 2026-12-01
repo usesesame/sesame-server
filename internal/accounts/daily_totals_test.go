@@ -69,12 +69,16 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 	}{
 		{"daily-totals-first", dayStart.Add(2 * time.Hour)},
 		{"daily-totals-first", dayStart.Add(3 * time.Hour)},
+		{"daily-totals-first", dayStart.Add(4 * time.Hour)},
 		{"daily-totals-before", dayEnd.Add(-31 * 24 * time.Hour)},
 		{"daily-totals-last", dayEnd},
 	} {
 		exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES ($1, $2, 'sign_in', 'Firefox on Linux', $3, $3::timestamptz + INTERVAL '180 days')`, fmt.Sprintf("daily-totals-event-%d", index), signIn.account, signIn.at)
 	}
-	exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES ('daily-totals-event-password', 'daily-totals-last', 'password_changed', 'Firefox on Linux', $1, $1::timestamptz + INTERVAL '180 days')`, dayEnd.Add(-time.Hour))
+	exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES
+		('daily-totals-event-password', 'daily-totals-after', 'password_changed', 'Firefox on Linux', $1, $1::timestamptz + INTERVAL '180 days'),
+		('daily-totals-event-recovered', 'daily-totals-before', 'password_recovered', 'Firefox on Linux', $2, $2::timestamptz + INTERVAL '180 days')`, dayEnd.Add(-time.Hour), dayStart)
+	exec(`INSERT INTO sesame_sessions (token_hash, id, account_id, expires_at, created_at) VALUES ('\x0d01'::bytea, 'daily-totals-session', 'daily-totals-last', $1, $2)`, dayEnd.Add(29*24*time.Hour), dayEnd.Add(-2*time.Hour))
 	for index, desktop := range []struct {
 		created, expires, seen time.Time
 	}{
@@ -83,6 +87,7 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 		{dayEnd.Add(time.Hour), dayEnd.Add(30 * 24 * time.Hour), dayEnd.Add(time.Hour)},
 		{dayStart, dayEnd.Add(30 * 24 * time.Hour), dayEnd},
 		{dayStart, dayEnd.Add(-time.Hour), dayEnd.Add(-2 * time.Hour)},
+		{dayStart, dayEnd.Add(30 * 24 * time.Hour), dayEnd.Add(-8 * 24 * time.Hour)},
 	} {
 		exec(`INSERT INTO sesame_desktop_connections (token_hash, account_id, device_id, device_name, created_at, expires_at, last_seen_at) VALUES (convert_to($1, 'UTF8'), 'daily-totals-first', $1, 'Fictional desktop', $2, $3, $4)`, fmt.Sprintf("daily-totals-device-%d", index), desktop.created, desktop.expires, desktop.seen)
 	}
@@ -104,7 +109,7 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 	if err := store.RecordDailyTotals(ctx, firstPass); err != nil {
 		t.Fatal(err)
 	}
-	want := dailyRow{accounts: 3, verified: 2, newAccounts: 2, webActive: 1, desktopsLinked: 2, desktopsActive: 1, vaults: 1, licences: 1, newTickets: 2}
+	want := dailyRow{accounts: 3, verified: 3, newAccounts: 2, webActive: 3, desktopsLinked: 3, desktopsActive: 2, vaults: 1, licences: 1, newTickets: 2}
 	row, found := readDailyRow(t, db, "2001-03-10")
 	if !found || row != want {
 		t.Fatalf("the row for 2001-03-10 = %+v found %v, want %+v", row, found, want)
@@ -246,5 +251,61 @@ func TestTheMaintenanceEntryRecordsYesterdayByTheDatabaseClock(t *testing.T) {
 	}
 	if strings.Join(days, ",") != yesterday {
 		t.Fatalf("the maintenance entry wrote %v, want only %s", days, yesterday)
+	}
+}
+
+func TestADayThatAlreadyHasARowIsNotCountedAgain(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	cleanup := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_daily_totals WHERE day = '2001-08-14'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_daily_totals (day, accounts, verified_accounts, new_accounts, web_active_30d, desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets) VALUES ('2001-08-14', 0, 0, 0, 0, 0, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.ExecContext(ctx, `LOCK TABLE sesame_accounts IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	budget, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := store.RecordDailyTotals(budget, time.Date(2001, 8, 15, 0, 40, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("a pass for a day that already has a row read the counted tables: %v", err)
+	}
+}
+
+func TestTheMaintenanceEntryTakesTheDayFromTheDatabaseClock(t *testing.T) {
+	_, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	const schema = "daily_totals_test_clock"
+	cleanup := func() {
+		_, _ = db.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_daily_totals WHERE day IN ('2001-07-03', '2001-07-04')`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := db.ExecContext(ctx, `CREATE SCHEMA `+schema+`; CREATE FUNCTION `+schema+`.now() RETURNS timestamptz LANGUAGE sql AS $$ SELECT TIMESTAMPTZ '2001-07-04 00:30:00+00' $$`); err != nil {
+		t.Fatal(err)
+	}
+	separator := "?"
+	if strings.Contains(testdb.URL(t), "?") {
+		separator = "&"
+	}
+	clocked, err := Open(ctx, testdb.URL(t)+separator+"search_path=public,"+schema+",pg_catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clocked.Close() })
+	if err := clocked.RecordDailyTotalsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := readDailyRow(t, db, "2001-07-03"); !found {
+		t.Fatal("the maintenance entry did not take the day from the database clock")
 	}
 }
