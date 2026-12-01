@@ -66,6 +66,7 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 	t.Cleanup(func() {
 		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = 'numbers-event-only'`)
 	})
+	exec(`UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = 'numbers-account'`)
 	exec(`INSERT INTO sesame_licences (id, account_id, product, status, source) VALUES ('numbers-licence-live', 'numbers-account', 'sync', 'active', 'manual')`)
 	exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES
 		('numbers-event-now', 'numbers-event-only', 'sign_in', 'Firefox on Linux', NOW(), NOW() + INTERVAL '180 days'),
