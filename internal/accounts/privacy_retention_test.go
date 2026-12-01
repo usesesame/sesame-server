@@ -19,6 +19,17 @@ func TestPurgeExpiredClosesOpenTicketsLeftAloneForSixtyDays(t *testing.T) {
 	seedMaintenanceTicket(t, db, "ticket-stale-progress", "in_progress", time.Time{}, stale)
 	seedMaintenanceTicket(t, db, "ticket-recent-open", "open", time.Time{}, recent)
 	seedMaintenanceTicket(t, db, "ticket-waiting-fourteen", "waiting", time.Time{}, now.Add(-support.AutoCloseAfter-time.Hour))
+	seedMaintenanceTicket(t, db, "ticket-stale-noted", "in_progress", time.Time{}, stale)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ('admin-stale-notes', 'admin-stale-notes@example.invalid', 'fictional-hash', 'support', TRUE) ON CONFLICT (id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_support_notes WHERE admin_id = 'admin-stale-notes'`)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_admin_accounts WHERE id = 'admin-stale-notes'`)
+	})
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_support_notes (id, ticket_id, admin_id, admin_email, body, created_at) VALUES ('note-stale-noted', 'ticket-stale-noted', 'admin-stale-notes', 'admin-stale-notes@example.invalid', 'Fictional note', NOW() - INTERVAL '10 days')`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO sesame_support_access_links (token_hash, ticket_id, requester_email, expires_at)
 		VALUES ('\x0102'::bytea, 'ticket-stale-open', 'maintenance@example.invalid', NOW() + INTERVAL '7 days')
@@ -43,6 +54,9 @@ func TestPurgeExpiredClosesOpenTicketsLeftAloneForSixtyDays(t *testing.T) {
 	}
 	if status := readMaintenanceStatus(t, db, "ticket-recent-open"); status != "open" {
 		t.Fatalf("an open ticket with activity inside 60 days = %s", status)
+	}
+	if status := readMaintenanceStatus(t, db, "ticket-stale-noted"); status != "in_progress" {
+		t.Fatalf("a ticket with a staff note inside 60 days = %s", status)
 	}
 	if got := countRows(t, db, `SELECT COUNT(*) FROM sesame_support_access_links WHERE ticket_id = 'ticket-stale-open' AND revoked_at IS NULL`); got != 0 {
 		t.Fatalf("a closed stale ticket kept %d live access links", got)

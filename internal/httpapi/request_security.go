@@ -119,7 +119,11 @@ func (a *api) allowRequest(response http.ResponseWriter, request *http.Request, 
 }
 
 func clientBudgetKey(operation, client, pepper string) string {
-	return operation + ":client:" + adminstore.HashIP(client, pepper)[:32]
+	return operation + ":client:" + clientKeyDigest(client, pepper)
+}
+
+func clientKeyDigest(client, pepper string) string {
+	return adminstore.HashIP("rate-limit-client\x00"+client, pepper)[:32]
 }
 
 func (a *api) allowKeyed(response http.ResponseWriter, request *http.Request, key string, limit int, window time.Duration) bool {

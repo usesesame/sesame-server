@@ -512,11 +512,12 @@ Redemption is limited to 60 requests per client per minute; replies are limited
 to 12 per client per hour and 20 per link per hour.
 
 Account ticket list and detail responses carry `autoClosed`. It is `true` when
-the system closed the request after 14 days without activity; the 30-day reopen
-window is unchanged, and no email is sent for that close. Scheduled maintenance
-deletes a closed request and its linked email outbox rows 90 days after
-closure. Open, in-progress, and waiting requests are never deleted by
-retention, and a waiting request with recent activity is never closed
+the system closed the request, after 14 days without activity for a waiting
+request or 60 days without activity or a staff note for an open or in-progress
+one; the 30-day reopen window is unchanged, and no email is sent for that
+close. Scheduled maintenance deletes a closed request and its linked email
+outbox rows 90 days after closure. Open, in-progress, and waiting requests are
+never deleted by retention, and a request with recent activity is never closed
 automatically.
 
 Guest and signed-in intake returns the reference and, when SMTP is configured,

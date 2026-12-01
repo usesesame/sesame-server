@@ -68,7 +68,7 @@ func CloseAutomatically(ctx context.Context, exec Executor, ticketID string, sta
 }
 
 func CloseStaleOpen(ctx context.Context, exec Executor, ticketID string, staleBefore, now time.Time) (sql.Result, error) {
-	return closeBySystem(ctx, exec, ticketID, " AND status IN ('open', 'in_progress') AND updated_at <= $4", staleBefore, now)
+	return closeBySystem(ctx, exec, ticketID, " AND status IN ('open', 'in_progress') AND updated_at <= $4 AND NOT EXISTS (SELECT 1 FROM sesame_support_notes note WHERE note.ticket_id = sesame_support_requests.id AND note.created_at > $4)", staleBefore, now)
 }
 
 func closeBySystem(ctx context.Context, exec Executor, ticketID, condition string, staleBefore, now time.Time) (sql.Result, error) {

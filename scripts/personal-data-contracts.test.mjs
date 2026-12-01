@@ -30,6 +30,8 @@ test('the personal data register names every table the migrations leave in place
   const register = readFileSync(join(root, 'PERSONAL-DATA.md'), 'utf8')
   const named = namedTables(register)
   const live = liveTables(migrationFiles())
+  assert.match(readFileSync(join(root, 'internal', 'accounts', 'migrate.go'), 'utf8'), /CREATE TABLE IF NOT EXISTS sesame_schema_migrations/)
+  live.add('sesame_schema_migrations')
   const missing = [...live].filter((table) => !named.has(table)).sort()
   assert.deepEqual(missing, [], `PERSONAL-DATA.md does not name ${missing.join(', ')}`)
   const gone = [...named].filter((table) => !live.has(table)).sort()

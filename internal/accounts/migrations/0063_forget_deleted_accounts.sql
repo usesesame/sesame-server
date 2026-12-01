@@ -7,13 +7,13 @@ BEGIN
     FROM sesame_support_messages message
     JOIN sesame_support_requests request ON request.id = message.ticket_id
     WHERE request.account_id = OLD.id
-       OR (request.account_id IS NULL AND LOWER(request.email) = LOWER(OLD.email))
+       OR (OLD.email_verified_at IS NOT NULL AND request.account_id IS NULL AND LOWER(request.email) = LOWER(OLD.email))
   );
   DELETE FROM sesame_support_requests
   WHERE account_id = OLD.id
-     OR (account_id IS NULL AND LOWER(email) = LOWER(OLD.email));
+     OR (OLD.email_verified_at IS NOT NULL AND account_id IS NULL AND LOWER(email) = LOWER(OLD.email));
   DELETE FROM sesame_beta_eligibility
-  WHERE LOWER(email) = LOWER(OLD.email) AND status = 'registered';
+  WHERE OLD.email_verified_at IS NOT NULL AND LOWER(email) = LOWER(OLD.email) AND status = 'registered';
   RETURN OLD;
 END $$ LANGUAGE plpgsql;
 

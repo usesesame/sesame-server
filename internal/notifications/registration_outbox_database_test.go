@@ -25,7 +25,7 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, email)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE email = $1`, email)
 		for _, address := range []string{"10.251.3.1", "10.251.3.2"} {
-			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%:client:"+admin.HashIP(address, "")[:32])
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%:client:"+admin.HashIP("rate-limit-client\x00"+address, "")[:32])
 		}
 	}
 	cleanup()

@@ -143,6 +143,13 @@ type forgottenAccount struct {
 	email string
 }
 
+func (e *syncHostEnv) verifyEmail(accountID string) {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, accountID); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *syncHostEnv) seedSupportHistory(account forgottenAccount, otherEmail string) {
 	e.t.Helper()
 	ctx := context.Background()
@@ -225,6 +232,7 @@ func TestDeletingYourAccountForgetsYourTicketsAndBetaRow(t *testing.T) {
 	env := newSyncHostEnv(t)
 	account := forgottenAccount{id: "privacy-self-delete", email: "privacy-self-delete@example.invalid"}
 	env.seedAccount(account.id, false)
+	env.verifyEmail(account.id)
 	env.seedSupportHistory(account, "privacy-self-other@example.invalid")
 	if recorder := env.deleteAccountAs(t, env.api.config.Sync, account.id); recorder.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", recorder.Code, recorder.Body.String())
@@ -237,6 +245,7 @@ func TestAnAdminDeletionForgetsTheTicketsAndKeepsTheAuditLog(t *testing.T) {
 	started := time.Now().UTC().Add(-time.Second)
 	account := forgottenAccount{id: "privacy-admin-delete", email: "privacy-admin-delete@example.invalid"}
 	env.seedAccount(account.id, false)
+	env.verifyEmail(account.id)
 	env.seedSupportHistory(account, "privacy-admin-other@example.invalid")
 	super := env.seedAdmin("privacy-delete-super", adminstore.RoleSuper)
 	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_beta_eligibility SET status = 'revoked' WHERE email = $1`, account.email); err != nil {
@@ -313,11 +322,46 @@ func TestStoredRateLimitKeysHoldNoClientAddress(t *testing.T) {
 				t.Fatalf("the rate limit key %q holds the address %q", key, address)
 			}
 		}
+		if strings.HasSuffix(key, adminstore.HashIP("198.51.100.23", pepper)[:32]) {
+			t.Fatalf("the rate limit key %q matches the admin audit hash of the same address", key)
+		}
 		if !strings.HasPrefix(key, operation+":client:") || len(key) != len(operation)+len(":client:")+32 {
 			t.Fatalf("the rate limit key %q is not a hashed client key", key)
 		}
 	}
 	if keys != 4 {
 		t.Fatalf("rate limit keys = %d, want one per client and one per /64", keys)
+	}
+}
+
+func TestDeletingAnUnverifiedAccountKeepsTicketsSentFromItsAddress(t *testing.T) {
+	env := newSyncHostEnv(t)
+	account := forgottenAccount{id: "privacy-unverified-delete", email: "privacy-unverified-delete@example.invalid"}
+	env.seedAccount(account.id, false)
+	env.seedSupportHistory(account, "privacy-unverified-other@example.invalid")
+	if recorder := env.deleteAccountAs(t, env.api.config.Sync, account.id); recorder.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %s", recorder.Code, recorder.Body.String())
+	}
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var value int
+		if err := env.db.QueryRowContext(context.Background(), query, args...).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if left := count(`SELECT COUNT(*) FROM sesame_support_requests WHERE id = $1`, account.id+"-linked"); left != 0 {
+		t.Fatal("the ticket the account itself opened was kept")
+	}
+	for table, column := range map[string]string{"sesame_support_requests": "id", "sesame_support_messages": "ticket_id", "sesame_support_notes": "ticket_id", "sesame_support_access_links": "ticket_id"} {
+		if left := count(`SELECT COUNT(*) FROM `+table+` WHERE `+column+` = $1`, account.id+"-typed"); left != 1 {
+			t.Fatalf("%s lost a ticket sent from an address the account never proved it owns", table)
+		}
+	}
+	if left := count(`SELECT COUNT(*) FROM sesame_email_outbox WHERE support_message_id = $1`, account.id+"-typed-reply"); left != 1 {
+		t.Fatal("the reply email of a ticket from an unproved address was deleted")
+	}
+	if left := count(`SELECT COUNT(*) FROM sesame_beta_eligibility WHERE email = $1 AND status = 'registered'`, account.email); left != 1 {
+		t.Fatal("an unverified account's deletion removed the beta row of its address")
 	}
 }

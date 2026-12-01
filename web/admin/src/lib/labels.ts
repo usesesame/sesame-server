@@ -66,7 +66,7 @@ export function formatCount(value: number): string {
 
 export const SUSPEND_REASON_LABELS: Record<string, string> = {
   abuse: 'Abuse of the service',
-  account_takeover: 'Looks taken over',
+  account_takeover: 'Account looks taken over',
   payment_fraud: 'Payment fraud',
   legal_order: 'Legal order',
   person_asked: 'The person asked',

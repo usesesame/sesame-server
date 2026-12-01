@@ -1,23 +1,23 @@
 # Personal data the server keeps
 
-This page lists every table the server keeps, what each one holds about a person, how long it is kept and whether deleting the account removes it. The server never holds vault contents in a form it can read, because Sesame Sync stores only ciphertext. A contract test fails when a migration adds a table this page does not name.
+This page lists every table in the hosted server's PostgreSQL database, what each one holds about a person, how long it is kept and whether deleting the account removes it. The self-hosted server keeps its own SQLite store, which this page does not cover. The server never holds vault contents in a form it can read, because Sesame Sync stores only ciphertext. A contract test fails when a migration adds a table this page does not name.
 
-The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it, and a trigger from migration 0063 also removes support tickets sent from its email address and its registered beta row.
+The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row.
 
 ## Accounts and sign-in
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code | While the account exists | Yes |
+| `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. A suspension made before reasons became a list keeps its typed reason | While the account exists | Yes |
 | `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name | 180 days | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
-| `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row, yes |
+| `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row, when the address was verified |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
-| `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address, account or device, never the raw address | 1 day after the last attempt | No, it expires |
+| `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
 
 ## Desktops and downloads
 
@@ -56,7 +56,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_billing_checkouts` | Open checkout session ids | 48 hours | Yes |
 | `sesame_billing_checkout_generations` | A checkout counter for the account | While the account exists | Yes |
 | `sesame_billing_created_checkouts` | Checkout session ids with no account link | 400 days | No, it expires |
-| `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | 90 days after the cancel is done, and until then while Stripe is retried | No, it expires |
+| `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | Retried until Stripe confirms, then removed once it is 90 days old | No, it expires |
 | `sesame_billing_events` | Stripe event ids already handled | 30 days | No, it expires |
 | `sesame_billing_prices` | Price ids, with nothing about a person | Always | Not applicable |
 | `sesame_licences` | Sync licences with a status, dates and a Stripe subscription reference | While the account exists | Yes |
@@ -66,7 +66,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code | 90 days after closing. An open ticket with no activity for 60 days, or a waiting one for 14 days, is closed first | Yes, also when it was sent from the account's address while signed out |
+| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
 | `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
@@ -86,7 +86,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## Tables with no personal data
 
-`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records.
+`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran.
 
 ## What the admin console shows
 

@@ -22,9 +22,7 @@ const queryParameters = {
     { name: 'currentVersion', schema: { type: 'string' }, description: 'Installed desktop version used to decide whether an update is available.' },
   ],
   'GET /v1/admin/users': [
-    { name: 'page', schema: { type: 'integer', minimum: 1, default: 1 } },
-    { name: 'size', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
-    { name: 'query', schema: { type: 'string', maxLength: 254 } },
+    { name: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 254 }, description: 'The full email address or account id of one account.' },
   ],
   'GET /v1/admin/audit': [
     { name: 'page', schema: { type: 'integer', minimum: 1, default: 1 } },
