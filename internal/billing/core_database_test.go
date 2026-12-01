@@ -42,6 +42,7 @@ type fakeProvider struct {
 	openSessions  map[string]bool
 	sessionStatus map[string]string
 	failLatest    bool
+	latestErr     error
 	countryFails  bool
 	countryCalls  int
 }
@@ -160,6 +161,9 @@ func (p *fakeProvider) RefundLatestPayment(_ context.Context, id string) error {
 	defer p.mu.Unlock()
 	if p.down || p.failLatest {
 		return errors.New("fictional provider outage")
+	}
+	if p.latestErr != nil {
+		return p.latestErr
 	}
 	p.refunds = append(p.refunds, id)
 	return nil

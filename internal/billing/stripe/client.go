@@ -271,8 +271,10 @@ func checkedURL(raw string) (string, error) {
 	return raw, nil
 }
 
+const checkoutFormat = "eu-yearly-card-1"
+
 func checkoutKey(accountID, interval, customerID, priceID string, generation int64, now time.Time) string {
-	digest := sha256.Sum256([]byte(accountID + "\x00" + interval + "\x00" + customerID + "\x00" + priceID + "\x00" + strconv.FormatInt(generation, 10) + "\x00" + now.UTC().Format("2006-01-02")))
+	digest := sha256.Sum256([]byte(checkoutFormat + "\x00" + accountID + "\x00" + interval + "\x00" + customerID + "\x00" + priceID + "\x00" + strconv.FormatInt(generation, 10) + "\x00" + now.UTC().Format("2006-01-02")))
 	return "sesame-checkout-" + hex.EncodeToString(digest[:])
 }
 
