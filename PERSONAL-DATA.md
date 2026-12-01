@@ -47,7 +47,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 ## Billing
 
-Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates and states.
+Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates, states and the amount of each refund made from the console.
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
@@ -92,4 +92,4 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. The console shows sessions, devices and licences, and before a refund it reads the latest payment from Stripe without storing it. It never shows vault contents, passwords, card data or IP addresses.

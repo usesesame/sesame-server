@@ -272,8 +272,12 @@ func TestAnAdminRefundNeedsThePermissionAFreshStepUpAReasonAndAnAction(t *testin
 		{"action": "refund_all", "reason": "goodwill", "invoiceId": "in_fictionalUnused"},
 		{"reason": "goodwill", "invoiceId": "in_fictionalUnused"},
 	} {
-		if refused := env.refund(admin, account.id, body); refused.Code != http.StatusBadRequest {
+		refused := env.refund(admin, account.id, body)
+		if refused.Code != http.StatusBadRequest {
 			t.Fatalf("%v = %d %s", body, refused.Code, refused.Body.String())
+		}
+		if body["action"] == "refund_end" && body["invoiceId"] == "in_fictionalUnused" && !strings.Contains(refused.Body.String(), "invalid_refund_reason") {
+			t.Fatalf("%v = %s, want invalid_refund_reason", body, refused.Body.String())
 		}
 	}
 	if env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 || env.stripe.count(http.MethodPost, "/v1/refunds") != 0 || env.refundAudits(account.id) != 0 {

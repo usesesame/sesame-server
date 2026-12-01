@@ -916,8 +916,7 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   Stripe keeps that mark after a dispute closes, so such a payment is refunded
   in the Stripe dashboard. A partly
   refunded payment is refunded for what is left, and `amountMinor` names that.
-  The audit entry also holds the invoice and subscription ids and the time the
-  refund starts from. A later withdrawal of any purchase on the account
+  The audit entry also holds the time the refund starts from. A later withdrawal of any purchase on the account
   revokes the `refund` licence too. An invoice paid in more than one part
   answers `409 refund_split_payment` and is refunded in the Stripe dashboard. It answers
   `404 billing_subscription_not_found` with no subscription,
