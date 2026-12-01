@@ -35,11 +35,13 @@ const (
 	RejectedUnknownAccount  Rejection = "the subscription names an account that does not exist, so it is being cancelled and refunded"
 	RejectedCheckoutAccount Rejection = "the checkout and the subscription name different accounts"
 	RejectedBoundElsewhere  Rejection = "the subscription is bound to another account"
+	RejectedOutsideEU       Rejection = "the purchase has a billing country outside the EU, so its cancel and refund were queued"
 )
 
 type EventResult struct {
 	Outcome   Outcome
 	Rejection Rejection
+	Queued    string
 }
 
 const accountLockKey = `hashtextextended('sesame-billing-account:' || $1, 0)`
@@ -110,7 +112,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 		if err != nil {
 			return EventResult{}, err
 		}
-		if released == releaseNothing {
+		if released == releaseNothing || released == releaseQueued {
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if released == releaseIgnored {
@@ -131,7 +133,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 		if err != nil {
 			return EventResult{}, err
 		}
-		if released == releaseNothing {
+		if released == releaseNothing || released == releaseQueued {
 			return commit(EventResult{Outcome: OutcomeIgnored})
 		}
 		if released == releaseIgnored {
@@ -143,13 +145,40 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 	if bound, err := storedOwner(ctx, tx, event.SubscriptionID); err != nil {
 		return EventResult{}, err
 	} else if bound == "" {
-		created, err := createdHere(ctx, tx, provider, event.SubscriptionID, event.CheckoutSessionID)
+		session, err := createdSession(ctx, tx, provider, event.SubscriptionID, event.CheckoutSessionID)
 		if err != nil {
 			return EventResult{}, err
 		}
-		if !created {
+		if session == "" {
 			slog.Info("Sesame billing ignored a subscription this database did not create for an account it has", "count", 1)
 			return commit(EventResult{Outcome: OutcomeIgnored})
+		}
+		refused, err := refusedBefore(ctx, tx, event.SubscriptionID)
+		if err != nil {
+			return EventResult{}, err
+		}
+		if refused {
+			if err := nudgeQueued(ctx, tx, event.SubscriptionID); err != nil {
+				return EventResult{}, err
+			}
+			return commit(EventResult{Outcome: OutcomeIgnored})
+		}
+		country, status, err := provider.CheckoutCountry(ctx, session)
+		if err != nil {
+			return EventResult{}, err
+		}
+		if !sessionDecided(status, view) {
+			return commit(EventResult{Outcome: OutcomeIgnored})
+		}
+		if !SellsTo(country) {
+			if err := forgetCheckout(ctx, tx, session); err != nil {
+				return EventResult{}, err
+			}
+			if err := s.refuseOutsideEU(ctx, tx, provider.Name(), accountID, event.SubscriptionID); err != nil {
+				return EventResult{}, err
+			}
+			slog.Warn("Sesame billing refused a purchase whose billing address is outside the EU and queued its cancel and refund", "count", 1)
+			return commit(EventResult{Outcome: OutcomeRejected, Rejection: RejectedOutsideEU, Queued: event.SubscriptionID})
 		}
 	}
 	reason := "provider_event"
@@ -197,7 +226,7 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 				if err != nil {
 					return EventResult{}, err
 				}
-				if released == releaseNothing {
+				if released == releaseNothing || released == releaseQueued {
 					return commit(EventResult{Outcome: OutcomeIgnored})
 				}
 				if released == releaseIgnored {
@@ -304,19 +333,27 @@ func (s *Store) lockedView(ctx context.Context, tx *sql.Tx, provider Provider, e
 }
 
 func createdHere(ctx context.Context, q querier, provider Provider, subscriptionID, sessionID string) (bool, error) {
+	session, err := createdSession(ctx, q, provider, subscriptionID, sessionID)
+	return session != "", err
+}
+
+func createdSession(ctx context.Context, q querier, provider Provider, subscriptionID, sessionID string) (string, error) {
 	if sessionID == "" {
 		found, err := provider.CheckoutSessionOf(ctx, subscriptionID)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		sessionID = found
 	}
 	if sessionID == "" {
-		return false, nil
+		return "", nil
 	}
 	var created bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_created_checkouts WHERE provider = $1 AND provider_session_id = $2)`, provider.Name(), sessionID).Scan(&created)
-	return created, err
+	if err != nil || !created {
+		return "", err
+	}
+	return sessionID, nil
 }
 
 type releaseResult int
@@ -325,6 +362,7 @@ const (
 	releaseIgnored releaseResult = iota
 	releaseNothing
 	releaseActed
+	releaseQueued
 )
 
 func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscriptionID string, view SubscriptionView, sessionID string) (releaseResult, error) {
@@ -337,6 +375,9 @@ func releaseOrphan(ctx context.Context, tx querier, provider Provider, subscript
 	wasBound := err == nil && !refund
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return releaseIgnored, err
+	}
+	if err == nil && refund && !completed {
+		return releaseQueued, nudgeQueued(ctx, tx, subscriptionID)
 	}
 	if withdrawal && !completed {
 		_, err := tx.ExecContext(ctx, `
@@ -384,14 +425,49 @@ func cancelAndRefundRenewals(ctx context.Context, provider Provider, subscriptio
 	return nil
 }
 
+var errCancelNotConfirmed = errors.New("the provider did not confirm the cancel")
+
 func cancelAndRefund(ctx context.Context, provider Provider, subscriptionID string) error {
-	if err := provider.RefundLatestPayment(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
+	if !cancelled(ctx, provider, subscriptionID) {
+		return errCancelNotConfirmed
+	}
+	return provider.RefundLatestPayment(ctx, subscriptionID)
+}
+
+func refusedBefore(ctx context.Context, q querier, subscriptionID string) (bool, error) {
+	var refused bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_billing_refusals WHERE provider_subscription_id = $1)`, subscriptionID).Scan(&refused)
+	return refused, err
+}
+
+func (s *Store) refuseOutsideEU(ctx context.Context, tx *sql.Tx, provider, accountID, subscriptionID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_billing_refusals (provider_subscription_id, account_id, livemode, created_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (provider_subscription_id) DO NOTHING
+	`, subscriptionID, accountID, s.live, s.now()); err != nil {
 		return err
 	}
-	if _, err := provider.CancelSubscription(ctx, subscriptionID); err != nil && !errors.Is(err, ErrSubscriptionGone) {
-		return err
+	return recordPendingCancelOn(ctx, tx, provider, subscriptionID, true, false)
+}
+
+func nudgeQueued(ctx context.Context, q querier, subscriptionID string) error {
+	_, err := q.ExecContext(ctx, `
+		UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW()
+		WHERE provider_subscription_id = (SELECT provider_subscription_id FROM sesame_billing_pending_cancels WHERE provider_subscription_id = $1 AND NOT completed AND attempts = 0 FOR UPDATE SKIP LOCKED)
+	`, subscriptionID)
+	return err
+}
+
+func cancelThenRefundLatest(ctx context.Context, tx *sql.Tx, provider Provider, subscriptionID string, cancelDone bool) error {
+	if !cancelDone {
+		if !cancelled(ctx, provider, subscriptionID) {
+			return errCancelNotConfirmed
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sesame_billing_pending_cancels SET cancel_done = TRUE WHERE provider_subscription_id = $1`, subscriptionID); err != nil {
+			return err
+		}
 	}
-	return nil
+	return provider.RefundLatestPayment(ctx, subscriptionID)
 }
 
 func claimedAccount(event Event, stored string, view SubscriptionView) (string, Rejection) {

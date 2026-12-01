@@ -729,9 +729,21 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   Lithuanian time, and never less than 14 days after the purchase. It is left
   out when Stripe has not reported the purchase time, when the first payment
   never succeeded, and after a withdrawal. `withdrawnAt` and `refundPending`
-  appear once the purchase was withdrawn.
-- `POST /v1/account/billing/checkout` with `{interval:"monthly"|"yearly"}`
-  returns `{url}`, a Stripe Checkout address on `stripe.com`. It needs a
+  appear once the purchase was withdrawn. `refusedAt` is described under the
+  checkout below.
+- `POST /v1/account/billing/checkout` with `{interval:"yearly"}`
+  returns `{url}`, a Stripe Checkout address on `stripe.com`. Sesame Sync is
+  sold only yearly, so any other interval answers
+  `400 billing_interval_not_offered` without calling Stripe. The session takes
+  cards only and always collects the billing address. The first event for the
+  subscription after its checkout session is complete binds it to the account
+  only if that address is in one of the 27 EU member states. Otherwise it is
+  cancelled and refunded through the pending cancel queue, and the account gets
+  nothing. For 30 days, while the plan is `none` or `ended` and no newer
+  checkout or subscription exists, `GET /v1/account/billing` reports
+  `refusedAt` and `refusalPending`, which stays true until the refund is made.
+  Events that arrive while the session is still open are ignored until it is
+  complete or expired. It needs a
   verified email, CSRF and the account origin, and it is rate limited per
   client and per account. It answers `409 billing_subscription_exists` while
   the account has a subscription that is not cancelled or expired, which

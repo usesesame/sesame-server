@@ -91,7 +91,7 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 	if env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 1 || env.stripe.refundCount("pi_for_in_withdraw_flow") != 1 || env.withdrawalEvents(account.id) != 1 || env.withdrawalEmails(account.id) != 1 {
 		t.Fatalf("a second withdrawal reached Stripe or sent a second confirmation")
 	}
-	if checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"}); checkout.Code != http.StatusConflict {
+	if checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); checkout.Code != http.StatusConflict {
 		t.Fatalf("a checkout before Stripe confirmed the cancel = %d", checkout.Code)
 	}
 	if hook := env.webhook("evt_withdraw_flow", "customer.subscription.deleted", "subscription", "sub_withdraw_flow", "", time.Now()); hook.Code != http.StatusOK {
@@ -100,7 +100,7 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 	if env.canUpload(account) {
 		t.Fatalf("Sync still uploads after the withdrawal was confirmed")
 	}
-	if checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"}); checkout.Code != http.StatusOK {
+	if checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); checkout.Code != http.StatusOK {
 		t.Fatalf("a new checkout after the withdrawal = %d %s", checkout.Code, checkout.Body.String())
 	}
 }

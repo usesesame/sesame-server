@@ -54,7 +54,8 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_billing_customers` | The Stripe customer id | While the account exists | Yes |
 | `sesame_billing_subscriptions` | The Stripe subscription id, price, status and dates | While the account exists | Yes |
 | `sesame_billing_checkouts` | Open checkout session ids | 48 hours | Yes |
-| `sesame_billing_checkout_generations` | A checkout counter for the account | While the account exists | Yes |
+| `sesame_billing_checkout_generations` | A checkout counter for the account and the time of its last checkout | While the account exists | Yes |
+| `sesame_billing_refusals` | The Stripe subscription id and time of a purchase refused because the billing address was outside the EU, but not the address or its country | While the account exists, and the account page shows it for 30 days | Yes |
 | `sesame_billing_created_checkouts` | Checkout session ids with no account link | 400 days | No, it expires |
 | `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | Retried until Stripe confirms, then removed once it is 90 days old | No, it expires |
 | `sesame_billing_events` | Stripe event ids already handled | 30 days | No, it expires |

@@ -105,6 +105,8 @@ type fakeStripe struct {
 	disputeStatus       map[string]string
 	missingPrice        atomic.Bool
 	db                  *sql.DB
+	countries           map[string]string
+	openSessions        map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
 	refunded            []string
@@ -133,7 +135,27 @@ func newFakeStripe(t *testing.T) *fakeStripe {
 }
 
 func (f *fakeStripe) customerDetails() string {
-	return fmt.Sprintf(`"customer_details":{"email":%q,"name":%q,"address":{"line1":%q}},"payment_method_details":{"card":{"number":%q,"last4":"9995"}}`, canaryBillingEmail, canaryName, canaryAddress, canaryCardNumber)
+	return f.customerDetailsIn("LT")
+}
+
+func (f *fakeStripe) customerDetailsIn(country string) string {
+	return fmt.Sprintf(`"customer_details":{"email":%q,"name":%q,"address":{"line1":%q,"country":%q}},"payment_method_details":{"card":{"number":%q,"last4":"9995"}}`, canaryBillingEmail, canaryName, canaryAddress, country, canaryCardNumber)
+}
+
+func (f *fakeStripe) countryOf(session string) string {
+	if country, ok := f.countries[session]; ok {
+		return country
+	}
+	return "LT"
+}
+
+func (f *fakeStripe) setCountry(session, country string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.countries == nil {
+		f.countries = map[string]string{}
+	}
+	f.countries[session] = country
 }
 
 func (f *fakeStripe) subscriptionJSON(id string, sub *fakeSubscription) string {
@@ -259,6 +281,13 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case strings.HasPrefix(path, "/v1/checkout/sessions/"):
 		session, ok := f.sessions[id]
 		if !ok {
+			for subscription, auto := range f.sessionOf {
+				if auto == id {
+					session, ok = struct{ Subscription, Reference string }{subscription, f.subs[subscription].Account}, true
+				}
+			}
+		}
+		if !ok {
 			f.write(response, 404, `{"error":{"code":"resource_missing"}}`)
 			return
 		}
@@ -266,7 +295,11 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		if session.Subscription != "" {
 			subscription = fmt.Sprintf("%q", session.Subscription)
 		}
-		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"subscription":%s,"client_reference_id":%q,%s}`, id, subscription, session.Reference, f.customerDetails()))
+		status, details := "complete", f.customerDetailsIn(f.countryOf(id))
+		if f.openSessions[id] {
+			status, details = "open", `"customer_details":null`
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"status":%q,"subscription":%s,"client_reference_id":%q,%s}`, id, status, subscription, session.Reference, details))
 	case strings.HasPrefix(path, "/v1/invoices/"):
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"customer_email":%q,"parent":{"subscription_details":{"subscription":%q}}}`, id, canaryBillingEmail, f.invoices[id]))
 	case strings.HasPrefix(path, "/v1/charges/"):
@@ -509,7 +542,7 @@ func (e *billingEnv) subscribe(account syncHostAccount, session, subscription st
 
 func (e *billingEnv) subscribeAt(account syncHostAccount, session, subscription string, startDate time.Time) {
 	e.t.Helper()
-	started := e.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	started := e.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if started.Code != http.StatusOK {
 		e.t.Fatalf("checkout = %d %s", started.Code, started.Body.String())
 	}

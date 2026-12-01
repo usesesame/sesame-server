@@ -11,6 +11,8 @@ export type BillingState = {
   withdrawUntil?: string
   withdrawnAt?: string
   refundPending?: boolean
+  refusedAt?: string
+  refusalPending?: boolean
 }
 
 export type PublicPlan = {
@@ -136,6 +138,7 @@ export function billingFailure(reason: unknown): string {
   }
   if (reason.code === 'withdrawal_period_over') return 'The 14 days to withdraw from this purchase are over, so nothing was changed. You can still cancel the plan so it does not renew.'
   if (reason.code === 'withdrawal_not_available') return 'This account has no purchase that can be withdrawn, so nothing was changed. Reload the page to see your plan.'
+  if (reason.code === 'billing_interval_not_offered') return 'Sesame Sync is now sold yearly only, so nothing was started. Reload the page to start a yearly plan.'
   if (reason.code === 'billing_customer_not_found') return 'There is no billing record for this account yet, so there is nothing to manage on Stripe.'
   if (reason.status >= 500 || reason.code === 'billing_unavailable') return 'Billing is not available right now. Try again in a few minutes.'
   return 'Something went wrong. Reload the page and try again.'
