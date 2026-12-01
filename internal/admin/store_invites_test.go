@@ -3,7 +3,9 @@ package admin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +85,13 @@ func TestBetaInviteIsSingleUseExpiringAndAudited(t *testing.T) {
 	if audited != 1 {
 		t.Fatalf("audit rows = %d, want 1", audited)
 	}
+	var detail string
+	if err := db.QueryRowContext(ctx, `SELECT detail::text FROM sesame_admin_audit_log WHERE admin_id = $1 AND action = 'user.invite.create'`, actor.ID).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(detail, "invite-one") || strings.Contains(detail, "@") {
+		t.Fatalf("the invite audit entry holds the invitee's email: %s", detail)
+	}
 
 	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[0], code)); err != nil {
 		t.Fatalf("register with a fresh invite: %v", err)
@@ -104,8 +113,24 @@ func TestBetaInviteIsSingleUseExpiringAndAudited(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE sesame_beta_invites SET expires_at = NOW() - INTERVAL '1 minute' WHERE code_hash = $1`, accounts.HashSessionToken(expiredCode)); err != nil {
 		t.Fatalf("expire invite: %v", err)
 	}
-	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[1], expiredCode)); err == nil {
-		t.Fatal("an expired invite code registered an account")
+	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[1], expiredCode)); !errors.Is(err, accounts.ErrNotEligible) {
+		t.Fatalf("an expired invite code = %v", err)
+	}
+	if err := accountStore.PurgeExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_beta_invites WHERE code_hash = $1`, accounts.HashSessionToken(expiredCode)).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the expired invite was kept: %d %v", left, err)
+	}
+	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[1], expiredCode)); !errors.Is(err, accounts.ErrNotEligible) {
+		t.Fatalf("a purged invite code = %v, want the same answer as an expired one", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_beta_invites WHERE code_hash = $1`, accounts.HashSessionToken(code)).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("the used invite that has not expired was purged: %d %v", left, err)
+	}
+	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[0], code)); !errors.Is(err, accounts.ErrRegistrationNotCreated) {
+		t.Fatalf("a used invite after the purge = %v, want the uniform answer", err)
 	}
 
 	boundCode, err := store.CreateBetaInvite(ctx, actor, emails[2], time.Now().UTC().Add(time.Hour), "fictional-ip")

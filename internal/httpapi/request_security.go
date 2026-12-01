@@ -115,7 +115,15 @@ func (a *api) allowAuthAttempt(response http.ResponseWriter, request *http.Reque
 }
 
 func (a *api) allowRequest(response http.ResponseWriter, request *http.Request, operation string, limit int, window time.Duration) bool {
-	return a.allowKeyed(response, request, operation+":"+a.clientLimitKey(request), limit, window)
+	return a.allowKeyed(response, request, clientBudgetKey(operation, a.clientLimitKey(request), a.config.AdminIPPepper), limit, window)
+}
+
+func clientBudgetKey(operation, client, pepper string) string {
+	return operation + ":client:" + clientKeyDigest(client, pepper)
+}
+
+func clientKeyDigest(client, pepper string) string {
+	return adminstore.HashIP("rate-limit-client\x00"+client, pepper)[:32]
 }
 
 func (a *api) allowKeyed(response http.ResponseWriter, request *http.Request, key string, limit int, window time.Duration) bool {

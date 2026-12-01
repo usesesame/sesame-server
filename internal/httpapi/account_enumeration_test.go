@@ -210,7 +210,7 @@ func clearEnumerationFixtures(t *testing.T, store *accounts.PostgresStore, addre
 			_, _ = store.DB().ExecContext(ctx, `DELETE FROM sesame_beta_eligibility WHERE email = $1`, email)
 			_, _ = store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE email = $1`, email)
 		}
-		_, _ = store.DB().ExecContext(ctx, `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%"+address+"%")
+		_ = forgetClientRateLimits(store.DB(), "test-pepper", address)
 	}
 	cleanup()
 	t.Cleanup(cleanup)

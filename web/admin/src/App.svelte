@@ -6,7 +6,7 @@
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
-  import { REGISTRATION_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
@@ -37,8 +37,10 @@
   let stepUpResolvers: ((renewed: boolean) => void)[] = []
   let overview: Overview | null = null
   let users: User[] = []
-  let userTotal = 0
   let userQuery = ''
+  let userLookup = ''
+  let lookupState: 'idle' | 'loading' | 'done' | 'failed' = 'idle'
+  let lookupTurn = 0
   let selectedUser: User | null = null
   let flags: Flag[] = []
   let plans: Plan[] = []
@@ -78,11 +80,9 @@
   let editingSavedReplyID = ''
   let savedReplyBusy = false
   const PAGE_SIZE = 100
-  let usersPage = 1
   let ticketsPage = 1
   let assignees: { id: string; email: string }[] = []
   let assignWorking = false
-  let userSearchTimer: ReturnType<typeof setTimeout> | undefined
   let pending = ''
   let suspendReason = ''
   let stagedFlag: { key: string; value: string } | null = null
@@ -216,9 +216,9 @@
 
   async function openPage(next: Page) {
     page = next; selectedUser = null; error = ''; notice = ''; cancelPending(); stagedFlag = null; stagedRole = null
+    if (next === 'users') { lookupTurn++; users = []; userQuery = ''; userLookup = ''; lookupState = 'idle' }
     try {
       if (next === 'overview') { overview = null; overview = (await request<{ overview: Overview }>('/v1/admin/overview')).overview }
-      if (next === 'users') await loadUsers()
       if (next === 'support') { await loadTickets(); void loadAssignees(); void loadSavedReplies() }
       if (next === 'flags') flags = (await request<{ flags: Flag[] }>('/v1/admin/flags')).flags
       if (next === 'plans') plans = (await request<{ plans: Plan[] }>('/v1/admin/plans')).plans
@@ -248,9 +248,28 @@
     } catch (reason) { showError(reason) }
   }
 
-  async function loadUsers() {
-    const result = await request<{ users: User[]; total: number }>(`/v1/admin/users?query=${encodeURIComponent(userQuery)}&size=${PAGE_SIZE}&page=${usersPage}`)
-    users = result.users; userTotal = result.total
+  async function loadUsers(turn = lookupTurn) {
+    if (!userLookup) { users = []; return }
+    const found = (await request<{ users: User[] }>(`/v1/admin/users?query=${encodeURIComponent(userLookup)}`)).users
+    if (turn === lookupTurn) users = found
+  }
+
+  async function findUser(event: SubmitEvent) {
+    event.preventDefault()
+    const term = userQuery.trim()
+    if (!term) return
+    const turn = ++lookupTurn
+    userLookup = term; users = []; selectedUser = null; cancelPending(); error = ''; lookupState = 'loading'
+    try {
+      await loadUsers(turn)
+      if (turn !== lookupTurn) return
+      lookupState = 'done'
+      if (users.length === 1) await inspectUser(users[0].id)
+    } catch (reason) {
+      if (turn !== lookupTurn) return
+      lookupState = 'failed'
+      showError(reason)
+    }
   }
 
   function ticketQueryParams() {
@@ -270,20 +289,9 @@
     supportAnnouncement = result.total === 1 ? '1 support ticket loaded.' : `${result.total} support tickets loaded.`
   }
 
-  function usersPages() { return Math.max(1, Math.ceil(userTotal / PAGE_SIZE)) }
   function ticketsPages() { return Math.max(1, Math.ceil(ticketTotal / PAGE_SIZE)) }
-  function prevUsersPage() { if (usersPage > 1) { usersPage -= 1; void loadUsers() } }
-  function nextUsersPage() { if (usersPage < usersPages()) { usersPage += 1; void loadUsers() } }
   function prevTicketsPage() { if (ticketsPage > 1) { ticketsPage -= 1; void loadTickets() } }
   function nextTicketsPage() { if (ticketsPage < ticketsPages()) { ticketsPage += 1; void loadTickets() } }
-
-  function onUserSearch() {
-    clearTimeout(userSearchTimer)
-    userSearchTimer = setTimeout(() => {
-      if (usersPage !== 1) usersPage = 1
-      void loadUsers()
-    }, 350)
-  }
 
   function onTicketSearch() {
     clearTimeout(ticketSearchTimer)
@@ -417,7 +425,13 @@
 
   async function inspectUser(id: string) {
     if (selectedUser?.id !== id) cancelPending()
-    try { selectedUser = (await request<{ user: User }>(`/v1/admin/users/${id}`)).user } catch (reason) { showError(reason) }
+    const turn = ++lookupTurn
+    try {
+      const found = (await request<{ user: User }>(`/v1/admin/users/${id}`)).user
+      if (turn !== lookupTurn) return
+      if (selectedUser?.id !== found.id) cancelPending()
+      selectedUser = found
+    } catch (reason) { if (turn === lookupTurn) showError(reason) }
   }
 
   async function userAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
@@ -458,7 +472,7 @@
     const id = selectedUser.id
     busy = true
     confirmBusy = true
-    try { await mutate(`/v1/admin/users/${id}`, 'DELETE'); selectedUser = null; cancelPending(); await loadUsers(); showNotice('User account deleted.') } catch (reason) { showError(reason) } finally { busy = false; confirmBusy = false }
+    try { await mutate(`/v1/admin/users/${id}`, 'DELETE'); selectedUser = null; cancelPending(); users = users.filter((user) => user.id !== id); showNotice('User account deleted.') } catch (reason) { showError(reason) } finally { busy = false; confirmBusy = false }
   }
 
   async function toggleUserSuspension() {
@@ -893,16 +907,17 @@
           {/if}
         </div>
       {:else if page === 'users'}
-        <div class="toolbar"><input class="search" aria-label="Search users" placeholder="Search email" bind:value={userQuery} oninput={onUserSearch} /><span>{userTotal} users{#if usersPages() > 1} · page {usersPage} of {usersPages()}{/if}</span>{#if usersPages() > 1}<button class="page-button" onclick={prevUsersPage} disabled={usersPage <= 1}>Prev</button><button class="page-button" onclick={nextUsersPage} disabled={usersPage >= usersPages()}>Next</button>{/if}</div>
-        <div class="split-view"><section class="table-panel"><table><thead><tr><th>Email</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{user.email}</strong><small>{user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.emailVerified ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>
+        <form class="toolbar" onsubmit={findUser}><input class="search" type="search" aria-label="Find a user" placeholder="Full email address or account id" autocomplete="off" bind:value={userQuery} /><button class="primary" type="submit" disabled={!userQuery.trim()}>Find</button></form>
+        {#if lookupState === 'done' && users.length === 0}<p class="empty">No account has that email address or id.</p>{/if}
+        <div class="split-view">{#if users.length}<section class="table-panel"><table><thead><tr><th>Email</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{user.email}</strong><small>{user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.emailVerified ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>{/if}
           {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{selectedUser.email}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div><div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div></dl>
             {#if selectedUser.betaAccess && !selectedUser.emailVerified}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
             {#if canEditUsers}<div class="action-grid"><button onclick={() => userAction('beta', selectedUser!.betaAccess ? 'DELETE' : 'POST')} disabled={busy}>{selectedUser.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => { pending = 'user-sessions' }} disabled={busy || pending === 'user-sessions'}>Revoke sessions</button><button onclick={toggleUserSuspension} disabled={busy || pending === 'user-suspend'}>{selectedUser.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if me.role === 'super'}<button class="danger" onclick={() => { pending = 'user-delete' }} disabled={busy || pending === 'user-delete'}>Delete account</button>{/if}</div>
               {#if pending === 'user-sessions'}
                 <ConfirmRow message={`Sign ${selectedUser.email} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sessions', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'user-suspend'}
-                <ConfirmRow message={`Suspend ${selectedUser.email}? Every website session ends now, and the account stays suspended until someone unsuspends it.`} action="Suspend account" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('suspend', 'POST', { reason: suspendReason })} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason, shown only to staff<input bind:value={suspendReason} maxlength="500" /></label>
+                <ConfirmRow message={`Suspend ${selectedUser.email}? Every website session ends now, and the account stays suspended until someone unsuspends it.`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', { reason: suspendReason })} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason, shown only to staff<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(SUSPEND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                 </ConfirmRow>
               {:else if pending === 'user-delete'}
                 <ConfirmRow message={`Delete ${selectedUser.email} permanently? This removes the account and cannot be undone.`} action="Delete permanently" busy={confirmBusy || busy} onConfirm={deleteUser} onCancel={cancelPending} />

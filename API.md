@@ -512,11 +512,12 @@ Redemption is limited to 60 requests per client per minute; replies are limited
 to 12 per client per hour and 20 per link per hour.
 
 Account ticket list and detail responses carry `autoClosed`. It is `true` when
-the system closed the request after 14 days without activity; the 30-day reopen
-window is unchanged, and no email is sent for that close. Scheduled maintenance
-deletes a closed request and its linked email outbox rows 90 days after
-closure. Open, in-progress, and waiting requests are never deleted by
-retention, and a waiting request with recent activity is never closed
+the system closed the request, after 14 days without activity for a waiting
+request or 60 days without activity or a staff note for an open or in-progress
+one; the 30-day reopen window is unchanged, and no email is sent for that
+close. Scheduled maintenance deletes a closed request and its linked email
+outbox rows 90 days after closure. Open, in-progress, and waiting requests are
+never deleted by retention, and a request with recent activity is never closed
 automatically.
 
 Guest and signed-in intake returns the reference and, when SMTP is configured,
@@ -831,6 +832,16 @@ The admin session must have re-authenticated within the last five minutes.
 Sign-in and setup count as a fresh re-authentication. A missing or expired check returns
 `403 admin_step_up_required` and commits no change.
 
+- `GET /v1/admin/users?query=` finds an account by its full email address,
+  in any letter case, or by its full account id, and returns
+  `{users,total}` with at most that one account. Part of an email finds
+  nothing, and an empty `query` answers `400 user_search_required`, so the
+  console cannot list every account.
+- `POST /v1/admin/users/{accountID}/suspend` takes `{reason}`, one of
+  `abuse`, `account_takeover`, `payment_fraud`, `legal_order` or
+  `person_asked`. Any other reason answers `400 invalid_suspend_reason`, so
+  no free text reaches the audit log. `DELETE` on the same path unsuspends
+  and takes no reason.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is
@@ -874,9 +885,10 @@ route decoding.
   `GET /v1/admin/support/{id}` or one report with
   `GET /v1/admin/diagnostics/{code}` writes a `user.read`, `ticket.read` or
   `diagnostics.read` audit entry naming the administrator and the target. A
-  user or ticket list without `query` writes a `user.list` or `ticket.list`
-  entry. A list with a non-empty `query` writes a `user.search` or
-  `ticket.search` entry with the page, the filters and a `termKey`, the first
+  ticket list without `query` writes a `ticket.list` entry. A user lookup
+  writes a `user.search` entry with a `termKey`, and a ticket list with a
+  non-empty `query` writes a `ticket.search` entry with the page, the filters
+  and a `termKey`. A `termKey` is the first
   32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with
   `SESAME_ADMIN_IP_PEPPER`, and never the term. A search entry is skipped when
   the same administrator wrote one with the same action, term key, page and
@@ -885,8 +897,8 @@ route decoding.
   `503 admin_read_unavailable` and returns no data.
 - `GET /v1/admin/diagnostics/{code}` returns `{report}` for `diagnostics:read`,
   which `super` and `support` hold. The report carries `reportCode`, `tiedBy`
-  of `desktop`, `session` or `none`, the tied `accountId`, that account's
-  current `accountEmail` and the `deviceId` when there is one, `appVersion`,
+  of `desktop`, `session` or `none`, the tied `accountId` and the `deviceId`
+  when there is one, but no email address, `appVersion`,
   `platform`, `syncState`, `droppedLines`, `createdAt`, `expiresAt` and the
   stored `events`. Each event's `crashSite` is a decimal string so a browser
   keeps all 64 bits. An unknown, malformed or expired code returns

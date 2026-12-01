@@ -63,3 +63,11 @@ export function releaseAudience(release: Pick<Release, 'platform' | 'channel'>):
 export function formatCount(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
+
+export const SUSPEND_REASON_LABELS: Record<string, string> = {
+  abuse: 'Abuse of the service',
+  account_takeover: 'Account looks taken over',
+  payment_fraud: 'Payment fraud',
+  legal_order: 'Legal order',
+  person_asked: 'The person asked',
+}

@@ -21,6 +21,8 @@ const RetentionAfter = 90 * 24 * time.Hour
 // the system closes it.
 const AutoCloseAfter = 14 * 24 * time.Hour
 
+const StaleOpenCloseAfter = 60 * 24 * time.Hour
+
 // Executor is satisfied by *sql.DB and *sql.Tx.
 type Executor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -62,7 +64,15 @@ func Close(ctx context.Context, exec Executor, ticketID, closedBy string, now ti
 // It runs Close, so the reopen window is identical. Run it in the caller's
 // transaction: the system attribution is a second statement.
 func CloseAutomatically(ctx context.Context, exec Executor, ticketID string, staleBefore, now time.Time) (sql.Result, error) {
-	result, err := Close(ctx, exec, ticketID, "", now, " AND status = 'waiting' AND updated_at <= $4", staleBefore.UTC())
+	return closeBySystem(ctx, exec, ticketID, " AND status = 'waiting' AND updated_at <= $4", staleBefore, now)
+}
+
+func CloseStaleOpen(ctx context.Context, exec Executor, ticketID string, staleBefore, now time.Time) (sql.Result, error) {
+	return closeBySystem(ctx, exec, ticketID, " AND status IN ('open', 'in_progress') AND updated_at <= $4 AND NOT EXISTS (SELECT 1 FROM sesame_support_notes note WHERE note.ticket_id = sesame_support_requests.id AND note.created_at > $4)", staleBefore, now)
+}
+
+func closeBySystem(ctx context.Context, exec Executor, ticketID, condition string, staleBefore, now time.Time) (sql.Result, error) {
+	result, err := Close(ctx, exec, ticketID, "", now, condition, staleBefore.UTC())
 	if err != nil {
 		return nil, err
 	}

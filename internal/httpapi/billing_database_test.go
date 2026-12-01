@@ -380,7 +380,7 @@ func TestDeletingAnAccountCancelsAtStripeOrLeavesAPendingCancel(t *testing.T) {
 
 	suspended, suspendedSession := env.verifiedAccount("billing-http-suspend")
 	env.subscribe(suspended, suspendedSession, "sub_suspend")
-	if recorder := env.adminCall(env.seedAdmin("billing-http-support", "support"), time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+suspended.id+"/suspend", map[string]string{"reason": "fictional"}); recorder.Code != http.StatusNoContent {
+	if recorder := env.adminCall(env.seedAdmin("billing-http-support", "support"), time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+suspended.id+"/suspend", map[string]string{"reason": "abuse"}); recorder.Code != http.StatusNoContent {
 		t.Fatalf("suspend = %d %s", recorder.Code, recorder.Body.String())
 	}
 	if env.stripe.status("sub_suspend") != "active" {

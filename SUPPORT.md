@@ -31,7 +31,7 @@ This file records the current boundary and the remaining release work.
   email is unavailable on this deployment and the reference is still shown
   after submit. Signed-in users see the account's support-reply preference with
   a link to the toggle in Security settings.
-- A request the system closed after 14 days without activity says it closed
+- A request the system closed after a time without activity says it closed
   automatically. The 30-day reopen path is unchanged.
 - A staff reply to a guest request queues an email that carries only a link and
   a short instruction. The link opens `/support/request` in the account portal,
@@ -153,8 +153,10 @@ This file records the current boundary and the remaining release work.
   person's own signed-in account or a confirmation sent to the address on
   file.
 - Opening one ticket, one user or one diagnostics report writes an audit
-  entry. Listing users or tickets writes a `user.list` or `ticket.list` entry,
-  and a user or ticket search writes a `user.search` or `ticket.search` entry.
+  entry. Listing tickets writes a `ticket.list` entry, and a user lookup or a
+  ticket search writes a `user.search` or `ticket.search` entry. A user is
+  found only by the full email address or account id, so no admin can list
+  every account.
   A search entry never stores the term. It holds a term key, the first 32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with `SESAME_ADMIN_IP_PEPPER`, so different searches write
   different entries and the same term searched twice can be matched. The same
   search by the same administrator with the same filters and page writes at
@@ -186,9 +188,13 @@ This file records the current boundary and the remaining release work.
 - Ticket ownership is tied to the website account when the requester is signed in. A guest reference number is not an authentication credential.
 - Hourly maintenance deletes a closed request and its linked email outbox rows
   90 days after closure. Open, in-progress, and waiting requests are not deleted
-  by retention. A waiting request with no activity for 14 days is closed by the
-  system: it records no administrator, sends no email, and opens the same
-  30-day reopen window. The requester sees the automatic close in the portal.
+  by retention. A waiting request with no activity for 14 days, and an open or
+  in-progress request with no activity and no staff note for 60 days, is closed
+  by the system: it records no administrator, sends no email, and opens the
+  same 30-day reopen window. The requester sees the automatic close in the
+  portal. Deleting an account deletes the requests it opened, and when its
+  email address was verified, also the requests sent from that address while
+  signed out.
 
 ## Delivery status
 

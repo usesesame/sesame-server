@@ -40,7 +40,8 @@ function mockApp(me: AdminAccount, detail: () => User) {
 async function openUser() {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 3, name: 'Sync licences' })
   return document.querySelector('aside.detail') as HTMLElement
 }

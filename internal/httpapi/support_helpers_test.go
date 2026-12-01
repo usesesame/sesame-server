@@ -68,7 +68,7 @@ func newSupportTestEnv(t *testing.T, options ...func(*Config)) *supportTestEnv {
 		ipPrefix:     fmt.Sprintf("10.%d.%d.", byte(seed>>16), byte(seed>>8)),
 	}
 	t.Cleanup(func() {
-		if _, err := env.db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%"+env.ipPrefix+"%"); err != nil {
+		if err := forgetClientRateLimits(env.db, config.AdminIPPepper, numberedAddresses(env.ipPrefix, atomic.LoadInt64(&env.ipCounter))...); err != nil {
 			t.Error(err)
 		}
 	})

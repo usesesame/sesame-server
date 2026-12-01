@@ -71,10 +71,12 @@ navigation. The current roles are:
 Every administrative mutation writes an allowlisted audit record in the same
 database transaction. If the audit write fails, the change fails. Opening one
 user, one support ticket or one diagnostics report writes a `user.read`,
-`ticket.read` or `diagnostics.read` record. A user or ticket list writes
-`user.list` or `ticket.list`, and a search writes `user.search` or
-`ticket.search` with a keyed fingerprint of the term instead of the term, at
-most once a minute per administrator for the same term, page and filters. If that record cannot be
+`ticket.read` or `diagnostics.read` record. A ticket list writes
+`ticket.list`. The Users page finds one account by its full email address or
+account id and never lists every account. A user lookup or a ticket search
+writes `user.search` or `ticket.search` with a keyed fingerprint of the term
+instead of the term, at most once a minute per administrator for the same
+term, page and filters. If that record cannot be
 written, the read answers `503` and shows nothing. Audit records
 are append-only through the API. Only `super` and `readonly` can read or export
 the full log. Other roles see their own entries.

@@ -480,17 +480,10 @@ func (s *Store) DeleteSession(ctx context.Context, actor Account, tokenHash []by
 	})
 }
 
-func (s *Store) Users(ctx context.Context, query string, page, size int) ([]UserSummary, int, error) {
-	if page < 1 {
-		page = 1
-	}
-	if size < 1 || size > 100 {
-		size = 25
-	}
-	needle := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
-	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_accounts WHERE LOWER(email) LIKE $1 OR LOWER(id) LIKE $1`, needle).Scan(&total); err != nil {
-		return nil, 0, err
+func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) {
+	term := strings.TrimSpace(query)
+	if term == "" {
+		return []UserSummary{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT account.id, account.email, account.email_verified_at IS NOT NULL, account.beta_access,
@@ -498,22 +491,22 @@ func (s *Store) Users(ctx context.Context, query string, page, size int) ([]User
 			(SELECT COUNT(*) FROM sesame_sessions session WHERE session.account_id = account.id AND session.expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_desktop_connections device WHERE device.account_id = account.id AND device.expires_at > NOW())
 		FROM sesame_accounts account
-		WHERE LOWER(account.email) LIKE $1 OR LOWER(account.id) LIKE $1
-		ORDER BY account.created_at DESC LIMIT $2 OFFSET $3
-	`, needle, size, (page-1)*size)
+		WHERE LOWER(account.email) = LOWER($1) OR account.id = $1
+		ORDER BY account.created_at DESC LIMIT 2
+	`, term)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 	users := make([]UserSummary, 0)
 	for rows.Next() {
 		var user UserSummary
 		if err := rows.Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess, &user.SuspendedAt, &user.CreatedAt, &user.SessionCount, &user.DeviceCount); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		users = append(users, user)
 	}
-	return users, total, rows.Err()
+	return users, rows.Err()
 }
 
 func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
@@ -636,7 +629,6 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 		return "", err
 	}
 	detail := map[string]any{
-		"email":     email,
 		"maxUses":   1,
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339),
 	}

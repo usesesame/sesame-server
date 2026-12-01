@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -23,7 +24,9 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 	cleanup := func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, email)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE email = $1`, email)
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE '%10.251.3.%'`)
+		for _, address := range []string{"10.251.3.1", "10.251.3.2"} {
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%:client:"+admin.HashIP("rate-limit-client\x00"+address, "")[:32])
+		}
 	}
 	cleanup()
 	t.Cleanup(cleanup)
