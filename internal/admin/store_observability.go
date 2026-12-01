@@ -63,15 +63,15 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 	numbers.Accounts, numbers.VerifiedAccounts, numbers.NewAccounts30d = totals.Accounts, totals.VerifiedAccounts, totals.NewAccounts
 	numbers.WebActive30d, numbers.DesktopsLinked, numbers.DesktopsActive7d = totals.SignedIn30d, totals.DesktopsLinked, totals.DesktopsActive7d
 	numbers.SyncVaults, numbers.SyncLicences = totals.SyncVaults, totals.SyncLicences
-	platforms, err := desktopCounts(ctx, tx, "platform", knownPlatform)
+	platforms, err := accounts.DesktopGroupsAt(ctx, tx, now, "platform")
 	if err != nil {
 		return ProjectNumbers{}, err
 	}
-	versions, err := desktopCounts(ctx, tx, "app_version", knownVersion)
+	versions, err := accounts.DesktopGroupsAt(ctx, tx, now, "app_version")
 	if err != nil {
 		return ProjectNumbers{}, err
 	}
-	numbers.Platforms, numbers.Versions = platforms, versions
+	numbers.Platforms, numbers.Versions = groupDesktopCounts(platforms, knownPlatform), groupDesktopCounts(versions, knownVersion)
 	rows, err := tx.QueryContext(ctx, `
 		SELECT to_char(day, 'YYYY-MM-DD'), accounts, verified_accounts, new_accounts, web_active_30d,
 			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets
@@ -106,32 +106,6 @@ var (
 func knownPlatform(value string) bool { return knownPlatforms[value] }
 
 func knownVersion(value string) bool { return knownVersionPattern.MatchString(value) }
-
-func desktopCounts(ctx context.Context, tx *sql.Tx, column string, known func(string) bool) ([]NamedCount, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT COALESCE(TRIM(`+column+`), ''), COUNT(*)
-		FROM sesame_desktop_connections
-		WHERE expires_at > NOW()
-		GROUP BY 1
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	raw := map[string]int{}
-	for rows.Next() {
-		var name string
-		var count int
-		if err := rows.Scan(&name, &count); err != nil {
-			return nil, err
-		}
-		raw[name] += count
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return groupDesktopCounts(raw, known), nil
-}
 
 func groupDesktopCounts(raw map[string]int, known func(string) bool) []NamedCount {
 	grouped := map[string]int{}

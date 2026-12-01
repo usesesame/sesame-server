@@ -2,7 +2,6 @@ package accounts
 
 import (
 	"context"
-	"database/sql"
 	"time"
 )
 
@@ -17,7 +16,7 @@ func (s *PostgresStore) RecordDailyTotalsNow(ctx context.Context) error {
 func (s *PostgresStore) RecordDailyTotals(ctx context.Context, now time.Time) error {
 	dayEnd := now.UTC().Truncate(24 * time.Hour)
 	dayStart := dayEnd.Add(-24 * time.Hour)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

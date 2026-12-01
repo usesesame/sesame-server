@@ -61,6 +61,7 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 		('\x0c02'::bytea, 'numbers-account', 'numbers-device-expired', 'Old laptop', 'windows', '0.6.0', NOW() - INTERVAL '1 minute', NOW()),
 		('\x0c03'::bytea, 'numbers-account', 'numbers-device-odd', 'Casey tower', 'casey@example.invalid', '0.7.0-casey', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days'),
 		('\x0c04'::bytea, 'numbers-account', 'numbers-device-spaced', 'Casey desk', ' linux ', ' 0.7.0 ', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days')`)
+	exec(`INSERT INTO sesame_desktop_connections (token_hash, account_id, device_id, device_name, platform, app_version, created_at, expires_at, last_seen_at) VALUES ('\x0c05'::bytea, 'numbers-account', 'numbers-device-future', 'Casey spare', 'macos', '0.7.0', NOW() + INTERVAL '1 hour', NOW() + INTERVAL '30 days', NOW())`)
 	exec(`INSERT INTO sesame_accounts (id, email, password_hash) VALUES ('numbers-event-only', 'numbers-event-only@example.invalid', 'fictional-hash')`)
 	t.Cleanup(func() {
 		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = 'numbers-event-only'`)
@@ -87,6 +88,15 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 	for name, pair := range deltas {
 		if pair[0] != pair[1] {
 			t.Errorf("%s moved from %d to %d", name, pair[0], pair[1])
+		}
+	}
+	for _, groups := range [][]adminstore.NamedCount{after.Platforms, after.Versions} {
+		sum := 0
+		for _, group := range groups {
+			sum += group.Count
+		}
+		if sum != after.DesktopsLinked {
+			t.Errorf("a breakdown adds up to %d, but %d desktops are linked", sum, after.DesktopsLinked)
 		}
 	}
 	for _, leak := range []string{"casey", "Casey", "numbers-person", "numbers-account", "numbers-device"} {

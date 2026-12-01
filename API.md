@@ -875,11 +875,11 @@ route decoding.
 
 - `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
   adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
-  counts only, taken from one read-only snapshot at the database's current
-  time. It covers accounts, verified accounts, new accounts in the last 30
-  days, accounts that signed in on the website in the last 30 days, linked
-  desktops, linked desktops seen in the last 7 days, Sync vaults and live Sync
-  licences. A sign-in is a `sign_in` or `password_recovered` activity entry or
+  counts only, counted as of the database's current time. It covers accounts,
+  verified accounts, new accounts in the last 30 days, accounts that signed in
+  on the website in the last 30 days, linked desktops, linked desktops seen in
+  the last 7 days, Sync vaults, and accounts with a live Sync licence, which
+  uses the same rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
   a website session started in that time, which covers the session that email
   verification starts. It also counts linked desktops by platform and by app
   version, after trimming spaces. Only `linux`, `windows` and `macos`, and
@@ -889,11 +889,12 @@ route decoding.
   holds the rows of `sesame_daily_totals` from the Monday on or before the date
   182 days ago. If the numbers cannot be read, the overview answers without
   them and with `numbersUnavailable: true`.
-- After each hourly maintenance pass, on its own 30 second budget, the server
-  writes one row of `sesame_daily_totals` for the UTC day that last ended by
-  the database clock, unless that day already has a row. The row is counted
-  the same way as `numbers`, as of the end of that day: accounts, desktops,
-  vaults and licences created before it ended, desktops seen in the 7 days
+- After the maintenance pass at startup and after each hourly one, on its own
+  30 second budget, the server writes one row of `sesame_daily_totals` for the
+  UTC day that last ended by the database clock, unless that day already has a
+  row. The row is counted the same way as `numbers`, as of the end of that
+  day: accounts, vaults and licences created before it ended, desktops created
+  before it ended and not expired then, desktops among those seen in the 7 days
   before it ended or since, sign-ins in the 30 days before it ended, and the
   new accounts and tickets inside the day. Verification and licence status are
   read when the row is written. The row never changes later, and rows older

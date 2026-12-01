@@ -94,22 +94,47 @@ func TestDailyTotalsDescribeTheEndOfOneUTCDayAndKeepIt(t *testing.T) {
 	for index, created := range []time.Time{dayStart, dayEnd} {
 		exec(`INSERT INTO sesame_sync3_vaults (id, owner_key, current_revision, head_index, epoch, created_at, updated_at) VALUES ($1, $1, 0, 0, 0, $2, $2)`, fmt.Sprintf("daily-totals-vault-%d", index), created)
 	}
-	for index, licence := range []struct {
-		account, status string
-		issued          time.Time
+	for index, edge := range []struct {
+		kind string
+		at   time.Time
 	}{
-		{"daily-totals-first", "active", dayStart},
-		{"daily-totals-before", "revoked", dayStart},
-		{"daily-totals-last", "active", dayEnd},
+		{"event", dayEnd.Add(-30 * 24 * time.Hour)},
+		{"event", dayEnd.Add(-30*24*time.Hour - time.Microsecond)},
+		{"event", dayEnd},
+		{"session", dayEnd.Add(-30 * 24 * time.Hour)},
+		{"session", dayEnd.Add(-30*24*time.Hour - time.Microsecond)},
+		{"session", dayEnd},
 	} {
-		exec(`INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at) VALUES ($1, $2, 'sync', $3, 'manual', $4)`, fmt.Sprintf("daily-totals-licence-%d", index), licence.account, licence.status, licence.issued)
+		account := fmt.Sprintf("daily-totals-edge-%d", index)
+		exec(`INSERT INTO sesame_accounts (id, email, password_hash, created_at) VALUES ($1, $1 || '@example.invalid', 'fictional-hash', $2)`, account, dayEnd.Add(time.Hour))
+		if edge.kind == "event" {
+			exec(`INSERT INTO sesame_account_events (id, account_id, event_type, label, created_at, expires_at) VALUES ($1, $1, 'sign_in', 'Firefox on Linux', $2, $2::timestamptz + INTERVAL '180 days')`, account, edge.at)
+		} else {
+			exec(`INSERT INTO sesame_sessions (token_hash, id, account_id, expires_at, created_at) VALUES (convert_to($1, 'UTF8'), $1, $1, $2::timestamptz + INTERVAL '30 days', $2)`, account, edge.at)
+		}
 	}
 
+	for index, licence := range []struct {
+		account, product, status string
+		issued                   time.Time
+		expires, graceEnds       any
+	}{
+		{"daily-totals-first", "sync", "active", dayStart, nil, nil},
+		{"daily-totals-first", "other", "active", dayStart, nil, nil},
+		{"daily-totals-before", "sync", "grace_period", dayStart, nil, dayEnd.Add(time.Hour)},
+		{"daily-totals-before", "sync", "revoked", dayStart, nil, nil},
+		{"daily-totals-last", "sync", "active", dayStart, dayEnd.Add(-time.Hour), nil},
+		{"daily-totals-edge-0", "sync", "grace_period", dayStart, nil, dayEnd.Add(-time.Hour)},
+		{"daily-totals-edge-1", "other", "active", dayStart, nil, nil},
+		{"daily-totals-edge-2", "sync", "active", dayEnd, nil, nil},
+	} {
+		exec(`INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at, expires_at, grace_ends_at) VALUES ($1, $2, $3, $4, 'manual', $5, $6, $7)`, fmt.Sprintf("daily-totals-licence-%d", index), licence.account, licence.product, licence.status, licence.issued, licence.expires, licence.graceEnds)
+	}
 	firstPass := dayEnd.Add(5 * time.Minute)
 	if err := store.RecordDailyTotals(ctx, firstPass); err != nil {
 		t.Fatal(err)
 	}
-	want := dailyRow{accounts: 3, verified: 2, newAccounts: 2, webActive: 3, desktopsLinked: 3, desktopsActive: 2, vaults: 1, licences: 1, newTickets: 2}
+	want := dailyRow{accounts: 3, verified: 2, newAccounts: 2, webActive: 5, desktopsLinked: 3, desktopsActive: 2, vaults: 1, licences: 2, newTickets: 2}
 	row, found := readDailyRow(t, db, "2001-03-10")
 	if !found || row != want {
 		t.Fatalf("the row for 2001-03-10 = %+v found %v, want %+v", row, found, want)
@@ -318,5 +343,35 @@ func TestTheActivityEventsHaveAnIndexForTheSignInCount(t *testing.T) {
 	}
 	if !strings.Contains(definition, "(event_type, created_at)") {
 		t.Fatalf("the sign-in count index = %s", definition)
+	}
+}
+
+func TestTwoProcessesWritingTheSameDayBothSucceedWithOneRow(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	other, err := Open(context.Background(), testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	cleanup := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_daily_totals WHERE day BETWEEN '2001-09-01' AND '2001-09-20'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	for day := 1; day <= 20; day++ {
+		pass := time.Date(2001, 9, day+1, 0, 30, 0, 0, time.UTC)
+		errs := make(chan error, 2)
+		for _, writer := range []*PostgresStore{store, other} {
+			go func(writer *PostgresStore) { errs <- writer.RecordDailyTotals(context.Background(), pass) }(writer)
+		}
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("a concurrent writer for 2001-09-%02d failed: %v", day, err)
+			}
+		}
+	}
+	var rows int
+	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_daily_totals WHERE day BETWEEN '2001-09-01' AND '2001-09-20'`).Scan(&rows); err != nil || rows != 20 {
+		t.Fatalf("rows = %d %v, want one for each of 20 days", rows, err)
 	}
 }

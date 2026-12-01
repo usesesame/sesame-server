@@ -18,7 +18,7 @@
     ['Signed in on the website in the last 30 days', numbers.webActive30d],
     ['Desktops seen in the last 7 days', numbers.desktopsActive7d],
     ['Sync vaults', numbers.syncVaults],
-    ['Live Sync licences', numbers.syncLicences],
+    ['Accounts with Sync', numbers.syncLicences],
   ] as const)
 
   const height = 140

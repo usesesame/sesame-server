@@ -96,6 +96,9 @@ test('the overview shows the totals, three weekly charts with a table view, and 
   await fireEvent.pointerEnter(lastWeek)
   expect(within(section).getByText('12 accounts')).toBeTruthy()
   expect(within(section).getByText(/^Week of .* so far$/)).toBeTruthy()
+  const table = section.querySelectorAll('.project-chart')[0].querySelector('table') as HTMLElement
+  expect(within(table).getByText(/ so far$/)).toBeTruthy()
+  expect(within(section).getByText('Accounts with Sync')).toBeTruthy()
   await fireEvent.pointerLeave(lastWeek)
   expect(within(section).queryByText('12 accounts')).toBeNull()
   expect(within(section).getAllByRole('img', { name: /^Accounts, / })).toHaveLength(1)
