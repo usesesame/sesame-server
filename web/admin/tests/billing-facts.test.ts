@@ -129,23 +129,29 @@ test('a billing ticket from a known account shows the panel, and guest or other 
   }
 })
 
-test('a late answer for the previous user never shows under the next one', async () => {
+function ticketRoutes(billing: (path: string) => unknown) {
+  const one = ticket({ id: 'ticket-one', subject: 'Charged twice in November', accountId: 'user-one' })
+  const two = ticket({ id: 'ticket-two', subject: 'Refund question', accountId: 'user-two', email: 'two@example.invalid' })
+  return (path: string) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [one, two], total: 2 }
+    if (path === '/v1/admin/support/ticket-one') return { ticket: one }
+    if (path === '/v1/admin/support/ticket-two') return { ticket: two }
+    return billing(path)
+  }
+}
+
+test('a late answer for the previous account never shows under the next one', async () => {
   let releaseFirst: (value: unknown) => void = () => {}
-  mockApp((path) => {
-    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-one', 'one@example.invalid'), person('user-two', 'two@example.invalid')], total: 2 }
-    if (path === '/v1/admin/users/user-one') return { user: person('user-one', 'one@example.invalid') }
-    if (path === '/v1/admin/users/user-two') return { user: person('user-two', 'two@example.invalid') }
+  mockApp(ticketRoutes((path) => {
     if (path === '/v1/admin/users/user-one/billing') return new Promise((resolve) => { releaseFirst = resolve })
     if (path === '/v1/admin/users/user-two/billing') return { billing: { ...facts, invoices: [], plan: { state: 'none', cancelAtPeriodEnd: false } } }
     return {}
-  })
+  }))
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'one@example.invalid' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
-  await fireEvent.click(await screen.findByText('one@example.invalid'))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Charged twice in November'))
   await screen.findByText('Loading billing…')
-  await fireEvent.click(screen.getByText('two@example.invalid'))
+  await fireEvent.click(screen.getByText('Refund question'))
   expect(await screen.findByText('No plan')).toBeTruthy()
   releaseFirst({ billing: facts })
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -177,10 +183,7 @@ test('the panel loads once per account and not again when the same user is reloa
 test('a late failure never replaces a newer answer for the same account', async () => {
   let failFirst: (reason: unknown) => void = () => {}
   let calls = 0
-  mockApp((path) => {
-    if (path.startsWith('/v1/admin/users?')) return { users: [person('user-one', 'one@example.invalid'), person('user-two', 'two@example.invalid')], total: 2 }
-    if (path === '/v1/admin/users/user-one') return { user: person('user-one', 'one@example.invalid') }
-    if (path === '/v1/admin/users/user-two') return { user: person('user-two', 'two@example.invalid') }
+  mockApp(ticketRoutes((path) => {
     if (path === '/v1/admin/users/user-one/billing') {
       calls += 1
       if (calls === 1) return new Promise((_, reject) => { failFirst = reject })
@@ -188,15 +191,13 @@ test('a late failure never replaces a newer answer for the same account', async 
     }
     if (path === '/v1/admin/users/user-two/billing') return { billing: { ...facts, invoices: [], plan: { state: 'none', cancelAtPeriodEnd: false } } }
     return {}
-  })
+  }))
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'one@example.invalid' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
-  await fireEvent.click(await screen.findByText('one@example.invalid'))
-  await fireEvent.click(screen.getByText('two@example.invalid'))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Charged twice in November'))
+  await fireEvent.click(screen.getByText('Refund question'))
   await screen.findByText('No plan')
-  await fireEvent.click(screen.getByText('one@example.invalid'))
+  await fireEvent.click(screen.getByText('Charged twice in November'))
   expect(await screen.findByText('FIC-0001')).toBeTruthy()
   failFirst(new Error('fictional late failure'))
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -303,7 +304,6 @@ test('an ended plan names its paid period and an unpaid plan says when it starte
     await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
     await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
-  await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
     expect(await screen.findByText(label)).toBeTruthy()
     cleanup()
     api.request.mockReset()
