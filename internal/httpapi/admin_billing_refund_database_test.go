@@ -258,18 +258,19 @@ func TestAnAdminRefundNeedsThePermissionAFreshStepUpAReasonAndAnAction(t *testin
 	if stale := env.adminCall(admin, time.Now().UTC().Add(-time.Hour), http.MethodPost, "/v1/admin/users/"+account.id+"/billing/refund", valid); stale.Code != http.StatusForbidden || !strings.Contains(stale.Body.String(), "admin_step_up_required") {
 		t.Fatalf("a stale step-up = %d %s", stale.Code, stale.Body.String())
 	}
+	readsBefore := env.stripe.count(http.MethodGet, "/v1/subscriptions/")
 	for _, body := range []map[string]string{
-		{"action": "refund_end"},
-		{"action": "refund_end", "reason": ""},
-		{"action": "refund_end", "reason": "   "},
-		{"action": "refund_end", "reason": "Charged after they asked to cancel"},
-		{"action": "refund_end", "reason": "Goodwill"},
-		{"action": "refund_end", "reason": " goodwill"},
-		{"action": "refund_end", "reason": "other"},
-		{"action": "refund_end", "reason": "asked from person@example.invalid"},
+		{"action": "refund_end", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "   ", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "Charged after they asked to cancel", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "Goodwill", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": " goodwill", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "other", "invoiceId": "in_fictionalUnused"},
+		{"action": "refund_end", "reason": "asked from person@example.invalid", "invoiceId": "in_fictionalUnused"},
 		{"action": "refund_end", "reason": "goodwill", "invoiceId": "not-an-invoice"},
-		{"action": "refund_all", "reason": "goodwill"},
-		{"reason": "goodwill"},
+		{"action": "refund_all", "reason": "goodwill", "invoiceId": "in_fictionalUnused"},
+		{"reason": "goodwill", "invoiceId": "in_fictionalUnused"},
 	} {
 		if refused := env.refund(admin, account.id, body); refused.Code != http.StatusBadRequest {
 			t.Fatalf("%v = %d %s", body, refused.Code, refused.Body.String())
@@ -277,6 +278,12 @@ func TestAnAdminRefundNeedsThePermissionAFreshStepUpAReasonAndAnAction(t *testin
 	}
 	if env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 || env.stripe.count(http.MethodPost, "/v1/refunds") != 0 || env.refundAudits(account.id) != 0 {
 		t.Fatalf("a refused refund reached Stripe or the audit log")
+	}
+	if env.stripe.count(http.MethodGet, "/v1/subscriptions/") != readsBefore {
+		t.Fatal("a refused refund read the invoice from Stripe")
+	}
+	if env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_refund_guarded'`) != 0 || env.count(`SELECT COUNT(*) FROM sesame_billing_admin_refunds WHERE account_id = $1`, account.id) != 0 || env.refundEmails(account.id) != 0 {
+		t.Fatal("a refused refund queued a cancel, recorded a refund or sent an email")
 	}
 }
 

@@ -60,6 +60,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | Retried until Stripe confirms, then removed once it is 90 days old | No, it expires |
 | `sesame_billing_events` | Stripe event ids already handled | 30 days | No, it expires |
 | `sesame_billing_prices` | Price ids, with nothing about a person | Always | Not applicable |
+| `sesame_billing_admin_refunds` | Refunds made from the admin console, with the Stripe invoice and subscription ids, the amount, the currency and whether Sync was kept, so one payment is never refunded twice | While the account exists | Yes |
 | `sesame_licences` | Sync licences with a status, dates and a Stripe subscription reference | While the account exists | Yes |
 | `sesame_entitlement_events` | The history of each licence | While the account exists | Yes |
 
