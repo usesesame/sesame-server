@@ -709,7 +709,8 @@ into any Sync handler.
   device, which names the device list head and header head it has seen and the
   time. `GET /v1/sync/checkpoints` returns one checkpoint per device. The
   service keeps them so devices can compare what each saw, and a client checks
-  them itself.
+  them itself. It stores a checkpoint that names a head above its own, so a
+  device that saw something the service no longer shows can still say so.
 - `POST /v1/sync/reset` deletes the vault when the caller names its epoch.
 
 The service verifies signatures and chains so that it does not store nonsense,

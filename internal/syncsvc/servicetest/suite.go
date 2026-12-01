@@ -3,6 +3,7 @@ package servicetest
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"testing"
 	"time"
@@ -35,7 +36,8 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("expired pairings neither count nor block and other vaults keep theirs", func(t *testing.T) { testExpiredPairings(t, factory) })
 	t.Run("a live pairing belongs to the session that began it", func(t *testing.T) { testPairingClaim(t, factory) })
 	t.Run("a revoked device cannot list devices", func(t *testing.T) { testDevicesNeedApproval(t, factory) })
-	t.Run("checkpoints stay inside the stored range and the vault head", func(t *testing.T) { testCheckpointBounds(t, factory) })
+	t.Run("checkpoints stay inside the stored range", func(t *testing.T) { testCheckpointBounds(t, factory) })
+	t.Run("checkpoints ahead of the head are kept for the other devices", func(t *testing.T) { testCheckpointsAheadOfTheHead(t, factory) })
 	t.Run("a key package is deleted once its device activates it", func(t *testing.T) { testKeyPackagesGoAtActivation(t, factory) })
 	t.Run("the device list stops growing at its cap except for removals", func(t *testing.T) { testDeviceListCap(t, factory) })
 }
@@ -989,20 +991,58 @@ func testCheckpointBounds(t *testing.T, factory Factory) {
 			t.Fatalf("a checkpoint with an unstorable %s = %v, want %v", name, err, syncsvc.ErrInvalid)
 		}
 	}
-	for name, checkpoint := range map[string]syncproto.Checkpoint{
-		"device list index": resign(func(c *syncproto.Checkpoint) { c.DeviceListIndex = 2 }),
-		"header revision":   resign(func(c *syncproto.Checkpoint) { c.HeaderRevision = 2 }),
-	} {
-		if _, err := e.putCheckpoint(laptop, checkpoint); !errors.Is(err, syncsvc.ErrConflict) {
-			t.Fatalf("a checkpoint past the vault %s = %v, want %v", name, err, syncsvc.ErrConflict)
-		}
-	}
 	stored, err := e.svc.Checkpoints(context.Background(), e.caller(laptop))
 	if err != nil || len(stored) != 0 {
 		t.Fatalf("a refused checkpoint was stored: %+v, %v", stored, err)
 	}
 	if _, err := e.putCheckpoint(laptop, good); err != nil {
 		t.Fatalf("a checkpoint at the vault head was refused: %v", err)
+	}
+}
+
+func testCheckpointsAheadOfTheHead(t *testing.T, factory Factory) {
+	e := newEnv(t, factory, syncsvc.Config{})
+	ctx := context.Background()
+	laptop, desktop := e.newDevice("laptop"), e.newDevice("desktop")
+	e.createVault(laptop)
+	e.pair(laptop, desktop)
+	e.mustUpload(laptop, 1, nil, content(1))
+	head := e.vault(laptop)
+	at := e.checkpointFor(laptop, e.now())
+	resign := func(observedAt uint64, change func(*syncproto.Checkpoint)) syncproto.Checkpoint {
+		checkpoint := at
+		checkpoint.ObservedAt = observedAt
+		change(&checkpoint)
+		return syncproto.SignCheckpoint(laptop.key, checkpoint)
+	}
+
+	listAhead := resign(e.now()+1, func(c *syncproto.Checkpoint) { c.DeviceListIndex = head.HeadIndex + 1 })
+	if _, err := e.putCheckpoint(laptop, listAhead); err != nil {
+		t.Fatalf("a checkpoint past the device list head was refused: %v", err)
+	}
+	bothAhead := resign(e.now()+2, func(c *syncproto.Checkpoint) {
+		c.DeviceListIndex = head.HeadIndex + 1
+		c.HeaderRevision = head.CurrentRevision + 5
+	})
+	if _, err := e.putCheckpoint(laptop, bothAhead); err != nil {
+		t.Fatalf("a checkpoint past the current revision was refused: %v", err)
+	}
+
+	served, err := e.svc.Checkpoints(ctx, e.caller(desktop))
+	if err != nil || len(served) != 1 {
+		t.Fatalf("the other device should see the checkpoint: %+v, %v", served, err)
+	}
+	got := served[0].Checkpoint
+	if got.DeviceID != laptop.id || got.DeviceListIndex != head.HeadIndex+1 || got.HeaderRevision != head.CurrentRevision+5 {
+		t.Fatalf("served checkpoint = %+v, want the one ahead of the head", got)
+	}
+	if err := got.Verify(b64(laptop.key.Public().(ed25519.PublicKey))); err != nil {
+		t.Fatalf("the served checkpoint no longer verifies: %v", err)
+	}
+
+	backAtTheHead := resign(e.now()+3, func(*syncproto.Checkpoint) {})
+	if _, err := e.putCheckpoint(laptop, backAtTheHead); !errors.Is(err, syncsvc.ErrConflict) {
+		t.Fatalf("a checkpoint that goes back below an earlier one = %v, want %v", err, syncsvc.ErrConflict)
 	}
 }
 

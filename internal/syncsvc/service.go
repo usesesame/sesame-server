@@ -811,9 +811,6 @@ func (s *Service) PutCheckpoint(ctx context.Context, caller Caller, request Sign
 		if checkpoint.DeviceListIndex > math.MaxInt64 || checkpoint.HeaderRevision > math.MaxInt64 {
 			return fmt.Errorf("%w: the checkpoint names a position beyond the stored range", ErrInvalid)
 		}
-		if checkpoint.DeviceListIndex > actor.Vault.HeadIndex || checkpoint.HeaderRevision > actor.Vault.CurrentRevision {
-			return ErrConflict
-		}
 		previous, err := tx.Checkpoint(actor.Vault.ID, actor.Device.DeviceID)
 		if err == nil {
 			if checkpoint.ObservedAt <= previous.ObservedAt || checkpoint.DeviceListIndex < previous.DeviceListIndex ||
