@@ -141,12 +141,12 @@ func TestSignInDuringAnOutageIsNotAWrongPassword(t *testing.T) {
 		answers = append(answers, fmt.Sprintf("%d %s %s", response.Code, response.Header().Get("Retry-After"), response.Body.String()))
 		client := service.clientLimitKey(request)
 		for _, key := range []string{
-			"login:" + client,
+			clientBudgetKey("login", client, service.config.AdminIPPepper),
 			identityBudgetKey("login-client", email+"\x00"+client, service.config.AdminIPPepper),
 			identityBudgetKey("login", email, service.config.AdminIPPepper),
 		} {
 			entry := service.limits.attempts[key]
-			if key == "login:"+client {
+			if key == clientBudgetKey("login", client, service.config.AdminIPPepper) {
 				if entry == nil || len(entry.attempts) != len(answers) {
 					t.Fatalf("the client sign-in limit was not spent for %s", email)
 				}

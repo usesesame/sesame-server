@@ -153,8 +153,10 @@ This file records the current boundary and the remaining release work.
   person's own signed-in account or a confirmation sent to the address on
   file.
 - Opening one ticket, one user or one diagnostics report writes an audit
-  entry. Listing users or tickets writes a `user.list` or `ticket.list` entry,
-  and a user or ticket search writes a `user.search` or `ticket.search` entry.
+  entry. Listing tickets writes a `ticket.list` entry, and a user lookup or a
+  ticket search writes a `user.search` or `ticket.search` entry. A user is
+  found only by the full email address or account id, so no admin can list
+  every account.
   A search entry never stores the term. It holds a term key, the first 32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with `SESAME_ADMIN_IP_PEPPER`, so different searches write
   different entries and the same term searched twice can be matched. The same
   search by the same administrator with the same filters and page writes at

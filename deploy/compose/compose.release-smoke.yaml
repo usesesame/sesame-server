@@ -24,7 +24,7 @@ services:
       SESAME_ADMIN_SESSION_SECURE: "false"
       SESAME_CAPABILITY_SIGNING_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
       SESAME_ADMIN_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-      SESAME_ADMIN_IP_PEPPER: sesame-smoke-only
+      SESAME_ADMIN_IP_PEPPER: sesame-smoke-only-pepper-0123456789
       DATABASE_URL: postgres://sesame_app:sesame-smoke-app@db:5432/sesame?sslmode=disable
     ports:
       - "127.0.0.1::8787"

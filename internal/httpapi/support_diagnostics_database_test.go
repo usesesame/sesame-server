@@ -966,7 +966,6 @@ type adminDiagnosticsView struct {
 	ReportCode   string `json:"reportCode"`
 	TiedBy       string `json:"tiedBy"`
 	AccountID    string `json:"accountId"`
-	AccountEmail string `json:"accountEmail"`
 	DeviceID     string `json:"deviceId"`
 	AppVersion   string `json:"appVersion"`
 	Platform     string `json:"platform"`
@@ -1008,8 +1007,8 @@ func TestAdminReadsOneDiagnosticsReportForSupportRolesOnly(t *testing.T) {
 			t.Fatalf("decode %s: %v", response.Body.String(), err)
 		}
 		view := payload.Report
-		if view.ReportCode != receipt.ReportCode || view.TiedBy != "desktop" || view.AccountID != "diagnostics-read" || view.AccountEmail != diagnosticsAccountEmail || view.DeviceID != deviceID {
-			t.Fatalf("report tie = %+v", view)
+		if view.ReportCode != receipt.ReportCode || view.TiedBy != "desktop" || view.AccountID != "diagnostics-read" || view.DeviceID != deviceID || strings.Contains(response.Body.String(), diagnosticsAccountEmail) {
+			t.Fatalf("report tie = %+v %s", view, response.Body.String())
 		}
 		if len(view.Events) != 2 || view.Events[0].CrashSite != "18446744073709551615" || view.Events[1].CrashSite != "" || view.Events[0].Code != "sync_busy" {
 			t.Fatalf("report events = %+v", view.Events)
@@ -1173,8 +1172,8 @@ func TestAdminReadsOfOnePersonTicketOrReportAreAudited(t *testing.T) {
 	}
 
 	before := env.auditCount(t, "user.search", "")
-	if response := env.adminRequest(t, support, http.MethodGet, "/v1/admin/users?page=1&size=25", nil); response.Code != http.StatusOK {
-		t.Fatalf("user list status = %d", response.Code)
+	if response := env.adminRequest(t, support, http.MethodGet, "/v1/admin/users?page=1&size=25", nil); response.Code != http.StatusBadRequest || errorCode(t, response) != "user_search_required" {
+		t.Fatalf("a user list without a lookup = %d %s", response.Code, response.Body.String())
 	}
 	if response := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support?page=1", nil); response.Code != http.StatusOK {
 		t.Fatalf("ticket list status = %d", response.Code)
@@ -1182,8 +1181,8 @@ func TestAdminReadsOfOnePersonTicketOrReportAreAudited(t *testing.T) {
 	if after := env.auditCount(t, "user.search", ""); after != before {
 		t.Fatalf("a list without a search wrote %d user.search rows", after-before)
 	}
-	if count := env.auditCount(t, "user.list", ""); count != 1 {
-		t.Fatalf("a user list wrote %d user.list rows, want 1", count)
+	if count := env.auditCount(t, "user.list", ""); count != 0 {
+		t.Fatalf("a refused user list wrote %d user.list rows", count)
 	}
 	if count := env.auditCount(t, "ticket.search", ""); count != 0 {
 		t.Fatalf("a ticket list without a search wrote %d ticket.search rows", count)
@@ -1236,7 +1235,6 @@ func TestAdminReadFailsWithNoDataWhenItsAuditRowCannotBeWritten(t *testing.T) {
 		"/v1/admin/support/ticket-diagnostics-unaudited": "Support test subject",
 		"/v1/admin/diagnostics/" + receipt.ReportCode:    "unaudited_event_code",
 		"/v1/admin/users?query=diagnostics-owner":        diagnosticsAccountEmail,
-		"/v1/admin/users?page=1":                         diagnosticsAccountEmail,
 		"/v1/admin/support?query=Support":                "Support test subject",
 		"/v1/admin/support?page=1":                       "Support test subject",
 	}

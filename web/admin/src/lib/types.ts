@@ -86,7 +86,7 @@ export type TicketDetail = TicketSummary & {
 export type DiagnosticsEvent = { timestamp: number; session: string; operation: string; code: string; level: 'error' | 'warn' | 'info'; crashSite?: string }
 
 export type DiagnosticsReport = {
-  reportCode: string; tiedBy: 'desktop' | 'session' | 'none'; accountId?: string; accountEmail?: string; deviceId?: string
+  reportCode: string; tiedBy: 'desktop' | 'session' | 'none'; accountId?: string; deviceId?: string
   appVersion: string; platform: 'linux' | 'windows' | 'macos'; syncState?: string; droppedLines: number
   events: DiagnosticsEvent[]; createdAt: string; expiresAt: string
 }

@@ -59,18 +59,21 @@ func (a *api) adminUsers(response http.ResponseWriter, request *http.Request) {
 	if !ok {
 		return
 	}
-	page, size := pagination(request)
-	query := request.URL.Query().Get("query")
+	query := strings.TrimSpace(request.URL.Query().Get("query"))
+	if query == "" {
+		writeError(response, http.StatusBadRequest, "user_search_required", "Type the full email address or account id.")
+		return
+	}
 	if len(query) > 254 {
 		writeError(response, http.StatusBadRequest, "invalid_user_search", "The user search is too long.")
 		return
 	}
-	users, total, err := a.config.Admin.SearchUsers(request.Context(), actor, query, a.adminSearchTermKey(query), page, size, a.adminIPHash(request))
+	users, err := a.config.Admin.SearchUsers(request.Context(), actor, query, a.adminSearchTermKey(query), a.adminIPHash(request))
 	if err != nil {
 		adminReadError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"users": users, "page": page, "size": size, "total": total})
+	writeJSON(response, http.StatusOK, map[string]any{"users": users, "total": len(users)})
 }
 
 func (a *api) adminUserView(response http.ResponseWriter, request *http.Request) {
@@ -164,11 +167,14 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 			reason := ""
 			if enable {
 				var input suspendUserRequest
-				if !decodeAdminJSON(response, request, &input) || !safeReason(input.Reason) {
-					writeError(response, http.StatusBadRequest, "invalid_suspend_reason", "Use an ASCII reason of at most 200 characters.")
+				if !decodeAdminJSON(response, request, &input) {
 					return
 				}
-				reason = strings.TrimSpace(input.Reason)
+				if !suspendReasons[input.Reason] {
+					writeError(response, http.StatusBadRequest, "invalid_suspend_reason", "Choose a reason from the list.")
+					return
+				}
+				reason = input.Reason
 			}
 			if err := a.config.Admin.SetSuspended(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request)); err != nil {
 				adminStoreError(response, err)
@@ -205,18 +211,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 	}
 }
 
-func safeReason(value string) bool {
-	value = strings.TrimSpace(value)
-	if len(value) > 200 {
-		return false
-	}
-	for _, character := range value {
-		if character < 0x20 || character > 0x7e {
-			return false
-		}
-	}
-	return true
-}
+var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
 
 func (a *api) adminFlags(response http.ResponseWriter, request *http.Request) {
 	account, ok := a.adminForRequest(response, request)
