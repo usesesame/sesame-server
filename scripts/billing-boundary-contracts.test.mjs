@@ -48,7 +48,7 @@ test('billing routes register only through the project and Stripe gate', () => {
   const gate = routes.match(/func \(a \*api\) billingRoute\([^{]*\{([\s\S]*?)\n\}/)
   assert.ok(gate, 'billingRoute is no longer a single function this test can read')
   assert.match(gate[1], /!a\.projectProfile\(\) \|\| a\.config\.Stripe == nil \|\| a\.config\.Billing == nil/, 'billing routes must need the project profile and a configured Stripe client')
-  assert.doesNotMatch(routes, /a\.(?:route|projectRoute)\(mux, \w+, "/, 'a billing route bypasses billingRoute')
+  assert.doesNotMatch(routes.replace(gate[0], ''), /a\.(?:route|projectRoute)\(\s*mux\s*,/, 'a billing route bypasses billingRoute')
   const operator = JSON.parse(read('openapi', 'openapi.operator.json'))
   assert.deepEqual(Object.keys(operator.paths).filter((path) => path.includes('billing')), [], 'the operator inventory lists a billing route')
 })

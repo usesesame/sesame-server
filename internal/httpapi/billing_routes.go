@@ -78,11 +78,14 @@ func (a *api) registerBillingRoutes(mux *http.ServeMux) {
 	web := routePolicy{audience: audienceWebsiteSession}
 	privateWebRead := routePolicy{audience: audienceWebsiteSession, requireWebOrigin: true}
 	provider := routePolicy{audience: audienceBillingProvider}
+	admin := routePolicy{audience: audienceAdminConsole}
 	a.billingRoute(mux, privateWebRead, "GET /v1/account/billing", a.accountBilling)
 	a.billingRoute(mux, web, "POST /v1/account/billing/checkout", a.accountBillingCheckout)
 	a.billingRoute(mux, web, "POST /v1/account/billing/portal", a.accountBillingPortal)
 	a.billingRoute(mux, web, "POST /v1/account/billing/withdraw", a.accountBillingWithdraw)
 	a.billingRoute(mux, provider, "POST /v1/billing/stripe/webhook", a.stripeWebhook)
+	a.billingRoute(mux, admin, "GET /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefundPreview)
+	a.billingRoute(mux, admin, "POST /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefund)
 }
 
 type billingCheckoutRequest struct {
@@ -315,6 +318,11 @@ func (a *api) recordWithdrawal(ctx context.Context, user accounts.User) (billing
 	withdrawal, err := lock.Withdraw(ctx, a.config.Stripe.Name(), func(ctx context.Context, tx *sql.Tx, withdrawal billing.Withdrawal) error {
 		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: user.ID, Type: "billing_withdrawn", Label: "Sesame Sync"}); err != nil {
 			return err
+		}
+		if a.config.Admin != nil {
+			if err := a.config.Admin.EndRefundLicencesTx(ctx, tx, user.ID); err != nil {
+				return err
+			}
 		}
 		if transactional && user.Email != "" {
 			return sender.SendAccountEmailTx(ctx, tx, withdrawalEmail(user.Email, withdrawal))

@@ -34,6 +34,8 @@ func (f failure) SafeDescription() string { return string(f) }
 
 var errModeMismatch error = failure("the Stripe object comes from the other mode")
 
+var ErrModeMismatch = errModeMismatch
+
 type APIError struct {
 	Status int
 	Code   string
@@ -45,6 +47,11 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) SafeDescription() string { return e.Error() }
+
+func PermissionRefused(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
+}
 
 func (e *APIError) Permanent() bool {
 	return e.Status >= 400 && e.Status < 500 && e.Status != http.StatusTooManyRequests && e.Status != http.StatusConflict
@@ -471,6 +478,114 @@ func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {
 		return nil
 	}
 	return err
+}
+
+func (c *Client) LatestInvoice(ctx context.Context, subscriptionID string) (billing.Invoice, error) {
+	if err := validID(subscriptionID); err != nil {
+		return billing.Invoice{}, err
+	}
+	var object struct {
+		Livemode bool `json:"livemode"`
+		Items    struct {
+			Data []struct {
+				CurrentPeriodEnd int64 `json:"current_period_end"`
+			} `json:"data"`
+		} `json:"items"`
+		LatestInvoice struct {
+			ID                string `json:"id"`
+			Livemode          bool   `json:"livemode"`
+			Status            string `json:"status"`
+			AmountPaid        int64  `json:"amount_paid"`
+			Currency          string `json:"currency"`
+			StatusTransitions struct {
+				PaidAt int64 `json:"paid_at"`
+			} `json:"status_transitions"`
+		} `json:"latest_invoice"`
+	}
+	query := url.Values{}
+	query.Set("expand[]", "latest_invoice")
+	if err := c.call(ctx, http.MethodGet, "/v1/subscriptions/"+subscriptionID, query, "", &object); err != nil {
+		if missing(err) {
+			return billing.Invoice{}, billing.ErrSubscriptionGone
+		}
+		return billing.Invoice{}, err
+	}
+	latest := object.LatestInvoice
+	if object.Livemode != c.config.Live || (latest.ID != "" && latest.Livemode != c.config.Live) {
+		return billing.Invoice{}, errModeMismatch
+	}
+	if latest.ID == "" {
+		return billing.Invoice{}, nil
+	}
+	if err := validID(latest.ID); err != nil {
+		return billing.Invoice{}, err
+	}
+	if !currencyPattern.MatchString(latest.Currency) {
+		return billing.Invoice{}, failure("the Stripe currency is not valid")
+	}
+	invoice := billing.Invoice{ID: latest.ID, Status: latest.Status, AmountPaid: latest.AmountPaid, Currency: latest.Currency}
+	if latest.StatusTransitions.PaidAt > 0 {
+		invoice.PaidAt = time.Unix(latest.StatusTransitions.PaidAt, 0).UTC()
+	}
+	if len(object.Items.Data) > 0 && object.Items.Data[0].CurrentPeriodEnd > 0 {
+		invoice.PeriodEnd = time.Unix(object.Items.Data[0].CurrentPeriodEnd, 0).UTC()
+	}
+	if invoice.Status != "paid" {
+		return invoice, nil
+	}
+	refunded, disputed, payments, err := c.invoiceCharge(ctx, latest.ID)
+	if err != nil {
+		return billing.Invoice{}, err
+	}
+	invoice.RefundedMinor = refunded
+	invoice.Disputed = disputed
+	invoice.RefundablePayments = payments
+	return invoice, nil
+}
+
+func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bool, int, error) {
+	query := url.Values{}
+	query.Set("invoice", invoiceID)
+	query.Set("limit", "10")
+	var payments struct {
+		Data []struct {
+			Status  string `json:"status"`
+			Payment struct {
+				PaymentIntent json.RawMessage `json:"payment_intent"`
+			} `json:"payment"`
+		} `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/invoice_payments", query, "", &payments); err != nil {
+		return 0, false, 0, err
+	}
+	var refunded int64
+	disputed := false
+	count := 0
+	for _, payment := range payments.Data {
+		intent := idOf(payment.Payment.PaymentIntent)
+		if payment.Status != "paid" || intent == "" {
+			continue
+		}
+		var object struct {
+			Livemode     bool `json:"livemode"`
+			LatestCharge struct {
+				AmountRefunded int64 `json:"amount_refunded"`
+				Disputed       bool  `json:"disputed"`
+			} `json:"latest_charge"`
+		}
+		expand := url.Values{}
+		expand.Set("expand[]", "latest_charge")
+		if err := c.fetch(ctx, "/v1/payment_intents/", intent, expand, &object); err != nil {
+			return 0, false, 0, err
+		}
+		if object.Livemode != c.config.Live {
+			return 0, false, 0, errModeMismatch
+		}
+		refunded += object.LatestCharge.AmountRefunded
+		disputed = disputed || object.LatestCharge.Disputed
+		count++
+	}
+	return refunded, disputed, count, nil
 }
 
 func (c *Client) RefundLatestPayment(ctx context.Context, subscriptionID string) error {

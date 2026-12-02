@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -86,6 +87,15 @@ func (l *AccountLock) AccountExists(ctx context.Context) (bool, error) {
 	var exists bool
 	err := l.conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE id = $1)`, l.accountID).Scan(&exists)
 	return exists, err
+}
+
+func (l *AccountLock) AccountEmail(ctx context.Context) (string, error) {
+	var email string
+	err := l.conn.QueryRowContext(ctx, `SELECT email FROM sesame_accounts WHERE id = $1`, l.accountID).Scan(&email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrAccountNotFound
+	}
+	return email, err
 }
 
 func (l *AccountLock) HasOpenSubscription(ctx context.Context) (bool, error) {

@@ -48,6 +48,7 @@ type fakeSubscription struct {
 type fakePaidInvoice struct {
 	ID     string
 	PaidAt time.Time
+	Amount int64
 }
 
 func metadataFor(account string) string {
@@ -107,6 +108,12 @@ type fakeStripe struct {
 	db                  *sql.DB
 	countries           map[string]string
 	openSessions        map[string]bool
+	refundKeys          map[string]bool
+	refundedOutside     map[string]int64
+	noPayments          map[string]bool
+	splitPayments       map[string]bool
+	keyRefused          atomic.Bool
+	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
 	refunded            []string
@@ -163,8 +170,17 @@ func (f *fakeStripe) subscriptionJSON(id string, sub *fakeSubscription) string {
 	if !sub.StartDate.IsZero() {
 		start = fmt.Sprintf(`"start_date":%d,`, sub.StartDate.Unix())
 	}
-	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,%s"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%q,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
-		id, sub.Status, start, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, sub.LatestInvoice, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
+	latest := `""`
+	if sub.LatestInvoice != "" {
+		latest = fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"status":"open","amount_paid":0,"currency":"eur","status_transitions":{},"customer_email":%q}`, sub.LatestInvoice, canaryBillingEmail)
+	}
+	for _, invoice := range f.paid[id] {
+		if invoice.ID == sub.LatestInvoice {
+			latest = fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"status":"paid","amount_paid":%d,"currency":"eur","status_transitions":{"paid_at":%d},"customer_email":%q}`, invoice.ID, invoice.Amount, invoice.PaidAt.Unix(), canaryBillingEmail)
+		}
+	}
+	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,%s"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%s,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
+		id, sub.Status, start, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, latest, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
 }
 
 func (f *fakeStripe) paidInvoicesJSON(subscription string) string {
@@ -181,7 +197,7 @@ func (f *fakeStripe) addPaidInvoice(subscription, invoice string, paidAt time.Ti
 	if f.paid == nil {
 		f.paid = map[string][]fakePaidInvoice{}
 	}
-	f.paid[subscription] = append(f.paid[subscription], fakePaidInvoice{ID: invoice, PaidAt: paidAt})
+	f.paid[subscription] = append(f.paid[subscription], fakePaidInvoice{ID: invoice, PaidAt: paidAt, Amount: 1000})
 	f.invoices[invoice] = subscription
 }
 
@@ -275,7 +291,13 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, `{"status":"expired"}`)
 	case request.Method == http.MethodPost && path == "/v1/refunds" && f.refundsDown.Load():
 		f.write(response, 503, `{"error":{"type":"api_error"}}`)
+	case request.Method == http.MethodPost && path == "/v1/refunds" && f.refundKeys[request.Header.Get("Idempotency-Key")]:
+		f.write(response, 200, `{"id":"re_fake","status":"succeeded"}`)
 	case request.Method == http.MethodPost && path == "/v1/refunds":
+		if f.refundKeys == nil {
+			f.refundKeys = map[string]bool{}
+		}
+		f.refundKeys[request.Header.Get("Idempotency-Key")] = true
 		f.refunded = append(f.refunded, form.Get("payment_intent"))
 		f.write(response, 200, `{"id":"re_fake","status":"succeeded"}`)
 	case strings.HasPrefix(path, "/v1/checkout/sessions/"):
@@ -305,6 +327,16 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case strings.HasPrefix(path, "/v1/charges/"):
 		charge := f.charges[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"charge","livemode":false,"payment_intent":%q,"amount_refunded":%d,"refunded":%t,"billing_details":{"email":%q,"name":%q},%s}`, id, charge.PaymentIntent, charge.Refunded, charge.Full, canaryBillingEmail, canaryName, f.customerDetails()))
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/") && f.keyRefused.Load():
+		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/"):
+		refunded := f.refundedOutside[id]
+		for _, intent := range f.refunded {
+			if intent == id {
+				refunded = 1000
+			}
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"payment_intent","livemode":false,"latest_charge":{"id":"ch_for_%s","amount_refunded":%d,"disputed":%t,"billing_details":{"email":%q},%s}}`, id, id, refunded, f.disputedIntents[id], canaryBillingEmail, f.customerDetails()))
 	case strings.HasPrefix(path, "/v1/refunds/"):
 		refund := f.refunds[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"refund","livemode":false,"payment_intent":%q,"status":%q}`, id, refund.PaymentIntent, refund.Status))
@@ -332,6 +364,10 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
 	case request.Method == http.MethodGet && path == "/v1/invoices":
 		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
+	case path == "/v1/invoice_payments" && f.splitPayments[form.Get("invoice")]:
+		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_a"}},{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_b"}}]}`, form.Get("invoice"), form.Get("invoice")))
+	case path == "/v1/invoice_payments" && f.noPayments[form.Get("invoice")]:
+		f.write(response, 200, `{"object":"list","data":[]}`)
 	case path == "/v1/invoice_payments" && form.Get("invoice") != "":
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"id":"inpay_fake","invoice":%q,"status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_for_%s"}}]}`, form.Get("invoice"), form.Get("invoice")))
 	case path == "/v1/invoice_payments":
@@ -428,6 +464,7 @@ type billingEnv struct {
 	stripe  *fakeStripe
 	billing *billing.Store
 	client  *stripe.Client
+	started time.Time
 }
 
 func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
@@ -455,7 +492,11 @@ func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
 	clearBudgets()
 	t.Cleanup(clearBudgets)
 	fake.db = env.db
-	return &billingEnv{syncHostEnv: env, stripe: fake, billing: store, client: client}
+	var started time.Time
+	if err := env.db.QueryRowContext(context.Background(), `SELECT NOW()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	return &billingEnv{syncHostEnv: env, stripe: fake, billing: store, client: client, started: started}
 }
 
 func (e *billingEnv) webhook(eventID, eventType, objectKind, objectID string, extra string, at time.Time) *httptest.ResponseRecorder {

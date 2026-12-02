@@ -7,17 +7,24 @@
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
-  import { REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { REFUND_REASON_LABELS, REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
-  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project' }
+  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean }
+  type RefundPreview = { payment: { invoiceId: string; status: string; amountMinor: number; refundableMinor: number; currency: string; paidAt?: string; disputed: boolean; alreadyRefunded: boolean; refundablePayments: number }; periodEnd?: string; withdrawn: boolean; canKeepSync: boolean }
+  type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string } }
   const pageNames: Record<Page, string> = { overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases', plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System' }
   const roles: Role[] = ['super', 'support', 'ops', 'billing', 'readonly']
   let me: AdminAccount | null = null
   let deploymentProfile: 'operator' | 'project' = 'operator'
+  let billingConfigured = false
+  let refundAction: '' | 'refund_keep' | 'refund_end' = ''
+  let refundReason = ''
+  let refundPreview: RefundPreview | null = null
+  let refundPreviewError = ''
   let loading = true
   let page: Page = 'overview'
   let error = ''
@@ -114,6 +121,7 @@
   $: canSupport = me?.role === 'super' || me?.role === 'support'
   $: canWriteLicences = me?.permissions.includes('licences:write') ?? false
   $: liveManualLicence = selectedUser?.licences?.find((licence) => licence.source === 'manual' && isLiveLicence(licence)) ?? null
+  $: liveEndableLicence = selectedUser?.licences?.find((licence) => (licence.source === 'manual' || licence.source === 'refund') && isLiveLicence(licence)) ?? null
   $: canViewSupport = canSupport || me?.role === 'readonly'
   $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
   $: needs = overviewNeeds(overview, canViewSupport)
@@ -144,6 +152,7 @@
   function applyIdentity(result: AdminIdentity) {
     me = result.admin
     deploymentProfile = result.deploymentProfile === 'project' ? 'project' : 'operator'
+    billingConfigured = result.billing === true
   }
 
   function showError(reason: unknown) { error = reason instanceof Error ? reason.message : 'The request failed.'; notice = ''; if (page === 'support') supportAnnouncement = `Error: ${error}` }
@@ -448,7 +457,68 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = '' }
+  function cancelPending() { pending = ''; suspendReason = ''; licenceEnd = ''; refundReason = ''; refundAction = ''; refundPreview = null; refundPreviewError = '' }
+
+  async function openRefund() {
+    if (!selectedUser || busy) return
+    const id = selectedUser.id
+    cancelPending()
+    pending = 'refund'
+    try {
+      const preview = await request<RefundPreview>(`/v1/admin/users/${id}/billing/refund`)
+      if (pending === 'refund' && selectedUser?.id === id) refundPreview = preview
+    } catch (reason) {
+      if (pending === 'refund') refundPreviewError = reason instanceof Error ? reason.message : 'The payment could not be loaded.'
+    }
+  }
+
+  function refundBlocked(preview: RefundPreview) {
+    const payment = preview.payment
+    if (preview.withdrawn) return 'The person withdrew from this purchase, and the withdrawal refunds every payment.'
+    if (payment.alreadyRefunded) return 'This payment was already refunded from the console.'
+    if (payment.status !== 'paid' || payment.amountMinor <= 0) return 'The latest invoice has no payment to refund.'
+    if (payment.refundablePayments === 0) return 'The latest invoice has no payment Stripe can refund.'
+    if (payment.refundablePayments > 1) return 'This invoice was paid in more than one part, so refund it in the Stripe dashboard.'
+    if (payment.disputed) return 'This payment is disputed, so it is returned through the dispute.'
+    if (payment.refundableMinor <= 0) return 'Stripe shows this payment as refunded already.'
+    return ''
+  }
+
+  function refundPaymentLine(preview: RefundPreview) {
+    const payment = preview.payment
+    const paid = `${formatMinorAmount(payment.amountMinor, payment.currency)} paid ${date(payment.paidAt)}`
+    return payment.refundableMinor < payment.amountMinor ? `${paid}, of which ${formatMinorAmount(payment.refundableMinor, payment.currency)} is left to refund` : paid
+  }
+
+  function refundSentence(answer: RefundAnswer['refund']) {
+    if (answer.alreadyRefunded && answer.refundPending) return 'That payment is already being refunded, so nothing changed.'
+    if (answer.alreadyRefunded) return 'That payment was already refunded, so nothing changed.'
+    const amount = formatMinorAmount(answer.amountMinor, answer.currency)
+    const sync = answer.action !== 'refund_keep' ? 'The plan ends when Stripe confirms the cancel.' : `Sync keeps working until ${date(answer.keepUntil)}.`
+    return answer.refundPending
+      ? `The refund of ${amount} is recorded, and Sesame keeps asking Stripe until it goes through. ${sync}`
+      : `Refunded ${amount}. ${sync}`
+  }
+
+  async function refundLatest() {
+    if (!selectedUser || busy || confirmBusy || !refundReason || !refundAction || !refundPreview) return
+    const id = selectedUser.id
+    confirmBusy = true
+    busy = true
+    try {
+      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason, invoiceId: refundPreview.payment.invoiceId })
+      cancelPending()
+      showNotice(refundSentence(answer.refund))
+      await inspectUser(id)
+    } catch (reason) {
+      showError(reason)
+      if (reason instanceof APIError && reason.code === 'refund_payment_changed') {
+        busy = false
+        await openRefund()
+        showError(reason)
+      }
+    } finally { busy = false; confirmBusy = false }
+  }
 
   async function confirmUserAction(action: string, method: 'POST' | 'DELETE', body?: unknown) {
     if (busy || confirmBusy) return
@@ -931,18 +1001,41 @@
             <h3>Sync licences</h3>
             {#if selectedUser.licences?.length}
               {#each selectedUser.licences as licence (licence.id)}
-                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && licence.source === 'manual' && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
+                <div class="compact-row"><div><strong>{licence.source === 'billing' ? 'Billing' : licence.source === 'refund' ? 'Kept after a refund' : 'Manual'}</strong><small>{licenceState(licence)}</small><small>{licence.expiresAt ? `End date ${date(licence.expiresAt)}` : 'No end date'}</small>{#if licence.source === 'billing'}<small>This licence follows the person's Stripe subscription.</small>{/if}</div>{#if canWriteLicences && (licence.source === 'manual' || licence.source === 'refund') && isLiveLicence(licence)}<button class="danger" onclick={() => { pending = 'licence-end' }} disabled={busy || pending === 'licence-end'}>End Sync</button>{/if}</div>
               {/each}
             {:else}<p class="empty">No Sync licences.</p>{/if}
             {#if canWriteLicences}
-              {#if pending === 'licence-end' && liveManualLicence}
-                <ConfirmRow message={`End the manual Sync licence for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
+              {#if pending === 'licence-end' && liveEndableLicence}
+                <ConfirmRow message={`End the Sync licences granted by hand or kept after a refund for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'licence-grant'}
                 <ConfirmRow tone="change" message={`Grant Sesame Sync to ${selectedUser.email} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
                   <label class="confirm-field">End date, optional<input type="date" bind:value={licenceEnd} /></label>
                 </ConfirmRow>
               {:else if !liveManualLicence}
                 <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
+              {/if}
+            {/if}
+            {#if canWriteLicences && projectProfile && billingConfigured}
+              <h3>Refund</h3>
+              {#if pending === 'refund' && refundPreviewError}
+                <p class="message error">{refundPreviewError}</p>
+                <div class="action-grid"><button onclick={cancelPending}>Close</button></div>
+              {:else if pending === 'refund' && !refundPreview}
+                <p class="empty">Loading the latest payment…</p>
+              {:else if pending === 'refund' && refundPreview && refundBlocked(refundPreview)}
+                <p class="empty">{refundBlocked(refundPreview)}</p>
+                <div class="action-grid"><button onclick={cancelPending}>Close</button></div>
+              {:else if pending === 'refund' && refundPreview}
+                <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
+                  <fieldset class="confirm-field refund-choice">
+                    <legend>Sync after the refund</legend>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
+                    <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={refundAction} /> End the plan now</label>
+                  </fieldset>
+                  <label class="confirm-field">Reason, shown only to staff<select bind:value={refundReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(REFUND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                </ConfirmRow>
+              {:else}
+                <div class="action-grid"><button onclick={openRefund} disabled={busy}>Refund the latest payment</button></div>
               {/if}
             {/if}
             <h3>Website sessions</h3>{#if selectedUser.sessions?.length}{#each selectedUser.sessions as session (session.id)}<div class="compact-row"><div><strong>{session.label}</strong><small>{date(session.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}

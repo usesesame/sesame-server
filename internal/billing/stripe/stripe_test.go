@@ -844,3 +844,39 @@ func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.
 		t.Fatalf("an outage was read as an answer")
 	}
 }
+
+func TestTheLatestInvoiceIsReadWithItsAmountAndRefusedFromTheOtherMode(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/subscriptions/sub_paid":
+			return 200, `{"id":"sub_paid","livemode":false,"latest_invoice":{"id":"in_paid","livemode":false,"status":"paid","amount_paid":1000,"currency":"eur","status_transitions":{"paid_at":1800000000},"customer_email":"canary@example.invalid"}}`
+		case "/v1/subscriptions/sub_live_invoice":
+			return 200, `{"id":"sub_live_invoice","livemode":false,"latest_invoice":{"id":"in_live","livemode":true,"status":"paid","amount_paid":1000,"currency":"eur"}}`
+		case "/v1/subscriptions/sub_bad_currency":
+			return 200, `{"id":"sub_bad_currency","livemode":false,"latest_invoice":{"id":"in_bad","livemode":false,"status":"paid","amount_paid":1000,"currency":"EURO"}}`
+		case "/v1/subscriptions/sub_none":
+			return 200, `{"id":"sub_none","livemode":false,"latest_invoice":null}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[{"invoice":"in_paid","status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_paid"}}]}`
+		case "/v1/payment_intents/pi_paid":
+			return 200, `{"id":"pi_paid","livemode":false,"latest_charge":{"id":"ch_paid","amount_refunded":250,"disputed":true}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	invoice, err := client.LatestInvoice(context.Background(), "sub_paid")
+	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC(), RefundedMinor: 250, Disputed: true, RefundablePayments: 1}) {
+		t.Fatalf("the latest invoice = %+v %v", invoice, err)
+	}
+	for _, id := range []string{"sub_live_invoice", "sub_bad_currency"} {
+		if _, err := client.LatestInvoice(context.Background(), id); err == nil {
+			t.Fatalf("%s was accepted", id)
+		}
+	}
+	if invoice, err := client.LatestInvoice(context.Background(), "sub_none"); err != nil || invoice.ID != "" {
+		t.Fatalf("a subscription with no invoice = %+v %v", invoice, err)
+	}
+	if _, err := client.LatestInvoice(context.Background(), "sub_gone"); !errors.Is(err, billing.ErrSubscriptionGone) {
+		t.Fatalf("a missing subscription = %v", err)
+	}
+}

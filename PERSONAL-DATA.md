@@ -47,7 +47,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 ## Billing
 
-Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates and states.
+Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates, states and the amount of each refund made from the console.
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
@@ -60,6 +60,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | Retried until Stripe confirms, then removed once it is 90 days old | No, it expires |
 | `sesame_billing_events` | Stripe event ids already handled | 30 days | No, it expires |
 | `sesame_billing_prices` | Price ids, with nothing about a person | Always | Not applicable |
+| `sesame_billing_admin_refunds` | Refunds made from the admin console, with the Stripe invoice and subscription ids, the amount, the currency and whether Sync was kept, so one payment is never refunded twice | While the account exists | Yes |
 | `sesame_licences` | Sync licences with a status, dates and a Stripe subscription reference | While the account exists | Yes |
 | `sesame_entitlement_events` | The history of each licence | While the account exists | Yes |
 
@@ -91,4 +92,4 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## What the admin console shows
 
-An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, session, desktop, vault, licence and support request tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences. It never shows vault contents, passwords, card data or IP addresses.
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, session, desktop, vault, licence and support request tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices and licences, and before a refund it reads the latest payment from Stripe without storing it. It never shows vault contents, passwords, card data or IP addresses.
