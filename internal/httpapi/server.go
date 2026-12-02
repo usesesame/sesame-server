@@ -331,6 +331,7 @@ func New(config Config) http.Handler {
 	service.route(mux, desktop, "GET /v1/desktop/status", service.desktopStatus)
 	service.route(mux, desktop, "POST /v1/desktop/heartbeat", service.desktopHeartbeat)
 	service.route(mux, desktop, "GET /v1/desktop/config", service.desktopConfig)
+	service.projectRoute(mux, desktop, "GET /v1/desktop/account", service.desktopAccount)
 	service.route(mux, desktop, "GET /v1/desktop/updates", service.desktopUpdate)
 	service.route(mux, desktop, "GET /v1/desktop/update-tickets/{ticket}", service.redeemDesktopUpdateTicket)
 	service.route(mux, desktop, "DELETE /v1/desktop/connection", service.revokeDesktopConnection)

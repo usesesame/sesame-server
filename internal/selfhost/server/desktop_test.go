@@ -314,3 +314,15 @@ func TestLinkingCanBeSwitchedOff(t *testing.T) {
 	expectStatus(t, o.do(req{method: http.MethodPatch, path: "/v1/owner/flags/desktop_linking_enabled", body: map[string]bool{"enabled": true}}), http.StatusOK)
 	expectStatus(t, e.link(code, "Laptop"), http.StatusCreated)
 }
+
+func TestTheSelfHostedServerHasNoDesktopAccountRoute(t *testing.T) {
+	e := newEnv(t)
+	o := e.createFirstOwner("Dana")
+	linked := e.link(o.pairing(true, "")["code"].(string), "Dana's laptop")
+	expectStatus(t, linked, http.StatusCreated)
+	token, _ := decodeBody(t, linked)["accessToken"].(string)
+	answer := e.do(req{path: "/v1/desktop/account", header: map[string]string{"Authorization": "Sesame " + token}})
+	if answer.Code != http.StatusNotFound || strings.Contains(answer.Body.String(), "@") {
+		t.Fatalf("the self-hosted account route = %d %s", answer.Code, answer.Body.String())
+	}
+}
