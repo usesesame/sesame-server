@@ -90,7 +90,7 @@ func summarizeSyncPlan(access accounts.SyncAccess, granted bool, grantEnds *time
 	}
 	switch plan.State {
 	case billing.PlanActive:
-		if granted && plan.CancelAtPeriodEnd {
+		if granted && plan.CancelAtPeriodEnd && grantOutlastsPaidPeriod(grantEnds, plan.CurrentPeriodEnd) {
 			return desktopSyncPlan{State: "included", EndsAt: grantEnds}
 		}
 		summary := desktopSyncPlan{State: "active", Interval: interval}
@@ -109,6 +109,10 @@ func summarizeSyncPlan(access accounts.SyncAccess, granted bool, grantEnds *time
 		return desktopSyncPlan{State: "included", EndsAt: grantEnds}
 	}
 	return desktopSyncPlan{State: "active", Interval: interval}
+}
+
+func grantOutlastsPaidPeriod(grantEnds, periodEnd *time.Time) bool {
+	return grantEnds == nil || periodEnd == nil || !grantEnds.Before(*periodEnd)
 }
 
 func writeDesktopAccountUnavailable(response http.ResponseWriter) {
