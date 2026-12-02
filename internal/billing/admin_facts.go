@@ -10,10 +10,11 @@ import (
 const adminHistoryRows = 10
 
 type AdminRefundRecord struct {
-	Action      string
-	AmountMinor int64
-	Currency    string
-	CreatedAt   time.Time
+	Action        string
+	AmountMinor   int64
+	Currency      string
+	CreatedAt     time.Time
+	RefundPending bool
 }
 
 type AdminSubscription struct {
@@ -157,9 +158,11 @@ func adminRefusals(ctx context.Context, tx *sql.Tx, accountID string, live bool)
 
 func adminRefunds(ctx context.Context, tx *sql.Tx, accountID string, live bool) ([]AdminRefundRecord, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT refund.action, refund.amount_minor, refund.currency, refund.created_at
+		SELECT refund.action, refund.amount_minor, refund.currency, refund.created_at,
+			COALESCE(pending.refund_since IS NOT NULL AND NOT pending.completed, FALSE)
 		FROM sesame_billing_admin_refunds AS refund
 		JOIN sesame_billing_subscriptions AS subscription ON subscription.provider_subscription_id = refund.provider_subscription_id
+		LEFT JOIN sesame_billing_pending_cancels AS pending ON pending.provider_subscription_id = refund.provider_subscription_id
 		WHERE refund.account_id = $1 AND subscription.livemode = $2
 		ORDER BY refund.created_at DESC
 		LIMIT $3
@@ -171,7 +174,7 @@ func adminRefunds(ctx context.Context, tx *sql.Tx, accountID string, live bool) 
 	refunds := []AdminRefundRecord{}
 	for rows.Next() {
 		var record AdminRefundRecord
-		if err := rows.Scan(&record.Action, &record.AmountMinor, &record.Currency, &record.CreatedAt); err != nil {
+		if err := rows.Scan(&record.Action, &record.AmountMinor, &record.Currency, &record.CreatedAt, &record.RefundPending); err != nil {
 			return nil, err
 		}
 		record.CreatedAt = record.CreatedAt.UTC()

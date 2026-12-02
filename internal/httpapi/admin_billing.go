@@ -74,7 +74,7 @@ func (a *api) adminUserBilling(response http.ResponseWriter, request *http.Reque
 	}
 	refunds := make([]map[string]any, 0, len(facts.Refunds))
 	for _, refund := range facts.Refunds {
-		refunds = append(refunds, map[string]any{"action": refund.Action, "amountMinor": refund.AmountMinor, "currency": refund.Currency, "createdAt": refund.CreatedAt})
+		refunds = append(refunds, map[string]any{"action": refund.Action, "amountMinor": refund.AmountMinor, "currency": refund.Currency, "createdAt": refund.CreatedAt, "refundPending": refund.RefundPending})
 	}
 	body := map[string]any{"plan": plan, "subscriptions": subscriptions, "refusals": refusals, "refunds": refunds, "invoices": invoices, "invoicesUnavailable": problem != ""}
 	if problem != "" {

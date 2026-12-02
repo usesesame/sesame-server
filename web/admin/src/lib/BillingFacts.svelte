@@ -19,7 +19,7 @@
     plan: Plan
     subscriptions: { status: string; interval?: string; currentPeriodEnd?: string; startedAt?: string; withdrawnAt?: string; refundPending: boolean }[]
     refusals: { refusedAt: string; refundPending: boolean }[]
-    refunds: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; createdAt: string }[]
+    refunds: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; createdAt: string; refundPending: boolean }[]
     invoices: { id: string; number: string; status: string; amountDueMinor: number; amountPaidMinor: number; currency: string; createdAt: string; paidAt?: string }[]
     invoicesUnavailable: boolean
     invoicesProblem?: 'unreachable' | 'key_refused' | 'refused' | 'other_mode' | 'invalid'
@@ -89,8 +89,8 @@
   }
 
   function refundLine(refund: Facts['refunds'][number]) {
-    const sync = refund.action === 'refund_keep' ? 'Sync kept until the paid period ended' : 'Sync ended'
-    return `${formatMinorAmount(refund.amountMinor, refund.currency)} refunded, ${sync}`
+    const sync = refund.action === 'refund_keep' ? 'Sync kept until the end of the paid period' : 'Sync ended'
+    return `${formatMinorAmount(refund.amountMinor, refund.currency)} ${refund.refundPending ? 'refund still queued' : 'refunded'}, ${sync}`
   }
 
   function invoiceLine(invoice: Facts['invoices'][number]) {

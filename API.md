@@ -892,7 +892,8 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `plan` has the fields of `GET /v1/account/billing` plus `status`,
   `startedAt` and `firstFailureAt`. `subscriptions` and `refusals` are the ten
   newest of this mode, each with whether its refund is still queued, and
-  `refunds` are the ten newest refunds made from the console. `invoices` are
+  `refunds` are the ten newest refunds made from the console, each with
+  whether it is still queued. `invoices` are
   the five newest invoices of the current subscription and up to two more,
   read from Stripe for each request and never stored. When they cannot be
   read within four seconds, the stored facts are still returned with

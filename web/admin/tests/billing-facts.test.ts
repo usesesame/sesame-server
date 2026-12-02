@@ -23,7 +23,10 @@ const facts = {
   plan: { state: 'active', status: 'active', interval: 'yearly', currentPeriodEnd: '2027-11-02T10:00:00Z', cancelAtPeriodEnd: true, startedAt: '2026-11-02T10:00:00Z' },
   subscriptions: [{ status: 'active', interval: 'yearly', startedAt: '2026-11-02T10:00:00Z', refundPending: false }],
   refusals: [] as { refusedAt: string; refundPending: boolean }[],
-  refunds: [{ action: 'refund_keep', amountMinor: 1000, currency: 'eur', createdAt: '2026-11-20T10:00:00Z' }],
+  refunds: [
+    { action: 'refund_keep', amountMinor: 1000, currency: 'eur', createdAt: '2026-11-20T10:00:00Z', refundPending: false },
+    { action: 'refund_end', amountMinor: 500, currency: 'eur', createdAt: '2026-11-21T10:00:00Z', refundPending: true },
+  ],
   invoices: [{ id: 'in_fictional0001', number: 'FIC-0001', status: 'paid', amountDueMinor: 1000, amountPaidMinor: 1000, currency: 'eur', createdAt: '2026-11-02T10:00:00Z', paidAt: '2026-11-02T10:00:05Z' }],
   invoicesUnavailable: false,
 }
@@ -67,7 +70,8 @@ test('the user page shows the plan, the refunds and the last invoices', async ()
   const detail = document.querySelector('aside.detail') as HTMLElement
   expect(await within(detail).findByText('Active, paid yearly')).toBeTruthy()
   expect(within(detail).getByText('Period ends')).toBeTruthy()
-  expect(within(detail).getByText('10.00 EUR refunded, Sync kept until the paid period ended')).toBeTruthy()
+  expect(within(detail).getByText('10.00 EUR refunded, Sync kept until the end of the paid period')).toBeTruthy()
+  expect(within(detail).getByText('5.00 EUR refund still queued, Sync ended')).toBeTruthy()
   expect(within(detail).getByText('FIC-0001')).toBeTruthy()
   expect(within(detail).getByText('Paid')).toBeTruthy()
 })

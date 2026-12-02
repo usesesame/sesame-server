@@ -15,8 +15,9 @@ type billingFacts struct {
 	Billing struct {
 		Plan    map[string]any `json:"plan"`
 		Refunds []struct {
-			Action      string `json:"action"`
-			AmountMinor int64  `json:"amountMinor"`
+			Action        string `json:"action"`
+			AmountMinor   int64  `json:"amountMinor"`
+			RefundPending bool   `json:"refundPending"`
 		} `json:"refunds"`
 		Invoices []struct {
 			ID              string `json:"id"`
@@ -64,7 +65,7 @@ func TestTheConsoleShowsThePlanInvoicesAndRefundsWithoutCardData(t *testing.T) {
 	if facts.Billing.Plan["state"] != "active" || facts.Billing.Plan["startedAt"] == nil || facts.Billing.Plan["currentPeriodEnd"] == nil {
 		t.Fatalf("plan = %v", facts.Billing.Plan)
 	}
-	if len(facts.Billing.Refunds) != 1 || facts.Billing.Refunds[0].Action != "refund_keep" || facts.Billing.Refunds[0].AmountMinor != 1000 {
+	if len(facts.Billing.Refunds) != 1 || facts.Billing.Refunds[0].Action != "refund_keep" || facts.Billing.Refunds[0].AmountMinor != 1000 || facts.Billing.Refunds[0].RefundPending {
 		t.Fatalf("refunds = %+v", facts.Billing.Refunds)
 	}
 	if len(facts.Billing.Invoices) != 1 || facts.Billing.Invoices[0].Number != "FIC-0001" || facts.Billing.Invoices[0].AmountPaidMinor != 1000 || facts.Billing.InvoicesUnavailable {
