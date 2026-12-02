@@ -110,7 +110,7 @@ func newSyncHostEnv(t *testing.T, options ...func(*Config)) *syncHostEnv {
 	env.setSyncFlag("true")
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `UPDATE sesame_feature_flags SET value = 'false' WHERE key = 'cloud_sync_available'`)
-		if _, err := db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%"+env.ipPrefix+"%"); err != nil {
+		if err := forgetClientRateLimits(db, config.AdminIPPepper, numberedAddresses(env.ipPrefix, atomic.LoadInt64(&env.ipCounter))...); err != nil {
 			t.Error(err)
 		}
 	})

@@ -215,7 +215,7 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 	}
 	a.setAdminSessionCookie(response, token)
 	admin.Permissions = adminstore.EffectivePermissions(admin.Role)
-	writeJSON(response, http.StatusOK, map[string]any{"admin": admin, "deploymentProfile": a.config.DeploymentProfile})
+	writeJSON(response, http.StatusOK, map[string]any{"admin": admin, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
 }
 
 func (a *api) adminSetupBegin(response http.ResponseWriter, request *http.Request) {
@@ -282,7 +282,7 @@ func (a *api) adminSetupComplete(response http.ResponseWriter, request *http.Req
 	}
 	a.setAdminSessionCookie(response, token)
 	account.Permissions = adminstore.EffectivePermissions(account.Role)
-	writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile})
+	writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
 }
 
 func (a *api) adminForRequest(response http.ResponseWriter, request *http.Request) (adminstore.Account, bool) {
@@ -408,7 +408,7 @@ func (a *api) adminStepUp(response http.ResponseWriter, request *http.Request) {
 func (a *api) adminMe(response http.ResponseWriter, request *http.Request) {
 	account, ok := a.adminForRequest(response, request)
 	if ok {
-		writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile})
+		writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
 	}
 }
 

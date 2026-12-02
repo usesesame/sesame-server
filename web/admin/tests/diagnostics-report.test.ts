@@ -58,7 +58,6 @@ function report(overrides: Partial<DiagnosticsReport> = {}): DiagnosticsReport {
     reportCode,
     tiedBy: 'desktop',
     accountId: 'account-report',
-    accountEmail: 'owner@example.invalid',
     deviceId: '0123456789abcdef0123456789abcdef',
     appVersion: '0.6.1',
     platform: 'linux',
@@ -109,7 +108,7 @@ test('shows a linked report as plain rows with its own tie, counts and newest ev
   await openTicket(detail)
   const section = await screen.findByRole('region', { name: 'Diagnostics report' })
   expect(api.request).toHaveBeenCalledWith(`/v1/admin/diagnostics/${reportCode}`)
-  expect(within(section).getByText('Sent from a linked desktop of account owner@example.invalid')).toBeTruthy()
+  expect(within(section).getByText('Sent from a linked desktop of account account-report')).toBeTruthy()
   const rows = section.querySelector('dl[aria-label="Report details"]') as HTMLElement
   expect(rows).toBeTruthy()
   expect(within(rows).getByText('0.6.1')).toBeTruthy()
@@ -135,20 +134,20 @@ test('says plainly when the report and the ticket point at different accounts', 
   const guest = ticket({ email: 'someone@example.invalid' })
   mockApp(guest, report({ tiedBy: 'session', deviceId: undefined }))
   await openTicket(guest)
-  expect(await screen.findByText('Sent from a signed-in session of account owner@example.invalid')).toBeTruthy()
+  expect(await screen.findByText('Sent from a signed-in session of account account-report')).toBeTruthy()
   expect(screen.getByText("The ticket's sender is not confirmed to be the account that sent this report, because a typed email proves nothing.")).toBeTruthy()
   cleanup()
 
   const sameEmail = ticket({ email: 'owner@example.invalid' })
   mockApp(sameEmail, report())
   await openTicket(sameEmail)
-  expect(await screen.findByText('Sent from a linked desktop of account owner@example.invalid')).toBeTruthy()
+  expect(await screen.findByText('Sent from a linked desktop of account account-report')).toBeTruthy()
   expect(screen.getByText("The ticket's sender is not confirmed to be the account that sent this report, because a typed email proves nothing.")).toBeTruthy()
 })
 
 test('describes an anonymous report without a mismatch line', async () => {
   const detail = ticket()
-  mockApp(detail, report({ tiedBy: 'none', accountId: undefined, accountEmail: undefined, deviceId: undefined, syncState: undefined, droppedLines: 0 }))
+  mockApp(detail, report({ tiedBy: 'none', accountId: undefined, deviceId: undefined, syncState: undefined, droppedLines: 0 }))
   await openTicket(detail)
   const section = await screen.findByRole('region', { name: 'Diagnostics report' })
   expect(within(section).getByText('Not tied to an account')).toBeTruthy()
@@ -200,9 +199,8 @@ test('says when the linked report cannot be loaded', async () => {
 
 test('report helpers', () => {
   const linked = report()
-  expect(reportTieSentence(linked)).toBe('Sent from a linked desktop of account owner@example.invalid')
-  expect(reportTieSentence(report({ tiedBy: 'session' }))).toBe('Sent from a signed-in session of account owner@example.invalid')
-  expect(reportTieSentence(report({ tiedBy: 'session', accountEmail: undefined }))).toBe('Sent from a signed-in session of account account-report')
+  expect(reportTieSentence(linked)).toBe('Sent from a linked desktop of account account-report')
+  expect(reportTieSentence(report({ tiedBy: 'session' }))).toBe('Sent from a signed-in session of account account-report')
   expect(reportTieSentence(report({ tiedBy: 'none' }))).toBe('Not tied to an account')
   expect(reportAccountMismatch(ticket({ accountId: 'account-report' }), linked)).toBe('')
   expect(reportAccountMismatch(ticket({ email: 'OWNER@example.invalid' }), linked)).toBe("The ticket's sender is not confirmed to be the account that sent this report, because a typed email proves nothing.")

@@ -87,6 +87,12 @@ These values matter most. The comments in the example explain them as well.
   and queued email can never be delivered. The API refuses to start when SMTP
   is configured without this key. Back it up somewhere that survives this
   disk.
+- `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
+  addresses in rate-limit rows, of admin addresses in audit entries, and of
+  admin search terms. The API refuses to
+  start when it is shorter than 32 characters, so make it with
+  `openssl rand -hex 32`. Changing it only resets rate limits and makes older
+  audit hashes stop matching new ones.
 - `SESAME_RP_ID` must be the account portal's registrable domain. Changing
   it later invalidates every passkey already registered.
 - `SESAME_TRUSTED_PROXIES` must name the proxy's network and nothing wider.
@@ -154,14 +160,29 @@ These settings are optional or have a default:
   `SESAME_STRIPE_SECRET_KEY` is empty. The API then registers no billing route
   and never calls Stripe. To turn it on, set `SESAME_STRIPE_SECRET_KEY`,
   `SESAME_STRIPE_WEBHOOK_SECRET`, `SESAME_STRIPE_PRICE_MONTHLY`, and
-  `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only. The
+  `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only.
+  Checkout sells only the yearly price, to billing addresses in the EU, and
+  the monthly price stays configured so that existing monthly subscriptions
+  keep working. A purchase from outside the EU is refunded after the charge.
+  If the account's Radar plan includes custom rules, a rule on
+  `:card_country:` can refuse cards issued outside the EU before the charge.
+  A restricted `rk_` key needs write access to Checkout Sessions, the customer
+  portal, Subscriptions and Refunds, and read access to Customers, Invoices,
+  Invoice Payments, Payment Intents, Charges and Disputes. That is an inference
+  from the calls the API makes. Stripe's own names for the permissions are the
+  ones to check.
+  Set the Stripe customer portal so it offers no switch to another price,
+  because a switch to the monthly price would bring monthly back.
+  The
   key must start with `sk_test_`, `rk_test_`, `sk_live_`, or `rk_live_`, the
   webhook secret with `whsec_`, and each price with `price_`. Use a test key,
   which is the default mode: it charges no card. A live key makes the API
   refuse to start unless `SESAME_BILLING_LIVE` is exactly
   `charge-real-cards`, and the API also refuses that setting with a test key.
   The API accepts only Stripe events whose mode matches the key. Point the
-  Stripe webhook endpoint at `https://<api origin>/v1/billing/stripe/webhook`.
+  Stripe webhook endpoint at `https://<api origin>/v1/billing/stripe/webhook`
+  and send it the `checkout.session.*`, `customer.subscription.*`,
+  `invoice.*`, `charge.*`, `charge.dispute.*` and `refund.*` events.
   Checkout and the Stripe customer portal return to
   `SESAME_WEB_ORIGIN/account/billing`, so that origin must be HTTPS. Plain
   HTTP is accepted only for `localhost` or a loopback address and never with a

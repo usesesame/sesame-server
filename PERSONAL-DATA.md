@@ -1,0 +1,95 @@
+# Personal data the server keeps
+
+This page lists every table in the hosted server's PostgreSQL database, what each one holds about a person, how long it is kept and whether deleting the account removes it. The self-hosted server keeps its own SQLite store, which this page does not cover. The server never holds vault contents in a form it can read, because Sesame Sync stores only ciphertext. A contract test fails when a migration adds a table this page does not name.
+
+The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row. When it was not verified, the trigger makes the address eligible for the beta again instead, so a stranger who signed up with someone else's address cannot lock that person out.
+
+## Accounts and sign-in
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_accounts` | Email address, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
+| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
+| `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
+| `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
+| `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
+| `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
+| `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
+| `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
+| `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
+| `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
+
+## Desktops and downloads
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_desktop_connections` | Device name, app version, platform, architecture, update channel and last seen time | 90 days without use | Yes |
+| `sesame_desktop_link_codes` | Hashed linking codes | 1 day | Yes |
+| `sesame_download_tickets` | Hashed download tickets with a platform and release | Until used or expired | Yes |
+| `sesame_desktop_update_tickets` | Hashed update tickets with a device id and release | Until they expire | Yes |
+| `sesame_release_ring_members` | Accounts that get updates early | Until an admin removes them | Yes |
+| `sesame_diagnostics_reports` | App version, platform, Sync state and a list of event codes, with no vault data or free text | 30 days, or 7 days when no account sent it | Yes |
+
+## Sesame Sync
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_sync3_vaults` | A vault keyed by a keyed hash of the account id | While Sync is used | Yes |
+| `sesame_sync3_devices` | Device public keys and a sealed label the server cannot read | While Sync is used | Yes |
+| `sesame_sync3_device_list` | The signed list of devices | While Sync is used | Yes |
+| `sesame_sync3_key_packages` | Vault keys sealed to each device | While Sync is used | Yes |
+| `sesame_sync3_headers` | Signed change headers | Pruned by count and size | Yes |
+| `sesame_sync3_ciphertexts` | Encrypted vault changes | Pruned by count and size | Yes |
+| `sesame_sync3_checkpoints` | Signed records of the latest device list and change each device has seen | While Sync is used | Yes |
+| `sesame_sync3_nonces` | Replay guards | Until they expire | Yes |
+| `sesame_sync3_pairings` | Short pairing state between two devices | Until it expires | Yes |
+| `sesame_sync3_owner_key_check` | One check value for the server's owner key, with nothing about a person | Always | Not applicable |
+
+## Billing
+
+Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates, states and the amount of each refund made from the console.
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_billing_customers` | The Stripe customer id | While the account exists | Yes |
+| `sesame_billing_subscriptions` | The Stripe subscription id, price, status and dates | While the account exists | Yes |
+| `sesame_billing_checkouts` | Open checkout session ids | 48 hours | Yes |
+| `sesame_billing_checkout_generations` | A checkout counter for the account and the time of its last checkout | While the account exists | Yes |
+| `sesame_billing_refusals` | The Stripe subscription id and time of a purchase refused because the billing address was outside the EU, but not the address or its country | While the account exists, and the account page shows it for 30 days | Yes |
+| `sesame_billing_created_checkouts` | Checkout session ids with no account link | 400 days | No, it expires |
+| `sesame_billing_pending_cancels` | Stripe subscription ids still to cancel or refund, with no account link | Retried until Stripe confirms, then removed once it is 90 days old | No, it expires |
+| `sesame_billing_events` | Stripe event ids already handled | 30 days | No, it expires |
+| `sesame_billing_prices` | Price ids, with nothing about a person | Always | Not applicable |
+| `sesame_billing_admin_refunds` | Refunds made from the admin console, with the Stripe invoice and subscription ids, the amount, the currency and whether Sync was kept, so one payment is never refunded twice | While the account exists | Yes |
+| `sesame_licences` | Sync licences with a status, dates and a Stripe subscription reference | While the account exists | Yes |
+| `sesame_entitlement_events` | The history of each licence | While the account exists | Yes |
+
+## Support and email
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
+| `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
+| `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
+| `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
+| `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
+| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies yes, other emails are still sent |
+
+## Administration
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_admin_audit_log` | Who did what and when, naming the admin, the action and the target id. Reasons are codes from a list, searches hold a keyed hash of the term, and no entry holds a customer's email address, free text, card data or Stripe id. Admin addresses are stored as a peppered hash. Older entries can still hold a typed suspension reason or an invitee's email, because the log cannot be edited | Always, because the log is append-only and hash-chained | No, it keeps the account id, which then matches no account |
+| `sesame_admin_audit_chain_head` | The latest hash of the audit chain | Always | Not applicable |
+| `sesame_admin_audit_checkpoints` | Signed checkpoints of the audit chain | Always | Not applicable |
+| `sesame_admin_accounts` | Admin email addresses, roles and second-factor secrets | While the admin exists | Not applicable |
+| `sesame_admin_sessions` | Admin sessions with a hashed address and the browser's user agent | 8 hours | Not applicable |
+| `sesame_admin_setup_tokens` | Hashed setup links for new admins | Until used or expired | Not applicable |
+
+## Tables with no personal data
+
+`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran. `sesame_daily_totals` keeps one row of totals per UTC day for 2 years, such as the number of accounts, active desktops and Sync vaults, and nothing that names or links to a person. While there are very few accounts, a total can still describe one person, so only admins who may already read users see these totals.
+
+## What the admin console shows
+
+An admin finds a person only by their full email address or account id, so the console has no list of every account. Opening a person, a ticket or a diagnostics report writes an audit entry. For admins who may read users, the Overview shows project totals counted from the account, activity, session, desktop, vault, licence and support request tables, and their history from `sesame_daily_totals`. It shows counts only, and names a desktop platform or version only when it is a known one. The console shows sessions, devices, licences and billing dates, and it reads invoices and the latest payment live from Stripe without storing them. It never shows vault contents, passwords, card data or IP addresses.

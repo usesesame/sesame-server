@@ -6,14 +6,14 @@ export function reportPlatform(report: Pick<DiagnosticsReport, 'platform'>): str
   return PLATFORM_LABELS[report.platform] ?? report.platform
 }
 
-export function reportTieSentence(report: Pick<DiagnosticsReport, 'tiedBy' | 'accountId' | 'accountEmail'>): string {
-  const account = report.accountEmail || report.accountId || ''
+export function reportTieSentence(report: Pick<DiagnosticsReport, 'tiedBy' | 'accountId'>): string {
+  const account = report.accountId || ''
   if (report.tiedBy === 'desktop') return `Sent from a linked desktop of account ${account}`
   if (report.tiedBy === 'session') return `Sent from a signed-in session of account ${account}`
   return 'Not tied to an account'
 }
 
-export function reportAccountMismatch(ticket: Pick<TicketDetail, 'accountId'>, report: Pick<DiagnosticsReport, 'tiedBy' | 'accountId' | 'accountEmail'>): string {
+export function reportAccountMismatch(ticket: Pick<TicketDetail, 'accountId'>, report: Pick<DiagnosticsReport, 'tiedBy' | 'accountId'>): string {
   if (report.tiedBy === 'none') return ''
   if (ticket.accountId) {
     return ticket.accountId === report.accountId ? '' : 'This report came from a different account than the ticket. Treat the report as unconfirmed.'

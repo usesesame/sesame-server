@@ -28,12 +28,16 @@ func purgeSupportHistory(ctx context.Context, db *sql.DB) error {
 	`, retireBefore); err != nil {
 		return err
 	}
-	return autoCloseWaitingSupportRequests(ctx, db, now)
+	if err := closeStaleSupportRequests(ctx, db, `status = 'waiting'`, now.Add(-support.AutoCloseAfter), now, support.CloseAutomatically); err != nil {
+		return err
+	}
+	return closeStaleSupportRequests(ctx, db, `status IN ('open', 'in_progress')`, now.Add(-support.StaleOpenCloseAfter), now, support.CloseStaleOpen)
 }
 
-func autoCloseWaitingSupportRequests(ctx context.Context, db *sql.DB, now time.Time) error {
-	staleBefore := now.Add(-support.AutoCloseAfter)
-	ids, err := waitingSupportTicketIDs(ctx, db, staleBefore)
+type systemClose func(context.Context, support.Executor, string, time.Time, time.Time) (sql.Result, error)
+
+func closeStaleSupportRequests(ctx context.Context, db *sql.DB, statuses string, staleBefore, now time.Time, closeTicket systemClose) error {
+	ids, err := staleSupportTicketIDs(ctx, db, statuses, staleBefore)
 	if err != nil {
 		return err
 	}
@@ -46,18 +50,15 @@ func autoCloseWaitingSupportRequests(ctx context.Context, db *sql.DB, now time.T
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		if _, err := support.CloseAutomatically(ctx, tx, id, staleBefore, now); err != nil {
+		if _, err := closeTicket(ctx, tx, id, staleBefore, now); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func waitingSupportTicketIDs(ctx context.Context, db *sql.DB, staleBefore time.Time) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT id FROM sesame_support_requests
-		WHERE status = 'waiting' AND updated_at <= $1
-	`, staleBefore)
+func staleSupportTicketIDs(ctx context.Context, db *sql.DB, statuses string, staleBefore time.Time) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM sesame_support_requests WHERE `+statuses+` AND updated_at <= $1`, staleBefore)
 	if err != nil {
 		return nil, err
 	}

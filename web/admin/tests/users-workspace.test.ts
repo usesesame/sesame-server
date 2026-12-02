@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, User } from '../src/lib/types'
 
@@ -47,6 +47,18 @@ function mockApp(routes: (path: string) => unknown, overrides: Partial<AdminAcco
   })
 }
 
+async function findUser(term = 'tester@example.invalid') {
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: term } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+}
+
+const lookupPath = '/v1/admin/users?query=tester%40example.invalid'
+
+function lookups() {
+  return api.request.mock.calls.filter(([path]) => String(path).startsWith('/v1/admin/users?'))
+}
+
 afterEach(() => {
   cleanup()
   api.request.mockReset()
@@ -54,17 +66,39 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('loads the user list with account state', async () => {
-  mockApp((path) => path.startsWith('/v1/admin/users?')
-    ? { users: [user({ betaAccess: true })], total: 1 }
-    : {})
+test('the Users page lists nobody and a full email finds and opens that one account', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [user({ betaAccess: true })], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user({ betaAccess: true }) }
+    return {}
+  })
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  expect(await screen.findByText('tester@example.invalid')).toBeTruthy()
-  expect(api.request).toHaveBeenCalledWith('/v1/admin/users?query=&size=100&page=1')
-  expect(screen.getByText('Verified')).toBeTruthy()
-  expect(screen.getByText('Eligible')).toBeTruthy()
-  expect(screen.getByText('1 users')).toBeTruthy()
+  const lookup = await screen.findByLabelText('Find a user') as HTMLInputElement
+  expect(lookups()).toHaveLength(0)
+  expect(screen.queryByRole('table')).toBeNull()
+  expect((screen.getByRole('button', { name: 'Find' }) as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.input(lookup, { target: { value: '   ' } })
+  expect((screen.getByRole('button', { name: 'Find' }) as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.input(lookup, { target: { value: '  tester@example.invalid ' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+  expect(await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeTruthy()
+  expect(api.request).toHaveBeenCalledWith('/v1/admin/users/user-test')
+  expect(lookups()).toEqual([[lookupPath]])
+  const row = screen.getByRole('table').querySelector('tbody tr') as HTMLElement
+  expect(within(row).getByText('Verified')).toBeTruthy()
+  expect(within(row).getByText('Eligible')).toBeTruthy()
+})
+
+test('a lookup with no match says so and sends nothing while typing', async () => {
+  mockApp((path) => path.startsWith('/v1/admin/users?') ? { users: [], total: 0 } : {})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester' } })
+  expect(lookups()).toHaveLength(0)
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+  expect(await screen.findByText('No account has that email address or id.')).toBeTruthy()
+  expect(lookups()).toEqual([['/v1/admin/users?query=tester']])
 })
 
 test('opens a user with sessions, devices, and a pending beta warning', async () => {
@@ -80,8 +114,7 @@ test('opens a user with sessions, devices, and a pending beta warning', async ()
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   expect(await screen.findByText('Firefox on Windows')).toBeTruthy()
   expect(api.request).toHaveBeenCalledWith('/v1/admin/users/user-test')
   expect(screen.getByText('Office PC')).toBeTruthy()
@@ -100,16 +133,17 @@ test('grants and revokes beta access', async () => {
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Grant beta' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
+  expect(lookups()).toEqual([[lookupPath], [lookupPath]])
+  expect(await screen.findByRole('button', { name: 'Revoke beta' })).toBeTruthy()
   await fireEvent.click(await screen.findByRole('button', { name: 'Revoke beta' }))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined)
 })
 
-test('suspends with a reason after the inline confirmation and unsuspends', async () => {
+test('suspends with a reason from the list after the inline confirmation and unsuspends', async () => {
   let suspended = false
   const promptMock = vi.fn(() => 'unused')
   vi.stubGlobal('prompt', promptMock)
@@ -123,15 +157,20 @@ test('suspends with a reason after the inline confirmation and unsuspends', asyn
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText('Suspend tester@example.invalid? Every website session ends now, and the account stays suspended until someone unsuspends it.')).toBeTruthy()
-  await fireEvent.input(screen.getByLabelText('Reason, shown only to staff'), { target: { value: 'chargeback' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
+  const reason = screen.getByLabelText('Reason, shown only to staff') as HTMLSelectElement
+  expect(reason.tagName).toBe('SELECT')
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'legal_order', 'person_asked'])
+  const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.change(reason, { target: { value: 'payment_fraud' } })
+  expect(confirm.disabled).toBe(false)
+  await fireEvent.click(confirm)
   expect(promptMock).not.toHaveBeenCalled()
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'chargeback' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Unsuspend' }))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
 })
@@ -146,8 +185,7 @@ test('deletes an account only after the inline confirmation', async () => {
   }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
   api.mutate.mockResolvedValue({})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText('Delete tester@example.invalid permanently? This removes the account and cannot be undone.')).toBeTruthy()
@@ -155,6 +193,8 @@ test('deletes an account only after the inline confirmation', async () => {
   expect(confirmMock).not.toHaveBeenCalled()
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE')
   expect(await screen.findByText('User account deleted.')).toBeTruthy()
+  expect(lookups()).toEqual([[lookupPath]])
+  expect(screen.getByText('No account has that email address or id.')).toBeTruthy()
 })
 
 test('keeps the account when deletion is cancelled', async () => {
@@ -164,8 +204,7 @@ test('keeps the account when deletion is cancelled', async () => {
     return {}
   }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('button', { name: 'Delete permanently' })).toBeNull()
@@ -179,10 +218,9 @@ test('cancelling a suspension sends nothing', async () => {
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
-  await fireEvent.input(screen.getByLabelText('Reason, shown only to staff'), { target: { value: 'chargeback' } })
+  await fireEvent.change(screen.getByLabelText('Reason, shown only to staff'), { target: { value: 'abuse' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByLabelText('Reason, shown only to staff')).toBeNull()
   expect(api.mutate).not.toHaveBeenCalled()
@@ -196,8 +234,7 @@ test('revokes all website sessions only after the inline confirmation', async ()
   })
   api.mutate.mockResolvedValue({})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Revoke sessions' }))
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText('Sign tester@example.invalid out of every website session? They can sign in again.')).toBeTruthy()
@@ -220,8 +257,7 @@ test('revokes a connected device only after the inline confirmation', async () =
   })
   api.mutate.mockResolvedValue({})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText('Revoke Office PC? The desktop is disconnected from this account and has to be linked again.')).toBeTruthy()
@@ -240,22 +276,13 @@ test('readonly staff read users without edit controls', async () => {
     return {}
   }, { role: 'readonly', permissions: ['users:read'] })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   expect(await screen.findByText('Created')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Grant beta' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Revoke sessions' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Suspend' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add to owner update ring' })).toBeNull()
-})
-
-test('searches users after the debounce', async () => {
-  mockApp((path) => path.startsWith('/v1/admin/users?') ? { users: [user()], total: 1 } : {})
-  render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.input(await screen.findByLabelText('Search users'), { target: { value: 'tester' } })
-  await vi.waitFor(() => expect(api.request).toHaveBeenCalledWith('/v1/admin/users?query=tester&size=100&page=1'))
 })
 
 test('locks every user action while an unsuspend request is in flight', async () => {
@@ -267,8 +294,7 @@ test('locks every user action while an unsuspend request is in flight', async ()
   let release: (value: unknown) => void = () => {}
   api.mutate.mockImplementation(() => new Promise((done) => { release = done }))
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
@@ -293,8 +319,7 @@ test('locks the user actions while a deletion is in flight', async () => {
   let release: (value: unknown) => void = () => {}
   api.mutate.mockImplementation(() => new Promise((done) => { release = done }))
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
@@ -306,4 +331,119 @@ test('locks the user actions while a deletion is in flight', async () => {
   expect(api.mutate).toHaveBeenCalledTimes(1)
   release({})
   expect(await screen.findByText('User account deleted.')).toBeTruthy()
+})
+
+test('a late answer for an earlier lookup never replaces the account a staged deletion names', async () => {
+  const first = user({ id: 'user-first', email: 'first@example.invalid' })
+  const second = user({ id: 'user-second', email: 'second@example.invalid' })
+  let releaseFirst: (value: unknown) => void = () => {}
+  mockApp((path) => {
+    if (path === '/v1/admin/users?query=first%40example.invalid') return { users: [first], total: 1 }
+    if (path === '/v1/admin/users?query=second%40example.invalid') return { users: [second], total: 1 }
+    if (path === '/v1/admin/users/user-first') return new Promise((done) => { releaseFirst = done })
+    if (path === '/v1/admin/users/user-second') return { user: second }
+    return {}
+  }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser('first@example.invalid')
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith('/v1/admin/users/user-first'))
+  await fireEvent.input(screen.getByLabelText('Find a user'), { target: { value: 'second@example.invalid' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+  expect(await screen.findByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+  releaseFirst({ user: first })
+  await new Promise((done) => setTimeout(done, 0))
+  expect(screen.getByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { level: 2, name: 'first@example.invalid' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+})
+
+test('a late answer for an earlier account click never replaces the account opened after it', async () => {
+  const first = user({ id: 'user-first', email: 'first@example.invalid' })
+  const second = user({ id: 'user-second', email: 'second@example.invalid' })
+  let releaseFirst: (value: unknown) => void = () => {}
+  let firstDetails = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [first, second], total: 2 }
+    if (path === '/v1/admin/users/user-first') {
+      firstDetails++
+      return new Promise((done) => { releaseFirst = done })
+    }
+    if (path === '/v1/admin/users/user-second') return { user: second }
+    return {}
+  }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser()
+  const rows = await screen.findAllByRole('row')
+  await fireEvent.click(rows.find((row) => row.textContent?.includes('first@example.invalid')) as HTMLElement)
+  await waitFor(() => expect(firstDetails).toBe(1))
+  await fireEvent.click(rows.find((row) => row.textContent?.includes('second@example.invalid')) as HTMLElement)
+  expect(await screen.findByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+  releaseFirst({ user: first })
+  await new Promise((done) => setTimeout(done, 0))
+  expect(screen.getByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+})
+
+test('says no account matched only after a lookup answers with none', async () => {
+  let answer: (value: unknown) => void = () => {}
+  let refuse: (reason: unknown) => void = () => {}
+  let calls = 0
+  mockApp((path) => {
+    if (path === lookupPath) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user() }
+    if (path.startsWith('/v1/admin/users?')) {
+      calls++
+      return new Promise((done, fail) => { answer = done; refuse = fail })
+    }
+    return {}
+  })
+  render(App)
+  await findUser()
+  expect(await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeTruthy()
+  await fireEvent.input(screen.getByLabelText('Find a user'), { target: { value: 'nobody@example.invalid' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+  await waitFor(() => expect(calls).toBe(1))
+  expect(screen.queryByText('No account has that email address or id.')).toBeNull()
+  expect(screen.queryByRole('table')).toBeNull()
+  refuse(new Error('The lookup could not be finished.'))
+  expect(await screen.findByText('The lookup could not be finished.')).toBeTruthy()
+  expect(screen.queryByText('No account has that email address or id.')).toBeNull()
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.queryByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
+  await waitFor(() => expect(calls).toBe(2))
+  answer({ users: [], total: 0 })
+  expect(await screen.findByText('No account has that email address or id.')).toBeTruthy()
+})
+
+test('a deletion staged while another account loads is dropped when that account opens', async () => {
+  const first = user({ id: 'user-first', email: 'first@example.invalid' })
+  const second = user({ id: 'user-second', email: 'second@example.invalid' })
+  let releaseSecond: (value: unknown) => void = () => {}
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [first, second], total: 2 }
+    if (path === '/v1/admin/users/user-first') return { user: first }
+    if (path === '/v1/admin/users/user-second') return new Promise((done) => { releaseSecond = done })
+    return {}
+  }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser()
+  const rows = await screen.findAllByRole('row')
+  await fireEvent.click(rows.find((row) => row.textContent?.includes('first@example.invalid')) as HTMLElement)
+  expect(await screen.findByRole('heading', { level: 2, name: 'first@example.invalid' })).toBeTruthy()
+  await fireEvent.click(rows.find((row) => row.textContent?.includes('second@example.invalid')) as HTMLElement)
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+  expect(screen.getByRole('button', { name: 'Delete permanently' })).toBeTruthy()
+  releaseSecond({ user: second })
+  expect(await screen.findByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Delete permanently' })).toBeNull()
+  expect(api.mutate).not.toHaveBeenCalled()
 })

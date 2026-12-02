@@ -53,3 +53,4 @@ That runs the root checks, and [.github/workflows/ci.yml](.github/workflows/ci.y
 
 - [SECURITY.md](SECURITY.md) explains how to report a security problem.
 - [SUPPORT.md](SUPPORT.md) describes the support service.
+- [PERSONAL-DATA.md](PERSONAL-DATA.md) lists the personal data the server keeps and for how long.

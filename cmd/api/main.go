@@ -129,8 +129,8 @@ func main() {
 	adminOrigin := ""
 	adminSecure := envBool("SESAME_ADMIN_SESSION_SECURE", sessionSecure)
 	adminIPPepper := strings.TrimSpace(os.Getenv("SESAME_ADMIN_IP_PEPPER"))
-	if adminIPPepper == "" {
-		slog.Error("Sesame API configuration is invalid", "error", "SESAME_ADMIN_IP_PEPPER is required because identity rate-limit keys are peppered with it")
+	if err := checkAdminIPPepper(adminIPPepper); err != nil {
+		slog.Error("Sesame API configuration is invalid", "error", err)
 		os.Exit(1)
 	}
 	minimumDesktopVersion, latestDesktopVersion, versionErr := desktopVersionBounds(os.Getenv("SESAME_MINIMUM_DESKTOP_VERSION"), os.Getenv("SESAME_LATEST_DESKTOP_VERSION"))
@@ -280,7 +280,7 @@ func main() {
 			tracker.Run(ctx, activity.RefreshInterval)
 		}()
 	}
-	runMaintenanceOnce(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
+	maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	backgroundJobs.Add(1)
 	go func() {
 		defer backgroundJobs.Done()
@@ -580,9 +580,12 @@ func lastAddrInPrefix(prefix netip.Prefix) netip.Addr {
 	return netip.AddrFrom16(raw)
 }
 
+const dailyTotalsBudget = 30 * time.Second
+
 type maintenanceStore interface {
 	accounts.MaintenanceStore
 	DB() *sql.DB
+	RecordDailyTotalsNow(context.Context) error
 }
 
 func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifications.Outbox, maintenance *httpapi.MaintenanceState, capabilityKey ed25519.PrivateKey, capabilityKeyID string) {
@@ -593,10 +596,21 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purgeContext, cancel := context.WithTimeout(ctx, 30*time.Second)
-			runMaintenanceOnce(purgeContext, store, outbox, maintenance, capabilityKey, capabilityKeyID)
-			cancel()
+			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
 		}
+	}
+}
+
+var maintenanceBudget = 30 * time.Second
+
+func maintenancePass(ctx context.Context, store maintenanceStore, outbox notifications.Outbox, maintenance *httpapi.MaintenanceState, capabilityKey ed25519.PrivateKey, capabilityKeyID string) {
+	purgeContext, cancel := context.WithTimeout(ctx, maintenanceBudget)
+	runMaintenanceOnce(purgeContext, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+	cancel()
+	totalsContext, cancelTotals := context.WithTimeout(ctx, dailyTotalsBudget)
+	defer cancelTotals()
+	if err := store.RecordDailyTotalsNow(totalsContext); err != nil {
+		slog.Warn("Sesame API could not record the daily totals", "error", err)
 	}
 }
 
@@ -697,6 +711,18 @@ func envBool(name string, fallback bool) bool {
 		return fallback
 	}
 	return value == "1" || value == "true" || value == "TRUE"
+}
+
+const minimumAdminIPPepperLength = 32
+
+func checkAdminIPPepper(pepper string) error {
+	if pepper == "" {
+		return errors.New("SESAME_ADMIN_IP_PEPPER is required because addresses and identities in rate-limit keys and audit entries are hashed with it")
+	}
+	if len(pepper) < minimumAdminIPPepperLength {
+		return fmt.Errorf("SESAME_ADMIN_IP_PEPPER must be at least %d characters, because a short pepper lets someone reverse the hashed addresses", minimumAdminIPPepperLength)
+	}
+	return nil
 }
 
 func desktopVersionBounds(minimum, latest string) (string, string, error) {

@@ -8,6 +8,11 @@ export type BillingState = {
   currentPeriodEnd?: string
   cancelAtPeriodEnd: boolean
   graceEndsAt?: string
+  withdrawUntil?: string
+  withdrawnAt?: string
+  refundPending?: boolean
+  refusedAt?: string
+  refusalPending?: boolean
 }
 
 export type PublicPlan = {
@@ -26,6 +31,7 @@ export const BILLING_ROUTES = {
   state: '/v1/account/billing',
   checkout: '/v1/account/billing/checkout',
   portal: '/v1/account/billing/portal',
+  withdraw: '/v1/account/billing/withdraw',
   plans: '/v1/plans',
 } as const
 
@@ -51,14 +57,29 @@ export function isStripeAddress(value: unknown): value is string {
   return host === 'stripe.com' || (host.endsWith('.stripe.com') && !host.slice(0, -'.stripe.com'.length).split('.').includes(''))
 }
 
-export async function getBillingState(): Promise<BillingState> {
-  const response = await apiRequest(BILLING_ROUTES.state)
+async function readBillingState(response: Response): Promise<BillingState> {
   if (!response.ok) throw await responseError(response)
   const body = await response.json() as Partial<BillingState>
   if (!body.state || !BILLING_STATES.has(body.state)) {
     throw new ApiError('The billing service returned a plan state Sesame does not know.', { code: 'invalid_billing_state', status: response.status })
   }
-  return { ...body, state: body.state, cancelAtPeriodEnd: body.cancelAtPeriodEnd === true }
+  const state: BillingState = { ...body, state: body.state, cancelAtPeriodEnd: body.cancelAtPeriodEnd === true }
+  if (body.withdrawnAt !== undefined) state.refundPending = body.refundPending === true
+  return state
+}
+
+export async function getBillingState(): Promise<BillingState> {
+  return readBillingState(await apiRequest(BILLING_ROUTES.state))
+}
+
+export async function withdrawPurchase(): Promise<BillingState> {
+  return readBillingState(await apiRequest(BILLING_ROUTES.withdraw, { method: 'POST' }))
+}
+
+export function lastWithdrawalMinute(withdrawUntil: string): Date | null {
+  const deadline = new Date(withdrawUntil).getTime()
+  if (!Number.isFinite(deadline)) return null
+  return new Date(deadline - 60_000)
 }
 
 export async function getSyncPrices(): Promise<SyncPrices | null> {
@@ -115,6 +136,9 @@ export function billingFailure(reason: unknown): string {
       ? 'Too many attempts in a short time. Wait a little, then try again.'
       : `Too many attempts in a short time. Try again in ${formatWait(reason.retryAfter)}.`
   }
+  if (reason.code === 'withdrawal_period_over') return 'The 14 days to withdraw from this purchase are over, so nothing was changed. You can still cancel the plan so it does not renew.'
+  if (reason.code === 'withdrawal_not_available') return 'This account has no purchase that can be withdrawn, so nothing was changed. Reload the page to see your plan.'
+  if (reason.code === 'billing_interval_not_offered') return 'Sesame Sync is now sold yearly only, so nothing was started. Reload the page to start a yearly plan.'
   if (reason.code === 'billing_customer_not_found') return 'There is no billing record for this account yet, so there is nothing to manage on Stripe.'
   if (reason.status >= 500 || reason.code === 'billing_unavailable') return 'Billing is not available right now. Try again in a few minutes.'
   return 'Something went wrong. Reload the page and try again.'

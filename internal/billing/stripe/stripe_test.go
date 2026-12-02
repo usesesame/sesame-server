@@ -214,7 +214,7 @@ func testClient(t *testing.T, server *httptest.Server) *Client {
 	return client
 }
 
-func TestCheckoutSendsManagedPaymentsAndNoForbiddenParameter(t *testing.T) {
+func TestCheckoutSellsOnlyTheYearlyPriceWithABillingAddressAndNoForbiddenParameter(t *testing.T) {
 	server, requests := fakeStripe(t, func(recordedRequest) (int, string) {
 		return 200, `{"id":"cs_test_fictional","object":"checkout.session","url":"https://checkout.stripe.com/c/pay/cs_test_fictional"}`
 	})
@@ -223,18 +223,20 @@ func TestCheckoutSendsManagedPaymentsAndNoForbiddenParameter(t *testing.T) {
 	if err != nil || link != "https://checkout.stripe.com/c/pay/cs_test_fictional" {
 		t.Fatalf("checkout = %q %v", link, err)
 	}
-	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-fictional", IntervalMonthly, "cus_fictional", 0); err != nil {
+	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-fictional", IntervalYearly, "cus_fictional", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-fictional", "weekly", "", 0); err == nil {
-		t.Fatalf("an unknown interval was accepted")
+	for _, interval := range []string{IntervalMonthly, "weekly", ""} {
+		if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-fictional", interval, "", 0); !errors.Is(err, ErrIntervalNotOffered) {
+			t.Fatalf("the interval %q = %v", interval, err)
+		}
 	}
 	if len(*requests) != 2 {
 		t.Fatalf("requests = %d", len(*requests))
 	}
 	first, second := (*requests)[0], (*requests)[1]
 	want := map[string]string{
-		"mode": "subscription", "managed_payments[enabled]": "true",
+		"mode": "subscription", "billing_address_collection": "required", "payment_method_types[0]": "card",
 		"line_items[0][price]": "price_fictionalYearly", "line_items[0][quantity]": "1",
 		"client_reference_id": "acct-fictional", "subscription_data[metadata][sesame_account]": "acct-fictional",
 		"success_url": "https://account.example.invalid/account/billing?checkout=complete", "cancel_url": "https://account.example.invalid/account/billing",
@@ -251,13 +253,13 @@ func TestCheckoutSendsManagedPaymentsAndNoForbiddenParameter(t *testing.T) {
 		t.Fatalf("the checkout sent extra parameters: %v", first.form)
 	}
 	for name := range first.form {
-		for _, forbidden := range []string{"automatic_tax", "payment_method_types", "tax_id_collection", "customer_email", "customer_update", "invoice_creation", "payment_intent_data", "shipping", "consent_collection"} {
+		for _, forbidden := range []string{"managed_payments", "automatic_tax", "tax_id_collection", "customer_email", "customer_update", "invoice_creation", "payment_intent_data", "shipping", "consent_collection"} {
 			if strings.HasPrefix(name, forbidden) {
 				t.Fatalf("the checkout sent the forbidden parameter %s", name)
 			}
 		}
 	}
-	if second.form.Get("customer") != "cus_fictional" || second.form.Get("line_items[0][price]") != "price_fictionalMonthly" {
+	if second.form.Get("customer") != "cus_fictional" || second.form.Get("line_items[0][price]") != "price_fictionalYearly" {
 		t.Fatalf("the second checkout = %v", second.form)
 	}
 	for _, request := range *requests {
@@ -334,20 +336,20 @@ func TestTheCheckoutIdempotencyKeyIsStableForAnAccountIntervalAndDay(t *testing.
 	client := testClient(t, server)
 	day := time.Date(2026, 11, 21, 23, 0, 0, 0, time.UTC)
 	client.now = func() time.Time { return day }
-	for _, call := range []struct{ account, interval string }{{"acct-a", IntervalMonthly}, {"acct-a", IntervalMonthly}, {"acct-a", IntervalYearly}, {"acct-b", IntervalMonthly}} {
+	for _, call := range []struct{ account, interval string }{{"acct-a", IntervalYearly}, {"acct-a", IntervalYearly}, {"acct-b", IntervalYearly}} {
 		if _, _, err := client.CreateCheckoutSession(context.Background(), call.account, call.interval, "", 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	client.now = func() time.Time { return day.Add(2 * time.Hour) }
-	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalMonthly, "", 0); err != nil {
+	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalYearly, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	keys := []string{}
 	for _, request := range *requests {
 		keys = append(keys, request.header.Get("Idempotency-Key"))
 	}
-	if keys[0] != keys[1] || keys[0] == keys[2] || keys[0] == keys[3] || keys[0] == keys[4] {
+	if len(keys) != 4 || keys[0] != keys[1] || keys[0] == keys[2] || keys[0] == keys[3] {
 		t.Fatalf("idempotency keys = %v", keys)
 	}
 	for _, key := range keys {
@@ -636,6 +638,14 @@ func TestTheCheckoutKeyChangesWithThePriceAndTheGeneration(t *testing.T) {
 	}
 }
 
+func TestTheCheckoutKeyChangesWithTheRequestFormat(t *testing.T) {
+	day := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	earlier := sha256.Sum256([]byte("acct-a" + "\x00" + IntervalYearly + "\x00" + "" + "\x00" + "price_a" + "\x00" + "0" + "\x00" + day.Format("2006-01-02")))
+	if checkoutKey("acct-a", IntervalYearly, "", "price_a", 0, day) == "sesame-checkout-"+hex.EncodeToString(earlier[:]) {
+		t.Fatalf("a checkout in the new request format reused the key of the earlier format, so Stripe would refuse a same-day retry after a deploy")
+	}
+}
+
 func TestACheckoutForACustomerStripeDeletedSaysSo(t *testing.T) {
 	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
 		if request.form.Get("customer") != "" {
@@ -644,10 +654,10 @@ func TestACheckoutForACustomerStripeDeletedSaysSo(t *testing.T) {
 		return 200, `{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}`
 	})
 	client := testClient(t, server)
-	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalMonthly, "cus_deleted", 0); !errors.Is(err, billing.ErrCustomerGone) {
+	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalYearly, "cus_deleted", 0); !errors.Is(err, billing.ErrCustomerGone) {
 		t.Fatalf("a deleted customer = %v, want ErrCustomerGone", err)
 	}
-	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalMonthly, "", 0); err != nil {
+	if _, _, err := client.CreateCheckoutSession(context.Background(), "acct-a", IntervalYearly, "", 0); err != nil {
 		t.Fatalf("a checkout without the customer = %v", err)
 	}
 }
@@ -688,7 +698,7 @@ func TestOnlyAMissingCustomerIsReportedAsAMissingCustomer(t *testing.T) {
 	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
 		return 400, `{"error":{"code":"resource_missing","param":"line_items[0][price]","type":"invalid_request_error"}}`
 	})
-	_, _, err := testClient(t, server).CreateCheckoutSession(context.Background(), "acct-a", IntervalMonthly, "cus_still_here", 0)
+	_, _, err := testClient(t, server).CreateCheckoutSession(context.Background(), "acct-a", IntervalYearly, "cus_still_here", 0)
 	var apiErr *APIError
 	if err == nil || errors.Is(err, billing.ErrCustomerGone) || !errors.As(err, &apiErr) || apiErr.Param != "line_items[0][price]" {
 		t.Fatalf("a missing price = %v, want an API error naming the price and not a missing customer", err)
@@ -712,5 +722,190 @@ func TestTheFailureTimeComesFromTheLatestInvoice(t *testing.T) {
 	view, err = testClient(t, server).FetchSubscription(context.Background(), "sub_due")
 	if err != nil || !view.FailedAt.Equal(time.Unix(1_799_800_000, 0).UTC()) {
 		t.Fatalf("without an invoice time the failure time = %v %v, want the period start", view.FailedAt, err)
+	}
+}
+
+func TestTheSubscriptionStartComesFromStartDateAndIsEmptyWithoutIt(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/subscriptions/sub_started":
+			return 200, `{"id":"sub_started","object":"subscription","status":"active","livemode":false,"start_date":1800000000,"items":{"data":[]}}`
+		case "/v1/subscriptions/sub_unknown":
+			return 200, `{"id":"sub_unknown","object":"subscription","status":"active","livemode":false,"items":{"data":[]}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	started, err := client.FetchSubscription(context.Background(), "sub_started")
+	if err != nil || !started.StartedAt.Equal(time.Unix(1_800_000_000, 0)) {
+		t.Fatalf("start = %v %v", started.StartedAt, err)
+	}
+	unknown, err := client.FetchSubscription(context.Background(), "sub_unknown")
+	if err != nil || !unknown.StartedAt.IsZero() {
+		t.Fatalf("a subscription without start_date has a start of %v %v", unknown.StartedAt, err)
+	}
+}
+
+func TestARefundStripeAlreadyMadeCountsAsDone(t *testing.T) {
+	server, requests := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/invoices":
+			return 200, `{"data":[{"id":"in_done","livemode":false,"status":"paid","status_transitions":{"paid_at":1800000500},"parent":{"subscription_details":{"subscription":"sub_1"}}}]}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[{"invoice":"in_done","status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_done"}}]}`
+		case "/v1/refunds":
+			return 400, `{"error":{"code":"charge_already_refunded","type":"invalid_request_error"}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	if err := client.RefundInvoicesPaidSince(context.Background(), "sub_1", time.Unix(1_800_000_000, 0)); err != nil {
+		t.Fatalf("a payment refunded in the dashboard = %v", err)
+	}
+	refunds := 0
+	for _, request := range *requests {
+		if request.path == "/v1/refunds" {
+			refunds++
+		}
+	}
+	if refunds != 1 {
+		t.Fatalf("refund calls = %d", refunds)
+	}
+}
+
+func TestOnlyAStripeRefusalThatWillNotChangeIsPermanent(t *testing.T) {
+	for status, want := range map[int]bool{400: true, 402: true, 404: true, 409: false, 429: false, 500: false, 503: false} {
+		if got := (&APIError{Status: status}).Permanent(); got != want {
+			t.Fatalf("a %d answer is permanent = %t", status, got)
+		}
+	}
+}
+
+func TestAFailedRefundIsReportedAsAnError(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/refunds/re_failed":
+			return 200, `{"id":"re_failed","object":"refund","livemode":false,"status":"failed","payment_intent":"pi_failed"}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[]}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	var captured bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&captured, nil)))
+	defer slog.SetDefault(previous)
+	if _, err := testClient(t, server).ResolveEvent(context.Background(), WebhookEvent{ID: "evt_refund_failed", Type: "refund.failed", ObjectID: "re_failed", ObjectKind: "refund"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(captured.String(), "level=ERROR") || !strings.Contains(captured.String(), "refund it another way") || strings.Contains(captured.String(), "pi_failed") {
+		t.Fatalf("a failed refund was logged as %q", captured.String())
+	}
+}
+
+func TestTheMonthlyPriceStillEntitlesAndNamesItsInterval(t *testing.T) {
+	server, _ := fakeStripe(t, func(recordedRequest) (int, string) { return 404, `{}` })
+	client := testClient(t, server)
+	prices := client.Prices()
+	if len(prices) != 2 || prices[0] != "price_fictionalMonthly" || prices[1] != "price_fictionalYearly" {
+		t.Fatalf("entitling prices = %v", prices)
+	}
+	if client.IntervalForPrice("price_fictionalMonthly") != IntervalMonthly || client.IntervalForPrice("price_fictionalYearly") != IntervalYearly {
+		t.Fatalf("the intervals of the configured prices are lost")
+	}
+}
+
+func TestTheCheckoutCountryIsDecidedOnlyForACompleteOrMissingSession(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/checkout/sessions/cs_open":
+			return 200, `{"id":"cs_open","livemode":false,"status":"open","customer_details":null}`
+		case "/v1/checkout/sessions/cs_done":
+			return 200, `{"id":"cs_done","livemode":false,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
+		case "/v1/checkout/sessions/cs_expired":
+			return 200, `{"id":"cs_expired","livemode":false,"status":"expired","customer_details":null}`
+		case "/v1/checkout/sessions/cs_live":
+			return 200, `{"id":"cs_live","livemode":true,"status":"complete","customer_details":{"address":{"country":"LT"}}}`
+		case "/v1/checkout/sessions/cs_broken":
+			return 500, `{"error":{"type":"api_error"}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	for session, want := range map[string][2]string{"cs_open": {"", "open"}, "cs_done": {"LT", "complete"}, "cs_expired": {"", "expired"}, "cs_gone": {"", "missing"}} {
+		if country, status, err := client.CheckoutCountry(context.Background(), session); err != nil || country != want[0] || status != want[1] {
+			t.Fatalf("%s = %q %q %v", session, country, status, err)
+		}
+	}
+	if _, _, err := client.CheckoutCountry(context.Background(), "cs_live"); err == nil {
+		t.Fatalf("a live session was read by a test server")
+	}
+	if _, _, err := client.CheckoutCountry(context.Background(), "cs_broken"); err == nil {
+		t.Fatalf("an outage was read as an answer")
+	}
+}
+
+func TestTheLatestInvoiceIsReadWithItsAmountAndRefusedFromTheOtherMode(t *testing.T) {
+	server, _ := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.path {
+		case "/v1/subscriptions/sub_paid":
+			return 200, `{"id":"sub_paid","livemode":false,"latest_invoice":{"id":"in_paid","livemode":false,"status":"paid","amount_paid":1000,"currency":"eur","status_transitions":{"paid_at":1800000000},"customer_email":"canary@example.invalid"}}`
+		case "/v1/subscriptions/sub_live_invoice":
+			return 200, `{"id":"sub_live_invoice","livemode":false,"latest_invoice":{"id":"in_live","livemode":true,"status":"paid","amount_paid":1000,"currency":"eur"}}`
+		case "/v1/subscriptions/sub_bad_currency":
+			return 200, `{"id":"sub_bad_currency","livemode":false,"latest_invoice":{"id":"in_bad","livemode":false,"status":"paid","amount_paid":1000,"currency":"EURO"}}`
+		case "/v1/subscriptions/sub_none":
+			return 200, `{"id":"sub_none","livemode":false,"latest_invoice":null}`
+		case "/v1/invoice_payments":
+			return 200, `{"data":[{"invoice":"in_paid","status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_paid"}}]}`
+		case "/v1/payment_intents/pi_paid":
+			return 200, `{"id":"pi_paid","livemode":false,"latest_charge":{"id":"ch_paid","amount_refunded":250,"disputed":true}}`
+		}
+		return 404, `{"error":{"code":"resource_missing"}}`
+	})
+	client := testClient(t, server)
+	invoice, err := client.LatestInvoice(context.Background(), "sub_paid")
+	if err != nil || invoice != (billing.Invoice{ID: "in_paid", Status: "paid", AmountPaid: 1000, Currency: "eur", PaidAt: time.Unix(1_800_000_000, 0).UTC(), RefundedMinor: 250, Disputed: true, RefundablePayments: 1}) {
+		t.Fatalf("the latest invoice = %+v %v", invoice, err)
+	}
+	for _, id := range []string{"sub_live_invoice", "sub_bad_currency"} {
+		if _, err := client.LatestInvoice(context.Background(), id); err == nil {
+			t.Fatalf("%s was accepted", id)
+		}
+	}
+	if invoice, err := client.LatestInvoice(context.Background(), "sub_none"); err != nil || invoice.ID != "" {
+		t.Fatalf("a subscription with no invoice = %+v %v", invoice, err)
+	}
+	if _, err := client.LatestInvoice(context.Background(), "sub_gone"); !errors.Is(err, billing.ErrSubscriptionGone) {
+		t.Fatalf("a missing subscription = %v", err)
+	}
+}
+
+func TestRecentInvoicesAreReadForTheSubscriptionAndChecked(t *testing.T) {
+	server, requests := fakeStripe(t, func(request recordedRequest) (int, string) {
+		switch request.form.Get("subscription") {
+		case "sub_good":
+			return 200, `{"data":[{"id":"in_1","number":"FIC-0001","livemode":false,"status":"paid","amount_due":1000,"amount_paid":1000,"currency":"eur","created":1800000000,"status_transitions":{"paid_at":1800000100},"customer_email":"canary@example.invalid"}]}`
+		case "sub_bad_status":
+			return 200, `{"data":[{"id":"in_2","number":"FIC-0002","livemode":false,"status":"<b>","amount_due":1000,"amount_paid":0,"currency":"eur","created":1800000000}]}`
+		case "sub_bad_number":
+			return 200, `{"data":[{"id":"in_3","number":"FIC 0003<script>","livemode":false,"status":"open","amount_due":1000,"amount_paid":0,"currency":"eur","created":1800000000}]}`
+		case "sub_live":
+			return 200, `{"data":[{"id":"in_4","number":"FIC-0004","livemode":true,"status":"paid","amount_due":1000,"amount_paid":1000,"currency":"eur","created":1800000000}]}`
+		}
+		return 500, `{"error":{"type":"api_error"}}`
+	})
+	client := testClient(t, server)
+	invoices, err := client.RecentInvoices(context.Background(), "sub_good")
+	if err != nil || len(invoices) != 1 || invoices[0] != (billing.InvoiceSummary{ID: "in_1", Number: "FIC-0001", Status: "paid", AmountDue: 1000, AmountPaid: 1000, Currency: "eur", Created: time.Unix(1_800_000_000, 0).UTC(), PaidAt: time.Unix(1_800_000_100, 0).UTC()}) {
+		t.Fatalf("invoices = %+v %v", invoices, err)
+	}
+	if (*requests)[0].form.Get("limit") != "5" {
+		t.Fatalf("the invoice list asked for %v", (*requests)[0].form)
+	}
+	for _, customer := range []string{"sub_bad_status", "sub_bad_number", "sub_live", "sub_down"} {
+		if _, err := client.RecentInvoices(context.Background(), customer); err == nil {
+			t.Fatalf("%s was accepted", customer)
+		}
 	}
 }

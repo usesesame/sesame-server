@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"net/http"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 )
@@ -16,6 +18,10 @@ const (
 	maxWebhooksInFlight  = 4
 	maxCheckoutsInFlight = 4
 	webhookStripeBudget  = 6 * time.Second
+
+	billingWithdrawalLockWait     = 5 * time.Second
+	billingWithdrawalStripeBudget = 4 * time.Second
+	billingWithdrawalEmailKeep    = 30 * 24 * time.Hour
 )
 
 type budgetedProvider struct {
@@ -45,6 +51,10 @@ func (p budgetedProvider) RefundInvoicesPaidSince(_ context.Context, id string, 
 	return p.inner.RefundInvoicesPaidSince(p.budget, id, since)
 }
 
+func (p budgetedProvider) CheckoutCountry(_ context.Context, id string) (string, string, error) {
+	return p.inner.CheckoutCountry(p.budget, id)
+}
+
 func (p budgetedProvider) CheckoutSessionOf(_ context.Context, id string) (string, error) {
 	return p.inner.CheckoutSessionOf(p.budget, id)
 }
@@ -68,10 +78,15 @@ func (a *api) registerBillingRoutes(mux *http.ServeMux) {
 	web := routePolicy{audience: audienceWebsiteSession}
 	privateWebRead := routePolicy{audience: audienceWebsiteSession, requireWebOrigin: true}
 	provider := routePolicy{audience: audienceBillingProvider}
+	admin := routePolicy{audience: audienceAdminConsole}
 	a.billingRoute(mux, privateWebRead, "GET /v1/account/billing", a.accountBilling)
 	a.billingRoute(mux, web, "POST /v1/account/billing/checkout", a.accountBillingCheckout)
 	a.billingRoute(mux, web, "POST /v1/account/billing/portal", a.accountBillingPortal)
+	a.billingRoute(mux, web, "POST /v1/account/billing/withdraw", a.accountBillingWithdraw)
 	a.billingRoute(mux, provider, "POST /v1/billing/stripe/webhook", a.stripeWebhook)
+	a.billingRoute(mux, admin, "GET /v1/admin/users/{accountID}/billing", a.adminUserBilling)
+	a.billingRoute(mux, admin, "GET /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefundPreview)
+	a.billingRoute(mux, admin, "POST /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefund)
 }
 
 type billingCheckoutRequest struct {
@@ -106,11 +121,11 @@ func (a *api) accountBillingCheckout(response http.ResponseWriter, request *http
 		return
 	}
 	var input billingCheckoutRequest
-	if !decodeJSONBodyWith(response, request, &input, "invalid_billing_request", "Choose monthly or yearly.") {
+	if !decodeJSONBodyWith(response, request, &input, "invalid_billing_request", "Sesame Sync is sold yearly.") {
 		return
 	}
-	if input.Interval != stripe.IntervalMonthly && input.Interval != stripe.IntervalYearly {
-		writeError(response, http.StatusBadRequest, "invalid_billing_request", "Choose monthly or yearly.")
+	if !stripe.Offered(input.Interval) {
+		writeError(response, http.StatusBadRequest, "billing_interval_not_offered", "Sesame Sync is sold yearly.")
 		return
 	}
 	select {
@@ -215,6 +230,10 @@ func (a *api) accountBilling(response http.ResponseWriter, request *http.Request
 		writeBillingUnavailable(response)
 		return
 	}
+	writeJSON(response, http.StatusOK, a.billingStateBody(state))
+}
+
+func (a *api) billingStateBody(state billing.PlanState) map[string]any {
 	body := map[string]any{"state": state.State, "cancelAtPeriodEnd": state.CancelAtPeriodEnd}
 	if interval := a.config.Stripe.IntervalForPrice(state.PriceID); interval != "" {
 		body["interval"] = interval
@@ -225,7 +244,110 @@ func (a *api) accountBilling(response http.ResponseWriter, request *http.Request
 	if state.GraceEndsAt != nil {
 		body["graceEndsAt"] = state.GraceEndsAt
 	}
-	writeJSON(response, http.StatusOK, body)
+	if state.WithdrawUntil != nil && state.Provider == a.config.Stripe.Name() {
+		body["withdrawUntil"] = state.WithdrawUntil
+	}
+	if state.RefusedAt != nil {
+		body["refusedAt"] = state.RefusedAt
+		body["refusalPending"] = state.RefusalPending
+	}
+	if state.WithdrawnAt != nil {
+		body["withdrawnAt"] = state.WithdrawnAt
+		body["refundPending"] = state.RefundPending
+	}
+	return body
+}
+
+func (a *api) accountBillingWithdraw(response http.ResponseWriter, request *http.Request) {
+	if !a.requireAccounts(response) || !a.allowRequest(response, request, "billing-withdraw", 20, time.Minute) {
+		return
+	}
+	user, ok := a.userForRequest(response, request)
+	if !ok {
+		return
+	}
+	if !a.allowIdentity(response, request, "billing-withdraw", user.ID, 20, time.Hour) {
+		return
+	}
+	ctx := request.Context()
+	withdrawal, err := a.recordWithdrawal(ctx, user)
+	switch {
+	case errors.Is(err, errBillingAccountGone):
+		a.clearSessionCookie(response)
+		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return
+	case errors.Is(err, billing.ErrWithdrawalPeriodOver):
+		writeError(response, http.StatusConflict, "withdrawal_period_over", "The 14 days to withdraw from this purchase are over.")
+		return
+	case errors.Is(err, billing.ErrWithdrawalNotAvailable):
+		writeError(response, http.StatusConflict, "withdrawal_not_available", "This account has no purchase that can be withdrawn.")
+		return
+	case err != nil:
+		requestLog(ctx).Warn("Sesame billing could not record a withdrawal", "error", billing.SafeError(err))
+		writeBillingUnavailable(response)
+		return
+	}
+	if withdrawal.Recorded {
+		budget, cancel := context.WithTimeout(ctx, billingWithdrawalStripeBudget)
+		if err := a.config.Billing.FinishQueued(ctx, budgetedProvider{inner: a.config.Stripe, budget: budget}, withdrawal.SubscriptionID); err != nil {
+			requestLog(ctx).Warn("Sesame billing left a withdrawal for the pending cancel queue", "error", billing.SafeError(err))
+		}
+		cancel()
+	}
+	state, err := a.config.Billing.PlanState(ctx, user.ID)
+	if err != nil {
+		writeBillingUnavailable(response)
+		return
+	}
+	writeJSON(response, http.StatusAccepted, a.billingStateBody(state))
+}
+
+var errBillingAccountGone = errors.New("the account no longer exists")
+
+func (a *api) recordWithdrawal(ctx context.Context, user accounts.User) (billing.Withdrawal, error) {
+	lock, err := a.config.Billing.LockAccount(ctx, user.ID, billingWithdrawalLockWait)
+	if err != nil {
+		return billing.Withdrawal{}, err
+	}
+	defer lock.Release()
+	if exists, err := lock.AccountExists(ctx); err != nil {
+		return billing.Withdrawal{}, err
+	} else if !exists {
+		return billing.Withdrawal{}, errBillingAccountGone
+	}
+	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+	withdrawal, err := lock.Withdraw(ctx, a.config.Stripe.Name(), func(ctx context.Context, tx *sql.Tx, withdrawal billing.Withdrawal) error {
+		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: user.ID, Type: "billing_withdrawn", Label: "Sesame Sync"}); err != nil {
+			return err
+		}
+		if a.config.Admin != nil {
+			if err := a.config.Admin.EndRefundLicencesTx(ctx, tx, user.ID); err != nil {
+				return err
+			}
+		}
+		if transactional && user.Email != "" {
+			return sender.SendAccountEmailTx(ctx, tx, withdrawalEmail(user.Email, withdrawal))
+		}
+		return nil
+	})
+	if err == nil && withdrawal.Recorded && !transactional && a.config.EmailSender != nil && user.Email != "" {
+		if err := a.config.EmailSender.SendAccountEmail(ctx, withdrawalEmail(user.Email, withdrawal)); err != nil {
+			requestLog(ctx).Warn("Sesame billing could not send the withdrawal confirmation", "count", 1)
+		}
+	}
+	return withdrawal, err
+}
+
+func withdrawalEmail(to string, withdrawal billing.Withdrawal) AccountEmail {
+	return AccountEmail{
+		Kind:    "billing-withdrawal",
+		To:      to,
+		Subject: "You withdrew from your Sesame Sync purchase",
+		Body: "We received your withdrawal on " + billing.WithdrawalDate(withdrawal.WithdrawnAt) +
+			" from the Sesame Sync plan you bought on " + billing.WithdrawalDate(withdrawal.StartedAt) +
+			". Your Sesame Sync plan ends, and everything you paid for it goes back to the card you paid with. Your bank can take up to 10 days to show the refund. The vault on your devices is not affected.",
+		ExpiresAt: withdrawal.WithdrawnAt.Add(billingWithdrawalEmailKeep),
+	}
 }
 
 func writeWebhookRejected(response http.ResponseWriter) {
@@ -291,6 +413,14 @@ func (a *api) stripeWebhook(response http.ResponseWriter, request *http.Request)
 	}
 	if result.Outcome == billing.OutcomeRejected {
 		logger.Warn("Sesame billing rejected a Stripe event", "type", event.Type, "reason", string(result.Rejection))
+	}
+	if result.Queued != "" {
+		finishBudget, cancelFinish := context.WithTimeout(request.Context(), webhookStripeBudget)
+		err := a.config.Billing.FinishQueued(request.Context(), budgetedProvider{inner: a.config.Stripe, budget: finishBudget}, result.Queued)
+		cancelFinish()
+		if open, openErr := a.config.Billing.QueuedOpen(request.Context(), result.Queued); err != nil || openErr != nil || open {
+			logger.Warn("Sesame billing left a refused purchase for the pending cancel queue", "error", billing.SafeError(err))
+		}
 	}
 	writeJSON(response, http.StatusOK, map[string]bool{"received": true})
 }

@@ -315,6 +315,42 @@
         "x-sesame-registration-pattern": "/v1/account/billing/portal"
       }
     },
+    "/v1/account/billing/withdraw": {
+      "post": {
+        "operationId": "postV1AccountBillingWithdraw",
+        "summary": "POST account billing withdraw",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "accountBillingWithdraw",
+        "x-sesame-registration-pattern": "/v1/account/billing/withdraw"
+      }
+    },
     "/v1/account/bootstrap": {
       "get": {
         "operationId": "getV1AccountBootstrap",
@@ -3450,33 +3486,14 @@
         "parameters": [
           {
             "in": "query",
-            "required": false,
-            "name": "page",
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "default": 1
-            }
-          },
-          {
-            "in": "query",
-            "required": false,
-            "name": "size",
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100,
-              "default": 25
-            }
-          },
-          {
-            "in": "query",
-            "required": false,
+            "required": true,
             "name": "query",
             "schema": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 254
-            }
+            },
+            "description": "The full email address or account id of one account."
           }
         ],
         "responses": {
@@ -3684,6 +3701,144 @@
         "x-sesame-availability": "configured-admin-only",
         "x-sesame-handler": "adminUserAction",
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/beta"
+      }
+    },
+    "/v1/admin/users/{accountID}/billing": {
+      "get": {
+        "operationId": "getV1AdminUsersAccountIDBilling",
+        "summary": "GET admin user billing",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminUserBilling",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/billing"
+      }
+    },
+    "/v1/admin/users/{accountID}/billing/refund": {
+      "get": {
+        "operationId": "getV1AdminUsersAccountIDBillingRefund",
+        "summary": "GET admin billing refund preview",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "adminBillingRefundPreview",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/billing/refund"
+      },
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDBillingRefund",
+        "summary": "POST admin billing refund",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-billing-only",
+        "x-sesame-handler": "adminBillingRefund",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/billing/refund"
       }
     },
     "/v1/admin/users/{accountID}/devices/{deviceID}": {
@@ -6123,5 +6278,5 @@
     "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 151
+  "x-sesame-operation-count": 155
 }

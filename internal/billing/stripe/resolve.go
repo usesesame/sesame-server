@@ -3,6 +3,7 @@ package stripe
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -77,6 +78,9 @@ func (c *Client) ResolveEvent(ctx context.Context, event WebhookEvent) (billing.
 		}
 		if refund.Livemode != c.config.Live {
 			return billing.Event{}, errModeMismatch
+		}
+		if refund.Status == "failed" {
+			slog.Error("Sesame billing saw a refund fail at Stripe, so a person must refund it another way", "count", 1)
 		}
 		counts := refund.Status == "succeeded" || refund.Status == "pending" || refund.Status == "requires_action"
 		chargeID := idOf(refund.Charge)

@@ -42,6 +42,13 @@ type fakeSubscription struct {
 	CancelAtEnd   bool
 	LatestInvoice string
 	Price         string
+	StartDate     time.Time
+}
+
+type fakePaidInvoice struct {
+	ID     string
+	PaidAt time.Time
+	Amount int64
 }
 
 func metadataFor(account string) string {
@@ -99,11 +106,29 @@ type fakeStripe struct {
 	disputeStatus       map[string]string
 	missingPrice        atomic.Bool
 	db                  *sql.DB
+	countries           map[string]string
+	openSessions        map[string]bool
+	refundKeys          map[string]bool
+	refundedOutside     map[string]int64
+	noPayments          map[string]bool
+	splitPayments       map[string]bool
+	keyRefused          atomic.Bool
+	liveInvoices        atomic.Bool
+	badInvoiceNumbers   atomic.Bool
+	invoicesRefused     atomic.Bool
+	invoicesMissing     atomic.Bool
+	invoicesRevoked     atomic.Bool
+	invoicesGarbled     atomic.Bool
+	invoiceDelay        atomic.Int64
+	disputedIntents     map[string]bool
 	sessionOf           map[string]string
 	delay               time.Duration
 	refunded            []string
 	expired             []string
 	idempo              map[string]string
+	paid                map[string][]fakePaidInvoice
+	refundsDown         atomic.Bool
+	onCancel            func()
 }
 
 type recordedStripeRequest struct {
@@ -124,18 +149,95 @@ func newFakeStripe(t *testing.T) *fakeStripe {
 }
 
 func (f *fakeStripe) customerDetails() string {
-	return fmt.Sprintf(`"customer_details":{"email":%q,"name":%q,"address":{"line1":%q}},"payment_method_details":{"card":{"number":%q,"last4":"9995"}}`, canaryBillingEmail, canaryName, canaryAddress, canaryCardNumber)
+	return f.customerDetailsIn("LT")
+}
+
+func (f *fakeStripe) customerDetailsIn(country string) string {
+	return fmt.Sprintf(`"customer_details":{"email":%q,"name":%q,"address":{"line1":%q,"country":%q}},"payment_method_details":{"card":{"number":%q,"last4":"9995"}}`, canaryBillingEmail, canaryName, canaryAddress, country, canaryCardNumber)
+}
+
+func (f *fakeStripe) countryOf(session string) string {
+	if country, ok := f.countries[session]; ok {
+		return country
+	}
+	return "LT"
+}
+
+func (f *fakeStripe) setCountry(session, country string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.countries == nil {
+		f.countries = map[string]string{}
+	}
+	f.countries[session] = country
 }
 
 func (f *fakeStripe) subscriptionJSON(id string, sub *fakeSubscription) string {
-	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%q,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
-		id, sub.Status, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, sub.LatestInvoice, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
+	start := ""
+	if !sub.StartDate.IsZero() {
+		start = fmt.Sprintf(`"start_date":%d,`, sub.StartDate.Unix())
+	}
+	latest := `""`
+	if sub.LatestInvoice != "" {
+		latest = fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"status":"open","amount_paid":0,"currency":"eur","status_transitions":{},"customer_email":%q}`, sub.LatestInvoice, canaryBillingEmail)
+	}
+	for _, invoice := range f.paid[id] {
+		if invoice.ID == sub.LatestInvoice {
+			latest = fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"status":"paid","amount_paid":%d,"currency":"eur","status_transitions":{"paid_at":%d},"customer_email":%q}`, invoice.ID, invoice.Amount, invoice.PaidAt.Unix(), canaryBillingEmail)
+		}
+	}
+	return fmt.Sprintf(`{"id":%q,"object":"subscription","livemode":false,"status":%q,%s"customer":{"id":%q,"email":%q,"name":%q},"cancel_at_period_end":%t,"latest_invoice":%s,"metadata":%s,"items":{"data":[{"current_period_end":%d,"price":{"id":%q}}]},%s}`,
+		id, sub.Status, start, sub.Customer, canaryBillingEmail, canaryName, sub.CancelAtEnd, latest, metadataFor(sub.Account), sub.PeriodEnd.Unix(), priceOr(sub.Price), f.customerDetails())
+}
+
+func (f *fakeStripe) paidInvoicesJSON(subscription string) string {
+	items := make([]string, 0, len(f.paid[subscription]))
+	for index, invoice := range f.paid[subscription] {
+		number := fmt.Sprintf("FIC-%04d", index+1)
+		if f.badInvoiceNumbers.Load() {
+			number = "FIC <bad>"
+		}
+		items = append(items, fmt.Sprintf(`{"id":%q,"number":%q,"livemode":%t,"status":"paid","amount_due":%d,"amount_paid":%d,"currency":"eur","created":%d,"status_transitions":{"paid_at":%d},"customer_email":%q,"customer_name":%q,"customer_address":{"line1":%q},"payment_intent":"pi_for_%s","parent":{"subscription_details":{"subscription":%q}}}`, invoice.ID, number, f.liveInvoices.Load(), invoice.Amount, invoice.Amount, invoice.PaidAt.Unix(), invoice.PaidAt.Unix(), canaryBillingEmail, canaryName, canaryAddress, invoice.ID, subscription))
+	}
+	return `{"object":"list","has_more":false,"data":[` + strings.Join(items, ",") + `]}`
+}
+
+func (f *fakeStripe) addPaidInvoice(subscription, invoice string, paidAt time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paid == nil {
+		f.paid = map[string][]fakePaidInvoice{}
+	}
+	f.paid[subscription] = append(f.paid[subscription], fakePaidInvoice{ID: invoice, PaidAt: paidAt, Amount: 1000})
+	f.invoices[invoice] = subscription
+}
+
+func (f *fakeStripe) refundCount(intent string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, value := range f.refunded {
+		if value == intent {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodPost && request.URL.Path == "/v1/checkout/sessions" && f.checkoutGate != nil {
 		f.checkoutArrived.Add(1)
 		<-f.checkoutGate
+	}
+	if delay := time.Duration(f.invoiceDelay.Load()); request.Method == http.MethodGet && request.URL.Path == "/v1/invoices" && delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-request.Context().Done():
+			return
+		}
+	}
+	if request.Method == http.MethodDelete && f.onCancel != nil {
+		f.onCancel()
 	}
 	if f.hang.Load() && (request.Method == http.MethodDelete || strings.HasSuffix(request.URL.Path, "/expire")) {
 		<-request.Context().Done()
@@ -205,11 +307,26 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 	case request.Method == http.MethodPost && strings.HasSuffix(path, "/expire"):
 		f.expired = append(f.expired, strings.TrimSuffix(strings.TrimPrefix(path, "/v1/checkout/sessions/"), "/expire"))
 		f.write(response, 200, `{"status":"expired"}`)
+	case request.Method == http.MethodPost && path == "/v1/refunds" && f.refundsDown.Load():
+		f.write(response, 503, `{"error":{"type":"api_error"}}`)
+	case request.Method == http.MethodPost && path == "/v1/refunds" && f.refundKeys[request.Header.Get("Idempotency-Key")]:
+		f.write(response, 200, `{"id":"re_fake","status":"succeeded"}`)
 	case request.Method == http.MethodPost && path == "/v1/refunds":
+		if f.refundKeys == nil {
+			f.refundKeys = map[string]bool{}
+		}
+		f.refundKeys[request.Header.Get("Idempotency-Key")] = true
 		f.refunded = append(f.refunded, form.Get("payment_intent"))
 		f.write(response, 200, `{"id":"re_fake","status":"succeeded"}`)
 	case strings.HasPrefix(path, "/v1/checkout/sessions/"):
 		session, ok := f.sessions[id]
+		if !ok {
+			for subscription, auto := range f.sessionOf {
+				if auto == id {
+					session, ok = struct{ Subscription, Reference string }{subscription, f.subs[subscription].Account}, true
+				}
+			}
+		}
 		if !ok {
 			f.write(response, 404, `{"error":{"code":"resource_missing"}}`)
 			return
@@ -218,12 +335,26 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		if session.Subscription != "" {
 			subscription = fmt.Sprintf("%q", session.Subscription)
 		}
-		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"subscription":%s,"client_reference_id":%q,%s}`, id, subscription, session.Reference, f.customerDetails()))
+		status, details := "complete", f.customerDetailsIn(f.countryOf(id))
+		if f.openSessions[id] {
+			status, details = "open", `"customer_details":null`
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"checkout.session","livemode":false,"status":%q,"subscription":%s,"client_reference_id":%q,%s}`, id, status, subscription, session.Reference, details))
 	case strings.HasPrefix(path, "/v1/invoices/"):
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"invoice","livemode":false,"customer_email":%q,"parent":{"subscription_details":{"subscription":%q}}}`, id, canaryBillingEmail, f.invoices[id]))
 	case strings.HasPrefix(path, "/v1/charges/"):
 		charge := f.charges[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"charge","livemode":false,"payment_intent":%q,"amount_refunded":%d,"refunded":%t,"billing_details":{"email":%q,"name":%q},%s}`, id, charge.PaymentIntent, charge.Refunded, charge.Full, canaryBillingEmail, canaryName, f.customerDetails()))
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/") && f.keyRefused.Load():
+		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
+	case request.Method == http.MethodGet && strings.HasPrefix(path, "/v1/payment_intents/"):
+		refunded := f.refundedOutside[id]
+		for _, intent := range f.refunded {
+			if intent == id {
+				refunded = 1000
+			}
+		}
+		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"payment_intent","livemode":false,"latest_charge":{"id":"ch_for_%s","amount_refunded":%d,"disputed":%t,"billing_details":{"email":%q},%s}}`, id, id, refunded, f.disputedIntents[id], canaryBillingEmail, f.customerDetails()))
 	case strings.HasPrefix(path, "/v1/refunds/"):
 		refund := f.refunds[id]
 		f.write(response, 200, fmt.Sprintf(`{"id":%q,"object":"refund","livemode":false,"payment_intent":%q,"status":%q}`, id, refund.PaymentIntent, refund.Status))
@@ -249,7 +380,19 @@ func (f *fakeStripe) serve(response http.ResponseWriter, request *http.Request) 
 		f.write(response, 200, `{"object":"list","has_more":false,"data":[]}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices" && f.endlessInvoices.Load():
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","has_more":true,"data":[{"id":"in_page_%d","livemode":false,"status":"paid","status_transitions":{"paid_at":1},"parent":{"subscription_details":{"subscription":%q}}}]}`, len(f.requests), form.Get("subscription")))
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesMissing.Load():
+		f.write(response, 404, `{"error":{"type":"invalid_request_error","code":"resource_missing"}}`)
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesRevoked.Load():
+		f.write(response, 401, `{"error":{"type":"invalid_request_error"}}`)
+	case request.Method == http.MethodGet && path == "/v1/invoices" && form.Get("subscription") != "" && f.invoicesGarbled.Load():
+		f.write(response, 200, `{"data":[{"id":"in_garbled","amount_due":"ten"}]}`)
+	case request.Method == http.MethodGet && path == "/v1/invoices" && f.invoicesRefused.Load():
+		f.write(response, 403, `{"error":{"type":"invalid_request_error","code":"secret_key_required"}}`)
 	case request.Method == http.MethodGet && path == "/v1/invoices":
+		f.write(response, 200, f.paidInvoicesJSON(form.Get("subscription")))
+	case path == "/v1/invoice_payments" && f.splitPayments[form.Get("invoice")]:
+		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_a"}},{"invoice":%q,"status":"paid","payment":{"payment_intent":"pi_split_b"}}]}`, form.Get("invoice"), form.Get("invoice")))
+	case path == "/v1/invoice_payments" && f.noPayments[form.Get("invoice")]:
 		f.write(response, 200, `{"object":"list","data":[]}`)
 	case path == "/v1/invoice_payments" && form.Get("invoice") != "":
 		f.write(response, 200, fmt.Sprintf(`{"object":"list","data":[{"id":"inpay_fake","invoice":%q,"status":"paid","payment":{"type":"payment_intent","payment_intent":"pi_for_%s"}}]}`, form.Get("invoice"), form.Get("invoice")))
@@ -347,20 +490,21 @@ type billingEnv struct {
 	stripe  *fakeStripe
 	billing *billing.Store
 	client  *stripe.Client
+	started time.Time
 }
 
-func newBillingEnv(t *testing.T) *billingEnv {
+func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
 	t.Helper()
 	fake := newFakeStripe(t)
 	client := fake.client(t)
 	var store *billing.Store
-	env := newSyncHostEnv(t, func(config *Config) {
+	env := newSyncHostEnv(t, append([]func(*Config){func(config *Config) {
 		config.DeploymentProfile = DeploymentProfileProject
 		config.AdminStepUpTTL = time.Minute
 		store = billing.NewStore(config.Accounts.(*accounts.PostgresStore).DB(), "price_fictionalMonthly", "price_fictionalYearly")
 		config.Billing = store
 		config.Stripe = client
-	})
+	}}, options...)...)
 	env.api.config.Billing = store
 	env.api.config.BillingProvider = client
 	if _, err := env.db.ExecContext(context.Background(), `TRUNCATE sesame_billing_events, sesame_billing_pending_cancels, sesame_billing_checkouts, sesame_billing_prices`); err != nil {
@@ -374,7 +518,11 @@ func newBillingEnv(t *testing.T) *billingEnv {
 	clearBudgets()
 	t.Cleanup(clearBudgets)
 	fake.db = env.db
-	return &billingEnv{syncHostEnv: env, stripe: fake, billing: store, client: client}
+	var started time.Time
+	if err := env.db.QueryRowContext(context.Background(), `SELECT NOW()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	return &billingEnv{syncHostEnv: env, stripe: fake, billing: store, client: client, started: started}
 }
 
 func (e *billingEnv) webhook(eventID, eventType, objectKind, objectID string, extra string, at time.Time) *httptest.ResponseRecorder {
@@ -456,7 +604,12 @@ func (e *billingEnv) canUpload(account syncHostAccount) bool {
 
 func (e *billingEnv) subscribe(account syncHostAccount, session, subscription string) {
 	e.t.Helper()
-	started := e.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "monthly"})
+	e.subscribeAt(account, session, subscription, time.Time{})
+}
+
+func (e *billingEnv) subscribeAt(account syncHostAccount, session, subscription string, startDate time.Time) {
+	e.t.Helper()
+	started := e.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
 	if started.Code != http.StatusOK {
 		e.t.Fatalf("checkout = %d %s", started.Code, started.Body.String())
 	}
@@ -467,10 +620,13 @@ func (e *billingEnv) subscribe(account syncHostAccount, session, subscription st
 		e.t.Fatal(err)
 	}
 	checkout := body.URL[strings.LastIndex(body.URL, "/")+1:]
-	e.stripe.setSubscription(subscription, fakeSubscription{Status: "active", Account: account.id, Customer: "cus_" + strings.TrimPrefix(subscription, "sub_"), PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour), LatestInvoice: "in_" + strings.TrimPrefix(subscription, "sub_")})
+	e.stripe.setSubscription(subscription, fakeSubscription{Status: "active", Account: account.id, Customer: "cus_" + strings.TrimPrefix(subscription, "sub_"), PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour), LatestInvoice: "in_" + strings.TrimPrefix(subscription, "sub_"), StartDate: startDate})
 	e.stripe.mu.Lock()
 	e.stripe.invoices["in_"+strings.TrimPrefix(subscription, "sub_")] = subscription
 	e.stripe.mu.Unlock()
+	if !startDate.IsZero() {
+		e.stripe.addPaidInvoice(subscription, "in_"+strings.TrimPrefix(subscription, "sub_"), startDate.Add(5*time.Second))
+	}
 	e.stripe.completeCheckout(checkout, subscription)
 	if done := e.webhook("evt_done_"+subscription, "checkout.session.completed", "checkout.session", checkout, "", time.Now()); done.Code != http.StatusOK {
 		e.t.Fatalf("checkout webhook = %d %s", done.Code, done.Body.String())

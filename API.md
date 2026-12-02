@@ -517,11 +517,12 @@ Redemption is limited to 60 requests per client per minute; replies are limited
 to 12 per client per hour and 20 per link per hour.
 
 Account ticket list and detail responses carry `autoClosed`. It is `true` when
-the system closed the request after 14 days without activity; the 30-day reopen
-window is unchanged, and no email is sent for that close. Scheduled maintenance
-deletes a closed request and its linked email outbox rows 90 days after
-closure. Open, in-progress, and waiting requests are never deleted by
-retention, and a waiting request with recent activity is never closed
+the system closed the request, after 14 days without activity for a waiting
+request or 60 days without activity or a staff note for an open or in-progress
+one; the 30-day reopen window is unchanged, and no email is sent for that
+close. Scheduled maintenance deletes a closed request and its linked email
+outbox rows 90 days after closure. Open, in-progress, and waiting requests are
+never deleted by retention, and a request with recent activity is never closed
 automatically.
 
 Guest and signed-in intake returns the reference and, when SMTP is configured,
@@ -726,11 +727,28 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
 
 - `GET /v1/account/billing` is limited to 60 reads per client per minute, like
   the other account reads, and returns
-  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?}`
+  `{state:"none"|"active"|"payment_due"|"ended"|"incomplete"|"paused",interval?,currentPeriodEnd?,cancelAtPeriodEnd,graceEndsAt?,withdrawUntil?,withdrawnAt?,refundPending?}`
   for the signed-in account. `interval` is `monthly` or `yearly`. It carries
-  no provider id.
-- `POST /v1/account/billing/checkout` with `{interval:"monthly"|"yearly"}`
-  returns `{url}`, a Stripe Checkout address on `stripe.com`. It needs a
+  no provider id. `withdrawUntil` is the first instant the purchase can no
+  longer be withdrawn. It is the end of the 14th day after the purchase day in
+  Lithuanian time, and never less than 14 days after the purchase. It is left
+  out when Stripe has not reported the purchase time, when the first payment
+  never succeeded, and after a withdrawal. `withdrawnAt` and `refundPending`
+  appear once the purchase was withdrawn. `refusedAt` is described under the
+  checkout below.
+- `POST /v1/account/billing/checkout` with `{interval:"yearly"}`
+  returns `{url}`, a Stripe Checkout address on `stripe.com`. Sesame Sync is
+  sold only yearly, so any other interval answers
+  `400 billing_interval_not_offered` without calling Stripe. The session takes
+  cards only and always collects the billing address. The first event for the
+  subscription after its checkout session is complete binds it to the account
+  only if that address is in one of the 27 EU member states. Otherwise it is
+  cancelled and refunded through the pending cancel queue, and the account gets
+  nothing. For 30 days, while the plan is `none` or `ended` and no newer
+  checkout or subscription exists, `GET /v1/account/billing` reports
+  `refusedAt` and `refusalPending`, which stays true until the refund is made.
+  Events that arrive while the session is still open are ignored until it is
+  complete or expired. It needs a
   verified email, CSRF and the account origin, and it is rate limited per
   client and per account. It answers `409 billing_subscription_exists` while
   the account has a subscription that is not cancelled or expired, which
@@ -743,6 +761,18 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   customer portal session for the account's own customer, where the person
   changes plan, updates the card and reads invoices. It answers
   `404 billing_customer_not_found` before the first payment.
+- `POST /v1/account/billing/withdraw` with no body withdraws the current
+  purchase while `withdrawUntil` is in the future. It needs a session, CSRF
+  and the account origin, but not a verified email, and it is rate limited per
+  client and per account. Inside the account's billing lock it stores a
+  pending cancel that refunds every invoice of the subscription, records a
+  `billing_withdrawn` account event and queues the confirmation email in one
+  transaction, then asks Stripe to cancel and refund. If Stripe does not
+  answer, the billing maintenance loop retries until both are done. It answers
+  `202` with the state above, also when the purchase was already withdrawn,
+  `409 withdrawal_period_over` after the deadline and
+  `409 withdrawal_not_available` when there is nothing to withdraw. Sync ends
+  when Stripe confirms the cancel through the webhook.
 - `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
   no CSRF token, it refuses any request with an `Origin` header, and the body
   limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body
@@ -836,19 +866,91 @@ The admin session must have re-authenticated within the last five minutes.
 Sign-in and setup count as a fresh re-authentication. A missing or expired check returns
 `403 admin_step_up_required` and commits no change.
 
+- `GET /v1/admin/users?query=` finds an account by its full email address,
+  in any letter case, or by its full account id, and returns
+  `{users,total}` with at most that one account. Part of an email finds
+  nothing, and an empty `query` answers `400 user_search_required`, so the
+  console cannot list every account.
+- `POST /v1/admin/users/{accountID}/suspend` takes `{reason}`, one of
+  `abuse`, `account_takeover`, `payment_fraud`, `legal_order` or
+  `person_asked`. Any other reason answers `400 invalid_suspend_reason`, so
+  no free text reaches the audit log. `DELETE` on the same path unsuspends
+  and takes no reason.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is
-  `manual` or `billing`, and no provider reference is returned.
+  `manual`, `billing` or `refund`, and no provider reference is returned. A
+  `refund` licence keeps Sync after a refund from the console.
 - `POST /v1/admin/users/{accountID}/sync-licence` with `{expiresAt?}` grants
   the account a Sync licence by hand, or moves the end of the one it has, and
-  `DELETE` on the same path revokes that licence. Both need the `billing` or
+  `DELETE` on the same path revokes that licence and any `refund` licence. Both need the `billing` or
   `super` role and a fresh step-up, write `user.sync_licence.grant` or
   `user.sync_licence.end` to the audit chain in the same transaction, and
   answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
   out grants a licence with no end. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
+- `GET /v1/admin/users/{accountID}/billing` needs `users:read`, exists only
+  when billing is on, allows each admin 60 reads a minute and then answers
+  `429`, writes `user.billing.read` to the audit chain, and returns
+  `{billing:{plan,subscriptions,refusals,refunds,invoices,invoicesUnavailable,invoicesProblem?}}`.
+  `plan` has the fields of `GET /v1/account/billing` plus `status`,
+  `startedAt` and `firstFailureAt`. `subscriptions` and `refusals` are the ten
+  newest of this mode, each with whether its refund is still queued, and
+  `refunds` are the ten newest refunds made from the console, each with
+  whether it is still queued. `invoices` are
+  the five newest invoices of the current subscription and up to two more,
+  read from Stripe for each request and never stored. When they cannot be
+  read within four seconds, the stored facts are still returned with
+  `invoicesUnavailable:true` and `invoicesProblem` set to `unreachable`,
+  `key_refused`, `refused`, `other_mode` or `invalid`. The answer holds no card
+  data, billing email, name, address, subscription, customer, payment intent
+  or charge id.
+- `GET /v1/admin/users/{accountID}/billing/refund` needs `licences:write`
+  and returns
+  `{payment:{invoiceId,status,amountMinor,refundableMinor,currency,paidAt?,disputed,alreadyRefunded,refundablePayments},periodEnd?,withdrawn,canKeepSync}`
+  for the latest invoice of the account's current subscription, read from
+  Stripe, so the console can show the payment before anyone refunds it.
+- `POST /v1/admin/users/{accountID}/billing/refund` with
+  `{action:"refund_keep"|"refund_end",reason,invoiceId}` refunds the latest payment of
+  the account's current subscription. It exists only when billing is on, needs
+  the `licences:write` permission and a fresh step-up, and takes a `reason`
+  that is one of `withdrawal_by_message`, `service_problem`,
+  `charged_in_error` or `goodwill`, so no free text reaches the audit log.
+  Any other reason answers `400 invalid_refund_reason`. The
+  `invoiceId` must still be the latest invoice, or it answers
+  `409 refund_payment_changed`. It reads the latest invoice from Stripe,
+  then, inside the account's billing lock and one transaction, records the
+  refund, a pending cancel that cancels the subscription and refunds every
+  invoice paid since that payment, the `user.billing.refund` audit entry with
+  the action, reason code, amount and currency but no Stripe id, and the email to the person. With
+  `refund_keep` it also grants or extends a Sync licence of the source
+  `refund` until the end of the paid period, and never shortens it. With
+  `refund_end` it revokes a `refund` licence that an earlier refund kept. It
+  never changes a manual licence an admin granted. It then asks Stripe to cancel and
+  refund, and the billing maintenance loop retries until both are done. It
+  answers `200` with
+  `{refund:{action,amountMinor,currency,alreadyRefunded,refundPending,keepUntil?}}`.
+  A payment already covered by an earlier refund from the console answers
+  the same with `alreadyRefunded:true`, the action and amount of that refund,
+  and changes nothing. A payment that is still marked disputed is refused, and
+  Stripe keeps that mark after a dispute closes, so such a payment is refunded
+  in the Stripe dashboard. A partly
+  refunded payment is refunded for what is left, and `amountMinor` names that.
+  The audit entry also holds the time the refund starts from. A later withdrawal of any purchase on the account
+  revokes the `refund` licence too. An invoice paid in more than one part
+  answers `409 refund_split_payment` and is refunded in the Stripe dashboard. It answers
+  `404 billing_subscription_not_found` with no subscription,
+  `409 refund_nothing_paid` when the latest invoice paid nothing,
+  `409 refund_already_refunded` when Stripe shows it refunded,
+  `409 refund_disputed` while it is disputed, `409 refund_wrong_mode` for an
+  invoice of the other Stripe mode,
+  `409 refund_already_withdrawn` after a withdrawal,
+  `409 refund_no_paid_period` for `refund_keep` when the paid period has ended,
+  `503 billing_key_refused` when the Stripe key may not read invoices, invoice
+  payments or payment intents, and `503 billing_unavailable` when Stripe cannot
+  be read, and then nothing is recorded. The admin identity from `GET /v1/admin/auth/me` carries
+  `billing:true` when billing is on, so the console shows the action only then.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
   own admin session. Send exactly one of `password` or `code`; the code is a
   current six-digit TOTP value and is rejected if its time step was already
@@ -867,6 +969,33 @@ database transaction as the change. Requests are decoded with a small body
 limit and unknown-field rejection, and vault-shaped fields are rejected before
 route decoding.
 
+- `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
+  adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
+  counts only, counted as of the database's current time. It covers accounts,
+  verified accounts, new accounts in the last 30 days, accounts that signed in
+  on the website in the last 30 days, linked desktops, linked desktops seen in
+  the last 7 days, Sync vaults, and verified accounts with a live Sync
+  licence, judged by the same licence rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
+  a website session started in that time, which covers the session that email
+  verification starts. It also counts linked desktops by platform and by app
+  version, after trimming spaces. Only `linux`, `windows` and `macos`, and
+  versions shaped like `0.7.0`, are named. Any other value a desktop reports
+  is counted as `other`, the smallest known groups past the first seven are
+  folded into `other` too, and an empty value stays its own group. `days`
+  holds the rows of `sesame_daily_totals` from the Monday on or before the date
+  182 days ago. If the numbers cannot be read, the overview answers without
+  them and with `numbersUnavailable: true`.
+- After the maintenance pass at startup and after each hourly one, on its own
+  30 second budget, the server writes one row of `sesame_daily_totals` for the
+  UTC day that last ended by the database clock, unless that day already has a
+  row. The row is counted the same way as `numbers`, as of the end of that
+  day: accounts and vaults created before it ended, verified accounts with a
+  Sync licence that was live when it ended, desktops created before it ended
+  and not expired then, desktops among those seen in the 7 days before it
+  ended or since, sign-ins in the 30 days before it ended, and the new
+  accounts and tickets inside the day. Verification and the licence status
+  itself are read when the row is written. The row never changes later, and rows older
+  than two years are deleted.
 - `GET /v1/admin/system/health` returns a typed operational snapshot for
   `system:read`. It reports deployed version and commit, schema and database
   readiness, release pipeline and artifact delivery state, capped email outbox
@@ -879,9 +1008,10 @@ route decoding.
   `GET /v1/admin/support/{id}` or one report with
   `GET /v1/admin/diagnostics/{code}` writes a `user.read`, `ticket.read` or
   `diagnostics.read` audit entry naming the administrator and the target. A
-  user or ticket list without `query` writes a `user.list` or `ticket.list`
-  entry. A list with a non-empty `query` writes a `user.search` or
-  `ticket.search` entry with the page, the filters and a `termKey`, the first
+  ticket list without `query` writes a `ticket.list` entry. A user lookup
+  writes a `user.search` entry with a `termKey`, and a ticket list with a
+  non-empty `query` writes a `ticket.search` entry with the page, the filters
+  and a `termKey`. A `termKey` is the first
   32 hex characters of an HMAC-SHA256 of the trimmed lowercase term keyed with
   `SESAME_ADMIN_IP_PEPPER`, and never the term. A search entry is skipped when
   the same administrator wrote one with the same action, term key, page and
@@ -890,8 +1020,8 @@ route decoding.
   `503 admin_read_unavailable` and returns no data.
 - `GET /v1/admin/diagnostics/{code}` returns `{report}` for `diagnostics:read`,
   which `super` and `support` hold. The report carries `reportCode`, `tiedBy`
-  of `desktop`, `session` or `none`, the tied `accountId`, that account's
-  current `accountEmail` and the `deviceId` when there is one, `appVersion`,
+  of `desktop`, `session` or `none`, the tied `accountId` and the `deviceId`
+  when there is one, but no email address, `appVersion`,
   `platform`, `syncState`, `droppedLines`, `createdAt`, `expiresAt` and the
   stored `events`. Each event's `crashSite` is a decimal string so a browser
   keeps all 64 bits. An unknown, malformed or expired code returns

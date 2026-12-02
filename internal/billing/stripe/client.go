@@ -34,6 +34,12 @@ func (f failure) SafeDescription() string { return string(f) }
 
 var errModeMismatch error = failure("the Stripe object comes from the other mode")
 
+var ErrModeMismatch = errModeMismatch
+
+var errUnreadableAnswer error = failure("the Stripe answer could not be read")
+
+var ErrInvalidInvoice error = failure("the Stripe invoice is not valid")
+
 type APIError struct {
 	Status int
 	Code   string
@@ -45,6 +51,23 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) SafeDescription() string { return e.Error() }
+
+func APIStatus(err error) int {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status
+	}
+	return 0
+}
+
+func PermissionRefused(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
+}
+
+func (e *APIError) Permanent() bool {
+	return e.Status >= 400 && e.Status < 500 && e.Status != http.StatusTooManyRequests && e.Status != http.StatusConflict
+}
 
 type Client struct {
 	config Config
@@ -203,7 +226,7 @@ func (c *Client) call(ctx context.Context, method, path string, form url.Values,
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes {
-		return failure("the Stripe answer could not be read")
+		return errUnreadableAnswer
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		var failure struct {
@@ -224,7 +247,7 @@ func (c *Client) call(ctx context.Context, method, path string, form url.Values,
 		return &APIError{Status: response.StatusCode, Code: code, Param: param}
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return failure("the Stripe answer could not be read")
+		return errUnreadableAnswer
 	}
 	return nil
 }
@@ -267,24 +290,28 @@ func checkedURL(raw string) (string, error) {
 	return raw, nil
 }
 
+const checkoutFormat = "eu-yearly-card-1"
+
 func checkoutKey(accountID, interval, customerID, priceID string, generation int64, now time.Time) string {
-	digest := sha256.Sum256([]byte(accountID + "\x00" + interval + "\x00" + customerID + "\x00" + priceID + "\x00" + strconv.FormatInt(generation, 10) + "\x00" + now.UTC().Format("2006-01-02")))
+	digest := sha256.Sum256([]byte(checkoutFormat + "\x00" + accountID + "\x00" + interval + "\x00" + customerID + "\x00" + priceID + "\x00" + strconv.FormatInt(generation, 10) + "\x00" + now.UTC().Format("2006-01-02")))
 	return "sesame-checkout-" + hex.EncodeToString(digest[:])
 }
 
+var ErrIntervalNotOffered error = failure("Sesame Sync is not sold at this interval")
+
+func Offered(interval string) bool {
+	return interval == IntervalYearly
+}
+
 func (c *Client) CreateCheckoutSession(ctx context.Context, accountID, interval, customerID string, generation int64) (string, string, error) {
-	price := ""
-	switch interval {
-	case IntervalMonthly:
-		price = c.config.PriceMonthly
-	case IntervalYearly:
-		price = c.config.PriceYearly
-	default:
-		return "", "", failure("the billing interval must be monthly or yearly")
+	if !Offered(interval) {
+		return "", "", ErrIntervalNotOffered
 	}
+	price := c.config.PriceYearly
 	form := url.Values{}
 	form.Set("mode", "subscription")
-	form.Set("managed_payments[enabled]", "true")
+	form.Set("billing_address_collection", "required")
+	form.Set("payment_method_types[0]", "card")
 	form.Set("line_items[0][price]", price)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("client_reference_id", accountID)
@@ -342,6 +369,7 @@ type subscriptionObject struct {
 	Livemode          bool              `json:"livemode"`
 	Customer          json.RawMessage   `json:"customer"`
 	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+	StartDate         int64             `json:"start_date"`
 	LatestInvoice     json.RawMessage   `json:"latest_invoice"`
 	Metadata          map[string]string `json:"metadata"`
 	Items             struct {
@@ -366,6 +394,9 @@ func (c *Client) view(object subscriptionObject) (billing.SubscriptionView, erro
 		Status:            object.Status,
 		CancelAtPeriodEnd: object.CancelAtPeriodEnd,
 		LatestInvoiceID:   idOf(object.LatestInvoice),
+	}
+	if object.StartDate > 0 {
+		view.StartedAt = time.Unix(object.StartDate, 0).UTC()
 	}
 	if len(object.Items.Data) > 0 {
 		item := object.Items.Data[0]
@@ -424,6 +455,28 @@ func (c *Client) CancelSubscription(ctx context.Context, id string) (billing.Sub
 	return c.view(object)
 }
 
+func (c *Client) CheckoutCountry(ctx context.Context, sessionID string) (string, string, error) {
+	var session struct {
+		Livemode        bool   `json:"livemode"`
+		Status          string `json:"status"`
+		CustomerDetails struct {
+			Address struct {
+				Country string `json:"country"`
+			} `json:"address"`
+		} `json:"customer_details"`
+	}
+	if err := c.fetch(ctx, "/v1/checkout/sessions/", sessionID, nil, &session); err != nil {
+		if missing(err) {
+			return "", billing.SessionMissing, nil
+		}
+		return "", "", err
+	}
+	if session.Livemode != c.config.Live {
+		return "", "", errModeMismatch
+	}
+	return session.CustomerDetails.Address.Country, session.Status, nil
+}
+
 func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {
 	if err := validID(id); err != nil {
 		return err
@@ -437,6 +490,167 @@ func (c *Client) ExpireCheckoutSession(ctx context.Context, id string) error {
 		return nil
 	}
 	return err
+}
+
+func (c *Client) LatestInvoice(ctx context.Context, subscriptionID string) (billing.Invoice, error) {
+	if err := validID(subscriptionID); err != nil {
+		return billing.Invoice{}, err
+	}
+	var object struct {
+		Livemode bool `json:"livemode"`
+		Items    struct {
+			Data []struct {
+				CurrentPeriodEnd int64 `json:"current_period_end"`
+			} `json:"data"`
+		} `json:"items"`
+		LatestInvoice struct {
+			ID                string `json:"id"`
+			Livemode          bool   `json:"livemode"`
+			Status            string `json:"status"`
+			AmountPaid        int64  `json:"amount_paid"`
+			Currency          string `json:"currency"`
+			StatusTransitions struct {
+				PaidAt int64 `json:"paid_at"`
+			} `json:"status_transitions"`
+		} `json:"latest_invoice"`
+	}
+	query := url.Values{}
+	query.Set("expand[]", "latest_invoice")
+	if err := c.call(ctx, http.MethodGet, "/v1/subscriptions/"+subscriptionID, query, "", &object); err != nil {
+		if missing(err) {
+			return billing.Invoice{}, billing.ErrSubscriptionGone
+		}
+		return billing.Invoice{}, err
+	}
+	latest := object.LatestInvoice
+	if object.Livemode != c.config.Live || (latest.ID != "" && latest.Livemode != c.config.Live) {
+		return billing.Invoice{}, errModeMismatch
+	}
+	if latest.ID == "" {
+		return billing.Invoice{}, nil
+	}
+	if err := validID(latest.ID); err != nil {
+		return billing.Invoice{}, err
+	}
+	if !currencyPattern.MatchString(latest.Currency) {
+		return billing.Invoice{}, failure("the Stripe currency is not valid")
+	}
+	invoice := billing.Invoice{ID: latest.ID, Status: latest.Status, AmountPaid: latest.AmountPaid, Currency: latest.Currency}
+	if latest.StatusTransitions.PaidAt > 0 {
+		invoice.PaidAt = time.Unix(latest.StatusTransitions.PaidAt, 0).UTC()
+	}
+	if len(object.Items.Data) > 0 && object.Items.Data[0].CurrentPeriodEnd > 0 {
+		invoice.PeriodEnd = time.Unix(object.Items.Data[0].CurrentPeriodEnd, 0).UTC()
+	}
+	if invoice.Status != "paid" {
+		return invoice, nil
+	}
+	refunded, disputed, payments, err := c.invoiceCharge(ctx, latest.ID)
+	if err != nil {
+		return billing.Invoice{}, err
+	}
+	invoice.RefundedMinor = refunded
+	invoice.Disputed = disputed
+	invoice.RefundablePayments = payments
+	return invoice, nil
+}
+
+func (c *Client) invoiceCharge(ctx context.Context, invoiceID string) (int64, bool, int, error) {
+	query := url.Values{}
+	query.Set("invoice", invoiceID)
+	query.Set("limit", "10")
+	var payments struct {
+		Data []struct {
+			Status  string `json:"status"`
+			Payment struct {
+				PaymentIntent json.RawMessage `json:"payment_intent"`
+			} `json:"payment"`
+		} `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/invoice_payments", query, "", &payments); err != nil {
+		return 0, false, 0, err
+	}
+	var refunded int64
+	disputed := false
+	count := 0
+	for _, payment := range payments.Data {
+		intent := idOf(payment.Payment.PaymentIntent)
+		if payment.Status != "paid" || intent == "" {
+			continue
+		}
+		var object struct {
+			Livemode     bool `json:"livemode"`
+			LatestCharge struct {
+				AmountRefunded int64 `json:"amount_refunded"`
+				Disputed       bool  `json:"disputed"`
+			} `json:"latest_charge"`
+		}
+		expand := url.Values{}
+		expand.Set("expand[]", "latest_charge")
+		if err := c.fetch(ctx, "/v1/payment_intents/", intent, expand, &object); err != nil {
+			return 0, false, 0, err
+		}
+		if object.Livemode != c.config.Live {
+			return 0, false, 0, errModeMismatch
+		}
+		refunded += object.LatestCharge.AmountRefunded
+		disputed = disputed || object.LatestCharge.Disputed
+		count++
+	}
+	return refunded, disputed, count, nil
+}
+
+const adminInvoiceCount = 5
+
+func (c *Client) RecentInvoices(ctx context.Context, subscriptionID string) ([]billing.InvoiceSummary, error) {
+	if err := validID(subscriptionID); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("subscription", subscriptionID)
+	query.Set("limit", strconv.Itoa(adminInvoiceCount))
+	var page struct {
+		Data []struct {
+			ID                string `json:"id"`
+			Number            string `json:"number"`
+			Livemode          bool   `json:"livemode"`
+			Status            string `json:"status"`
+			AmountDue         int64  `json:"amount_due"`
+			AmountPaid        int64  `json:"amount_paid"`
+			Currency          string `json:"currency"`
+			Created           int64  `json:"created"`
+			StatusTransitions struct {
+				PaidAt int64 `json:"paid_at"`
+			} `json:"status_transitions"`
+		} `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/invoices", query, "", &page); err != nil {
+		if errors.Is(err, errUnreadableAnswer) {
+			return nil, ErrInvalidInvoice
+		}
+		return nil, err
+	}
+	invoices := make([]billing.InvoiceSummary, 0, len(page.Data))
+	for _, item := range page.Data {
+		if item.Livemode != c.config.Live {
+			return nil, errModeMismatch
+		}
+		if err := validID(item.ID); err != nil {
+			return nil, ErrInvalidInvoice
+		}
+		if !currencyPattern.MatchString(item.Currency) || !invoiceNumberPattern.MatchString(item.Number) || !invoiceStatusPattern.MatchString(item.Status) {
+			return nil, ErrInvalidInvoice
+		}
+		invoice := billing.InvoiceSummary{ID: item.ID, Number: item.Number, Status: item.Status, AmountDue: item.AmountDue, AmountPaid: item.AmountPaid, Currency: item.Currency, Created: time.Unix(item.Created, 0).UTC()}
+		if item.StatusTransitions.PaidAt > 0 {
+			invoice.PaidAt = time.Unix(item.StatusTransitions.PaidAt, 0).UTC()
+		}
+		invoices = append(invoices, invoice)
+		if len(invoices) == adminInvoiceCount {
+			break
+		}
+	}
+	return invoices, nil
 }
 
 func (c *Client) RefundLatestPayment(ctx context.Context, subscriptionID string) error {

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 type loginNetwork struct {
 	env    *preHijackEnv
 	prefix string
+	used   []string
 }
 
 func newLoginNetwork(t *testing.T, env *preHijackEnv) *loginNetwork {
@@ -29,11 +29,12 @@ func (n *loginNetwork) address(subnet int, host int) string {
 }
 
 func (n *loginNetwork) forgetClientLimits() {
-	_, _ = n.env.db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "login:"+n.prefix+"%")
+	_ = forgetClientRateLimits(n.env.db, "", n.used...)
 }
 
 func (n *loginNetwork) login(t *testing.T, remoteAddr, email, password string) *httptest.ResponseRecorder {
 	t.Helper()
+	n.used = append(n.used, remoteAddr)
 	n.forgetClientLimits()
 	encoded, err := json.Marshal(map[string]any{"email": email, "password": password})
 	if err != nil {

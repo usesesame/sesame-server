@@ -91,7 +91,7 @@ func newPreHijackEnv(t *testing.T) *preHijackEnv {
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})
 	t.Cleanup(func() {
-		if _, err := env.db.ExecContext(context.Background(), `DELETE FROM sesame_rate_limits WHERE key LIKE $1`, "%"+env.ipPrefix+"%"); err != nil {
+		if err := forgetClientRateLimits(env.db, "", numberedAddresses(env.ipPrefix, atomic.LoadInt64(&env.ipCounter))...); err != nil {
 			t.Error(err)
 		}
 	})

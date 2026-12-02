@@ -17,6 +17,7 @@
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
   import Icon from '../lib/Icon.svelte'
+  import WithdrawPurchase from '../lib/WithdrawPurchase.svelte'
 
   export let account: Account | null
   export let authState: AuthState = { state: 'loading' }
@@ -34,7 +35,6 @@
   let actionError = ''
   let busy = false
   let verifyRequired = false
-  let interval: BillingInterval = 'monthly'
   let confirming = returning
   let slow = false
   let confirmed = false
@@ -43,8 +43,7 @@
 
   $: notFound = available === false || missing
   $: mustVerify = Boolean(account && (!account.emailVerified || verifyRequired))
-  $: intervals = prices ? (['monthly', 'yearly'] as const).filter((value) => Boolean(value === 'monthly' ? prices?.monthly : prices?.yearly)) : []
-  $: if (intervals.length > 0 && !intervals.includes(interval)) interval = intervals[0]
+  $: yearlyPrice = prices?.yearly ? priceFor('yearly') : ''
   $: if (available === true && account && !started) { started = true; void load() }
 
   onDestroy(() => { if (timer) window.clearTimeout(timer) })
@@ -65,10 +64,10 @@
   function applyState(state: BillingState) {
     plan = state
     if (!confirming) return
-    if (state.state === 'active' || state.state === 'payment_due') {
+    if (state.state === 'active' || state.state === 'payment_due' || state.refusedAt) {
       confirming = false
       slow = false
-      confirmed = state.state === 'active'
+      confirmed = state.state === 'active' && !state.refusedAt
       loadError = ''
       window.history.replaceState(window.history.state, '', '/account/billing')
       return
@@ -105,7 +104,7 @@
     if (busy) return
     busy = true; actionError = ''
     try {
-      const address = await startCheckout(interval)
+      const address = await startCheckout('yearly')
       openAddress(address)
     } catch (reason) {
       refuse(reason)
@@ -146,6 +145,11 @@
 
   function intervalName(value?: BillingInterval) {
     return value === 'yearly' ? 'Paid yearly' : value === 'monthly' ? 'Paid monthly' : 'Sesame Sync'
+  }
+
+  function changed(state: BillingState, message = '') {
+    plan = state
+    actionError = message
   }
 
   function priceFor(value: BillingInterval) {
@@ -189,6 +193,12 @@
       </Notice>
     {:else if !plan}
       <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your plan</p></div>
+    {:else if plan.withdrawnAt && plan.state !== 'ended' && plan.state !== 'none'}
+      <section class="group" aria-labelledby="billing-withdrawn-title">
+        <h2 class="section-title" id="billing-withdrawn-title">Withdrawal received</h2>
+        <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}, and your Sesame Sync plan ends.</p>
+        <p class="group-note">{plan.refundPending ? 'The refund to the card you paid with is on its way. Sesame keeps sending it until Stripe confirms it, so you do not need to do anything.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
+      </section>
     {:else if plan.state === 'active'}
       <section class="group" aria-labelledby="billing-plan-title">
         <h2 class="section-title" id="billing-plan-title">Your plan</h2>
@@ -206,6 +216,7 @@
           <p class="field-hint">This opens Stripe, where you can change the plan or the card, cancel, and read invoices.</p>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'payment_due'}
       <section class="group" aria-labelledby="billing-due-title">
@@ -217,6 +228,7 @@
           <div class="button-row"><button class="button" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Update payment method'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'incomplete'}
       <section class="group" aria-labelledby="billing-incomplete-title">
@@ -239,35 +251,35 @@
           <div class="button-row"><a class="button" href="/support/request">Ask support</a><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else}
       <section class="group" aria-labelledby="billing-start-title">
         <h2 class="section-title" id="billing-start-title">{plan.state === 'ended' ? 'Your plan has ended' : 'Sesame Sync'}</h2>
-        {#if plan.state === 'ended'}
+        {#if plan.refusedAt}
+          <Notice kind="warn" title={plan.refusalPending ? 'Your payment is being refunded.' : 'Your payment was refunded.'} body={plan.refusalPending ? 'Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment is being refunded to your card. Sesame keeps sending the refund until Stripe confirms it.' : 'Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment was refunded to your card. It can take up to 10 days to show.'} />
+        {/if}
+        {#if plan.state === 'ended' && plan.withdrawnAt}
+          <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
+          <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
+        {:else if plan.state === 'ended'}
           <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
         {:else}
           <p class="group-note">Sesame Sync keeps your encrypted vault the same on every device you approve.</p>
         {/if}
         {#if mustVerify}
           <p class="group-note">Verify your email address before you start a plan. <a href="/account">Send the verification email from Overview</a>.</p>
-        {:else if intervals.length === 0}
-          <p class="group-note">The prices could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>
+        {:else if !yearlyPrice}
+          <p class="group-note">The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>
         {:else}
-          <fieldset class="choice-rows">
-            <legend class="choice-legend">How often to pay</legend>
-            {#each intervals as option (option)}
-              <label class="check-row choice-row">
-                <input class="check-input" type="radio" name="billing-interval" value={option} bind:group={interval} disabled={busy} />
-                <span class="check-box check-round" aria-hidden="true"></span>
-                <span class="choice-name">{option === 'monthly' ? 'Monthly' : 'Yearly'}</span>
-                <span class="choice-price">{priceFor(option)}</span>
-              </label>
-            {/each}
-          </fieldset>
-          <p class="group-note">Stripe takes the payment and is the seller. Sesame never sees your card details.</p>
+          <dl class="spec-rows">
+            <div><dt>Price</dt><dd>{yearlyPrice}</dd></div>
+          </dl>
+          <p class="group-note">Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.</p>
           <div class="button-row"><button class="button" type="button" on:click={checkout} disabled={busy}>{busy ? 'Opening Stripe…' : plan.state === 'ended' ? 'Start Sync again' : 'Continue to payment'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
+        {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {/if}
   {:else}

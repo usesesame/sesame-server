@@ -308,7 +308,7 @@
                 {/each}
               </div>
               {#if selectedTicket.status === 'closed'}
-                <p class="support-closed-note">{selectedTicket.autoClosed ? 'This request closed automatically after 14 days without a reply. You can reopen it for 30 days, then start a new request if the problem returned.' : 'This request is closed. You can reopen it for 30 days, then start a new request if the problem returned.'}</p>
+                <p class="support-closed-note">{selectedTicket.autoClosed ? 'This request closed automatically after it had no activity for a while. You can reopen it for 30 days, then start a new request if the problem returned.' : 'This request is closed. You can reopen it for 30 days, then start a new request if the problem returned.'}</p>
               {:else}
                 <form class="support-reply" on:submit|preventDefault={sendReply}>
                   <label>Add a follow-up<textarea bind:value={reply} required minlength="2" maxlength="4000" rows="4" aria-describedby="support-reply-safety" aria-invalid={replySecretSignal ? 'true' : undefined}></textarea></label>

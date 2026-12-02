@@ -40,7 +40,8 @@ function mockApp(me: AdminAccount, detail: () => User) {
 async function openUser() {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
-  await fireEvent.click(await screen.findByText('tester@example.invalid'))
+  await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 3, name: 'Sync licences' })
   return document.querySelector('aside.detail') as HTMLElement
 }
@@ -134,7 +135,7 @@ test('End Sync asks first and then ends the manual licence', async () => {
   await fireEvent.click(within(rowFor(detail, 'Manual')).getByRole('button', { name: 'End Sync' }))
   expect(api.mutate).not.toHaveBeenCalled()
   const confirm = within(detail).getByRole('group', { name: 'Confirm the change' })
-  expect(confirm.textContent).toContain('End the manual Sync licence for tester@example.invalid?')
+  expect(confirm.textContent).toContain('End the Sync licences granted by hand or kept after a refund for tester@example.invalid?')
   await fireEvent.click(within(confirm).getByRole('button', { name: 'End Sync' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'DELETE', undefined)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()

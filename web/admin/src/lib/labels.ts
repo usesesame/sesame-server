@@ -63,3 +63,28 @@ export function releaseAudience(release: Pick<Release, 'platform' | 'channel'>):
 export function formatCount(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
+
+export const SUSPEND_REASON_LABELS: Record<string, string> = {
+  abuse: 'Abuse of the service',
+  account_takeover: 'Account looks taken over',
+  payment_fraud: 'Payment fraud',
+  legal_order: 'Legal order',
+  person_asked: 'The person asked',
+}
+
+const zeroDecimalCurrencies = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
+const threeDecimalCurrencies = new Set(['bhd', 'jod', 'kwd', 'omr', 'tnd'])
+
+export function formatMinorAmount(amount: number, currency: string): string {
+  const code = currency.toUpperCase()
+  const digits = zeroDecimalCurrencies.has(currency) ? 0 : threeDecimalCurrencies.has(currency) ? 3 : 2
+  const whole = String(Math.trunc(amount)).padStart(digits + 1, '0')
+  return digits === 0 ? `${whole} ${code}` : `${whole.slice(0, -digits)}.${whole.slice(-digits)} ${code}`
+}
+
+export const REFUND_REASON_LABELS: Record<string, string> = {
+  withdrawal_by_message: 'Asked to withdraw by message',
+  service_problem: 'Sync did not work for them',
+  charged_in_error: 'Charged by mistake',
+  goodwill: 'Goodwill',
+}

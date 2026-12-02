@@ -70,7 +70,7 @@ func TestAdminSignInDuringAnOutageIsNotAWrongPassword(t *testing.T) {
 		if entry := service.limits.attempts["admin-login:"+adminstore.HashIP(email, service.config.AdminIPPepper)]; entry == nil || len(entry.attempts) != 1 {
 			t.Fatalf("the per-email admin sign-in limit was not spent for %s", email)
 		}
-		if entry := service.limits.attempts["admin-login-peer:"+service.clientLimitKey(request)]; entry == nil || len(entry.attempts) != len(answers) {
+		if entry := service.limits.attempts[clientBudgetKey("admin-login-peer", service.clientLimitKey(request), service.config.AdminIPPepper)]; entry == nil || len(entry.attempts) != len(answers) {
 			t.Fatalf("the peer admin sign-in limit was not spent for %s", email)
 		}
 	}

@@ -64,26 +64,25 @@ function open(options: { account?: Account; available?: boolean | null; path?: s
 const none: BillingState = { state: 'none', cancelAtPeriodEnd: false }
 const active: BillingState = { state: 'active', interval: 'yearly', currentPeriodEnd: '2027-01-15T09:00:00Z', cancelAtPeriodEnd: false }
 
-test('with no plan it explains Sync, shows both prices from the server, names Stripe as the seller and has one primary action', async () => {
+test('with no plan it explains Sync, shows only the yearly price from the server, says who it is sold to and has one primary action', async () => {
   serve(none)
   open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Sesame Sync' })).toBeTruthy()
   expect(screen.getByText('Sesame Sync keeps your encrypted vault the same on every device you approve.')).toBeTruthy()
-  expect(screen.getByText(`${sek(12.5)} a month`)).toBeTruthy()
   expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
-  expect(screen.getByText('Stripe takes the payment and is the seller. Sesame never sees your card details.')).toBeTruthy()
-  expect((screen.getByRole('radio', { name: /Monthly/ }) as HTMLInputElement).checked).toBe(true)
+  expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
+  expect(screen.getByText('Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.')).toBeTruthy()
+  expect(screen.queryByRole('radio')).toBeNull()
   const buttons = screen.getAllByRole('button')
   expect(buttons.map((button) => button.textContent)).toEqual(['Continue to payment'])
   expect(buttons[0].className).toBe('button')
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-test('starting checkout sends the chosen interval and sends the browser to the Stripe address the server returned', async () => {
+test('starting checkout asks for the yearly price and sends the browser to the Stripe address the server returned', async () => {
   serve(none, { 'POST /v1/account/billing/checkout': () => json(200, { url: 'https://checkout.stripe.com/c/pay/cs_test_fictional0004' }) })
   const openAddress = open()
-  await fireEvent.click(await screen.findByRole('radio', { name: /Yearly/ }))
-  await fireEvent.click(screen.getByRole('button', { name: 'Continue to payment' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0004'))
   expect(requests.find((request) => request.path === '/v1/account/billing/checkout')?.body).toBe(JSON.stringify({ interval: 'yearly' }))
 })
@@ -99,16 +98,22 @@ test('a checkout address that is not https on stripe.com is never opened', async
   }
 })
 
-test('prices come only from the plans response, so a missing price offers no checkout', async () => {
-  serve(none, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '12.50', currency: 'SEK' }] }) })
+test('the price comes only from the plans response, so a missing yearly price offers no checkout', async () => {
+  for (const reply of [() => json(200, { plans: [{ id: 'sync', price: '12.50', currency: 'SEK' }] }), () => json(503, { error: { code: 'unavailable', message: 'x' } })]) {
+    serve(none, { 'GET /v1/plans': reply })
+    open()
+    expect(await screen.findByText('The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.')).toBeTruthy()
+    expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+    cleanup()
+  }
+})
+
+test('a refusal of an interval no longer sold asks for a reload', async () => {
+  serve(none, { 'POST /v1/account/billing/checkout': () => json(400, { error: { code: 'billing_interval_not_offered', message: 'Sesame Sync is sold yearly.' } }) })
   open()
-  expect(await screen.findByText(`${sek(12.5)} a month`)).toBeTruthy()
-  expect(screen.queryByRole('radio', { name: /Yearly/ })).toBeNull()
-  cleanup()
-  serve(none, { 'GET /v1/plans': () => json(503, { error: { code: 'unavailable', message: 'x' } }) })
-  open()
-  expect(await screen.findByText('The prices could not be loaded, so a plan cannot be started right now. Reload the page to try again.')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Sesame Sync is now sold yearly only, so nothing was started. Reload the page to start a yearly plan.')
 })
 
 test('an unverified email gets a link to verify it first and no checkout', async () => {
@@ -175,7 +180,7 @@ test('an ended plan says the vault is not affected and offers to start again', a
   const openAddress = open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Your plan has ended' })).toBeTruthy()
   expect(screen.getByText('The vault on your devices is not affected, and you can start Sync again below.')).toBeTruthy()
-  expect(screen.getByText(`${sek(12.5)} a month`)).toBeTruthy()
+  expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Start Sync again' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0008'))
 })
@@ -315,4 +320,121 @@ test('a paused plan says Sync is off and points to support instead of offering t
   expect(screen.getByRole('link', { name: 'Ask support' }).getAttribute('href')).toBe('/support/request')
   await fireEvent.click(screen.getByRole('button', { name: 'Manage plan and invoices' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0012'))
+})
+
+const withdrawable: BillingState = { ...active, withdrawUntil: '2026-12-15T22:00:00Z' }
+const lastMinute = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeStyle: 'short' }).format(new Date('2026-12-15T21:59:00Z'))
+
+test('a purchase inside the 14 days offers a withdrawal under the one primary action and names the last minute', async () => {
+  serve(withdrawable)
+  open()
+  expect(await screen.findByText('Withdraw within 14 days')).toBeTruthy()
+  expect(screen.getByText(`You can withdraw from this purchase until ${lastMinute} and get back everything you paid.`)).toBeTruthy()
+  const buttons = screen.getAllByRole('button')
+  expect(buttons.map((button) => button.textContent)).toEqual(['Manage plan and invoices', 'Withdraw from this purchase'])
+  expect(buttons.filter((button) => button.className === 'button')).toHaveLength(1)
+})
+
+test('withdrawing asks once, can be kept, and then shows the withdrawal and its refund', async () => {
+  let state: BillingState = withdrawable
+  serve(() => json(200, state), {
+    'POST /v1/account/billing/withdraw': () => {
+      state = { ...active, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: false }
+      return json(202, state)
+    },
+  })
+  open()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Withdraw from this purchase' }))
+  expect(screen.getByText('Withdraw and get everything you paid back?')).toBeTruthy()
+  expect(screen.getByText('Your Sesame Sync plan ends now, and your synced vault stays available to download.')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Keep the plan' }))
+  expect(requests.some((request) => request.path === '/v1/account/billing/withdraw')).toBe(false)
+  await fireEvent.click(screen.getByRole('button', { name: 'Withdraw from this purchase' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+  expect(await screen.findByRole('heading', { level: 2, name: 'Withdrawal received' })).toBeTruthy()
+  expect(screen.getByText(`You withdrew from this purchase on ${longDate('2026-12-03T10:00:00Z')}, and your Sesame Sync plan ends.`)).toBeTruthy()
+  expect(screen.getByText('The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Manage plan and invoices' })).toBeNull()
+  expect(requests.filter((request) => request.method === 'POST' && request.path === '/v1/account/billing/withdraw')).toHaveLength(1)
+})
+
+test('a refund still waiting on Stripe says it is on its way', async () => {
+  serve({ ...active, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: true })
+  open()
+  expect(await screen.findByText('The refund to the card you paid with is on its way. Sesame keeps sending it until Stripe confirms it, so you do not need to do anything.')).toBeTruthy()
+})
+
+test('a withdrawal refused because the 14 days ended explains it and shows the plan without the offer', async () => {
+  let state: BillingState = withdrawable
+  serve(() => json(200, state), {
+    'POST /v1/account/billing/withdraw': () => {
+      state = active
+      return json(409, { error: { code: 'withdrawal_period_over', message: 'The 14 days to withdraw from this purchase are over.' } })
+    },
+  })
+  open()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Withdraw from this purchase' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+  await waitFor(() => {
+    expect(screen.queryByText('Withdraw within 14 days')).toBeNull()
+    expect(screen.queryByText(/^Withdraw and get/)).toBeNull()
+  })
+  expect(screen.getByRole('alert').textContent).toContain('The 14 days to withdraw from this purchase are over, so nothing was changed.')
+  expect(screen.getByRole('button', { name: 'Manage plan and invoices' })).toBeTruthy()
+})
+
+test('a withdrawal that fails for another reason keeps the question open and says why', async () => {
+  serve(withdrawable, { 'POST /v1/account/billing/withdraw': () => json(503, { error: { code: 'billing_unavailable', message: 'x' } }) })
+  open()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Withdraw from this purchase' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Billing is not available right now. Try again in a few minutes.')
+  expect(screen.getByRole('button', { name: 'Withdraw' })).toBeTruthy()
+})
+
+test('no offer appears without a deadline from the server, and an unverified email can still withdraw', async () => {
+  serve(active)
+  open()
+  expect(await screen.findByRole('button', { name: 'Manage plan and invoices' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Withdraw from this purchase' })).toBeNull()
+  cleanup()
+  serve(withdrawable)
+  open({ account: unverified })
+  expect(await screen.findByRole('button', { name: 'Withdraw from this purchase' })).toBeTruthy()
+})
+
+test('a purchase cancelled at once can still be withdrawn, and an ended withdrawal says so', async () => {
+  serve({ state: 'ended', interval: 'yearly', cancelAtPeriodEnd: false, withdrawUntil: '2026-12-15T22:00:00Z' })
+  open()
+  expect(await screen.findByRole('button', { name: 'Withdraw from this purchase' })).toBeTruthy()
+  cleanup()
+  serve({ state: 'ended', interval: 'yearly', cancelAtPeriodEnd: false, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: false })
+  open()
+  expect(await screen.findByText(`You withdrew from this purchase on ${longDate('2026-12-03T10:00:00Z')}. The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.`)).toBeTruthy()
+})
+
+test('a paused purchase inside the 14 days can be withdrawn, and a withdrawn paused plan says so', async () => {
+  serve({ state: 'paused', interval: 'yearly', cancelAtPeriodEnd: false, withdrawUntil: '2026-12-15T22:00:00Z' })
+  open()
+  expect(await screen.findByRole('button', { name: 'Withdraw from this purchase' })).toBeTruthy()
+  cleanup()
+  serve({ state: 'paused', interval: 'yearly', cancelAtPeriodEnd: false, withdrawnAt: '2026-12-03T10:00:00Z', refundPending: true })
+  open()
+  expect(await screen.findByRole('heading', { level: 2, name: 'Withdrawal received' })).toBeTruthy()
+})
+
+test('a purchase refused for a billing address outside the EU says it was refunded and stops waiting for Stripe', async () => {
+  serve({ state: 'none', cancelAtPeriodEnd: false, refusedAt: '2026-12-03T10:00:00Z' })
+  open({ path: '/account/billing?checkout=complete' })
+  expect(await screen.findByText('Your payment was refunded.')).toBeTruthy()
+  expect(screen.getByText('Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment was refunded to your card. It can take up to 10 days to show.')).toBeTruthy()
+  expect(screen.queryByText('We are confirming your payment with Stripe.')).toBeNull()
+  expect(screen.queryByText('Your Sesame Sync plan is active.')).toBeNull()
+})
+
+test('a refused purchase whose refund still waits says it is being refunded', async () => {
+  serve({ state: 'ended', interval: 'yearly', cancelAtPeriodEnd: false, refusedAt: '2026-12-03T10:00:00Z', refusalPending: true })
+  open()
+  expect(await screen.findByText('Your payment is being refunded.')).toBeTruthy()
+  expect(screen.getByText('Sesame Sync is sold only to people whose billing address is in an EU country, so your recent payment is being refunded to your card. Sesame keeps sending the refund until Stripe confirms it.')).toBeTruthy()
 })
