@@ -14,12 +14,14 @@ const (
 )
 
 var (
-	keyPattern      = regexp.MustCompile(`^(sk|rk)_(test|live)_[A-Za-z0-9]{1,250}$`)
-	webhookPattern  = regexp.MustCompile(`^whsec_[A-Za-z0-9]{1,250}$`)
-	pricePattern    = regexp.MustCompile(`^price_[A-Za-z0-9]{1,250}$`)
-	idPattern       = regexp.MustCompile(`^[A-Za-z0-9_]{1,255}$`)
-	paramPattern    = regexp.MustCompile(`^[A-Za-z0-9_\[\]]{1,128}$`)
-	currencyPattern = regexp.MustCompile(`^[a-z]{3}$`)
+	keyPattern           = regexp.MustCompile(`^(sk|rk)_(test|live)_[A-Za-z0-9]{1,250}$`)
+	webhookPattern       = regexp.MustCompile(`^whsec_[A-Za-z0-9]{1,250}$`)
+	pricePattern         = regexp.MustCompile(`^price_[A-Za-z0-9]{1,250}$`)
+	idPattern            = regexp.MustCompile(`^[A-Za-z0-9_]{1,255}$`)
+	paramPattern         = regexp.MustCompile(`^[A-Za-z0-9_\[\]]{1,128}$`)
+	currencyPattern      = regexp.MustCompile(`^[a-z]{3}$`)
+	invoiceNumberPattern = regexp.MustCompile(`^[A-Za-z0-9-]{0,64}$`)
+	invoiceStatusPattern = regexp.MustCompile(`^(draft|open|paid|uncollectible|void)$`)
 )
 
 type Config struct {

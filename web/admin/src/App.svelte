@@ -5,6 +5,7 @@
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
+  import BillingFacts from './lib/BillingFacts.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
   import { REFUND_REASON_LABELS, REGISTRATION_LABELS, SUSPEND_REASON_LABELS, auditActor, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
@@ -25,6 +26,7 @@
   let refundReason = ''
   let refundPreview: RefundPreview | null = null
   let refundPreviewError = ''
+  let billingRefresh = 0
   let loading = true
   let page: Page = 'overview'
   let error = ''
@@ -509,6 +511,7 @@
       const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: refundAction, reason: refundReason, invoiceId: refundPreview.payment.invoiceId })
       cancelPending()
       showNotice(refundSentence(answer.refund))
+      billingRefresh += 1
       await inspectUser(id)
     } catch (reason) {
       showError(reason)
@@ -881,6 +884,9 @@
                 <div><dt>First response SLA</dt><dd class:overdue={selectedTicket.slaBreached}>{selectedTicket.firstResponseAt ? 'Met' : selectedTicket.slaBreached ? 'Overdue' : `Due ${date(selectedTicket.slaDueAt)}`}</dd></div>
                 {#if selectedTicket.queuePosition}<div><dt>Queue position</dt><dd>{selectedTicket.queuePosition}</dd></div>{/if}
               </dl>
+              {#if projectProfile && billingConfigured && canUsers && selectedTicket.category === 'billing' && selectedTicket.accountId}
+                <BillingFacts accountId={selectedTicket.accountId} heading="Billing for this account" />
+              {/if}
               {#if canSupport}
                 <div class="action-grid">
                   <select aria-label="Ticket status" value={selectedTicket.status} onchange={(event) => setTicketStatus(event.currentTarget.value as TicketStatus)}>
@@ -1015,6 +1021,7 @@
                 <div class="action-grid"><button onclick={() => { pending = 'licence-grant' }} disabled={busy}>Grant Sync</button></div>
               {/if}
             {/if}
+            {#if projectProfile && billingConfigured}<BillingFacts accountId={selectedUser.id} refresh={billingRefresh} />{/if}
             {#if canWriteLicences && projectProfile && billingConfigured}
               <h3>Refund</h3>
               {#if pending === 'refund' && refundPreviewError}

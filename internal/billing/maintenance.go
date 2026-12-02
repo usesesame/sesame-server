@@ -652,10 +652,14 @@ type PlanState struct {
 }
 
 func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, error) {
-	current, err := currentSubscription(ctx, s.db, accountID, s.live, false)
+	return s.planStateOn(ctx, s.db, accountID)
+}
+
+func (s *Store) planStateOn(ctx context.Context, q querier, accountID string) (PlanState, error) {
+	current, err := currentSubscription(ctx, q, accountID, s.live, false)
 	if errors.Is(err, sql.ErrNoRows) {
 		state := PlanState{State: PlanNone}
-		if err := s.addRefusal(ctx, accountID, &state); err != nil {
+		if err := s.addRefusal(ctx, q, accountID, &state); err != nil {
 			return PlanState{}, err
 		}
 		return state, nil
@@ -685,7 +689,7 @@ func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, err
 		state.State = PlanEnded
 	}
 	if state.State == PlanEnded {
-		if err := s.addRefusal(ctx, accountID, &state); err != nil {
+		if err := s.addRefusal(ctx, q, accountID, &state); err != nil {
 			return PlanState{}, err
 		}
 	}
@@ -701,10 +705,10 @@ func (s *Store) PlanState(ctx context.Context, accountID string) (PlanState, err
 
 const refusalShownFor = 30 * 24 * time.Hour
 
-func (s *Store) addRefusal(ctx context.Context, accountID string, state *PlanState) error {
+func (s *Store) addRefusal(ctx context.Context, q querier, accountID string, state *PlanState) error {
 	var refused time.Time
 	var pending bool
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT refusal.created_at, COALESCE(NOT pending.completed, FALSE)
 		FROM sesame_billing_refusals AS refusal
 		LEFT JOIN sesame_billing_pending_cancels AS pending ON pending.provider_subscription_id = refusal.provider_subscription_id

@@ -417,6 +417,7 @@ func TestNoBillingRouteOrOutboundCallWithoutBillingOrUnderTheOperatorProfile(t *
 			for _, route := range []struct{ method, path string }{
 				{http.MethodPost, "/v1/billing/stripe/webhook"}, {http.MethodPost, "/v1/account/billing/checkout"},
 				{http.MethodPost, "/v1/account/billing/portal"}, {http.MethodGet, "/v1/account/billing"},
+				{http.MethodGet, "/v1/admin/users/someone/billing"}, {http.MethodGet, "/v1/admin/users/someone/billing/refund"}, {http.MethodPost, "/v1/admin/users/someone/billing/refund"},
 			} {
 				if recorder := env.web(route.method, route.path, "", map[string]string{}); recorder.Code != http.StatusNotFound {
 					t.Fatalf("%s %s = %d", route.method, route.path, recorder.Code)

@@ -84,6 +84,7 @@ func (a *api) registerBillingRoutes(mux *http.ServeMux) {
 	a.billingRoute(mux, web, "POST /v1/account/billing/portal", a.accountBillingPortal)
 	a.billingRoute(mux, web, "POST /v1/account/billing/withdraw", a.accountBillingWithdraw)
 	a.billingRoute(mux, provider, "POST /v1/billing/stripe/webhook", a.stripeWebhook)
+	a.billingRoute(mux, admin, "GET /v1/admin/users/{accountID}/billing", a.adminUserBilling)
 	a.billingRoute(mux, admin, "GET /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefundPreview)
 	a.billingRoute(mux, admin, "POST /v1/admin/users/{accountID}/billing/refund", a.adminBillingRefund)
 }

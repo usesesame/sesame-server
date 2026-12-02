@@ -346,6 +346,9 @@ func TestAnAdminRefundDuringAStripeOutageIsEitherRefusedOrFinishedByTheQueue(t *
 	if env.stripe.status("sub_refund_outage") != "canceled" || env.refundAudits(account.id) != 1 || env.refundEmails(account.id) != 1 {
 		t.Fatalf("the cancel, the audit entry or the email waited for the refund")
 	}
+	if _, facts := env.billingFacts(admin, account.id); len(facts.Billing.Refunds) != 1 || !facts.Billing.Refunds[0].RefundPending {
+		t.Fatalf("the console shows a queued refund as sent: %+v", facts.Billing.Refunds)
+	}
 	env.stripe.refundsDown.Store(false)
 	cancels := env.stripe.count(http.MethodDelete, "/v1/subscriptions/")
 	if _, err := env.db.Exec(`UPDATE sesame_billing_pending_cancels SET next_attempt_at = NOW() - INTERVAL '1 minute'`); err != nil {
@@ -356,6 +359,9 @@ func TestAnAdminRefundDuringAStripeOutageIsEitherRefusedOrFinishedByTheQueue(t *
 	}
 	if env.stripe.refundCount("pi_for_in_refund_outage") != 1 || env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != cancels {
 		t.Fatalf("the queue did not refund once without a second cancel")
+	}
+	if _, facts := env.billingFacts(admin, account.id); len(facts.Billing.Refunds) != 1 || facts.Billing.Refunds[0].RefundPending {
+		t.Fatalf("the console still shows a sent refund as queued: %+v", facts.Billing.Refunds)
 	}
 }
 
