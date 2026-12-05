@@ -22,6 +22,7 @@ const (
 	audienceDesktopClient
 	audienceReleasePipeline
 	audienceBillingProvider
+	audienceOIDCProvider
 )
 
 type routePolicy struct {
@@ -48,7 +49,7 @@ func newRouteRegistry() *routeRegistry {
 }
 
 var audienceSeverity = []routeAudience{
-	audienceAdminConsole, audienceDesktopClient, audienceBillingProvider, audienceWebsiteSession, audienceReleasePipeline, audiencePublicMetadata,
+	audienceAdminConsole, audienceDesktopClient, audienceBillingProvider, audienceWebsiteSession, audienceReleasePipeline, audienceOIDCProvider, audiencePublicMetadata,
 }
 
 func strictestAudience(policies []routePolicy) routeAudience {
@@ -167,7 +168,7 @@ func (a *api) expectedOrigin(audience routeAudience) string {
 	switch audience {
 	case audienceAdminConsole:
 		return a.config.AdminOrigin
-	case audienceBillingProvider:
+	case audienceBillingProvider, audienceOIDCProvider:
 		return ""
 	}
 	return a.config.AllowedOrigin

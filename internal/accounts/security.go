@@ -287,11 +287,22 @@ func (s *PostgresStore) SessionsForAccount(ctx context.Context, accountID string
 }
 
 func (s *PostgresStore) DeleteSessionForAccount(ctx context.Context, accountID, sessionID string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1 AND id = $2`, accountID, sessionID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	return affectedOrNotFound(result)
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1 AND id = $2`, accountID, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := affectedOrNotFound(result); err != nil {
+		return err
+	}
+	if err := revokeOIDCForSessionTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PostgresStore) RevokeAllSessions(ctx context.Context, accountID string) error {

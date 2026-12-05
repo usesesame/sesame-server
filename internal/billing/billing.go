@@ -71,7 +71,7 @@ type ListedSubscription struct {
 type Store struct {
 	db      *sql.DB
 	now     func() time.Time
-	prices  map[string]bool
+	prices  map[string]string
 	retired map[string]bool
 	live    bool
 
@@ -85,13 +85,25 @@ type Store struct {
 }
 
 func NewStore(db *sql.DB, entitlingPrices ...string) *Store {
-	prices := make(map[string]bool, len(entitlingPrices))
+	prices := make(map[string]string, len(entitlingPrices))
 	for _, price := range entitlingPrices {
 		if price != "" {
-			prices[price] = true
+			prices[price] = syncProduct
 		}
 	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }, prices: prices, retired: map[string]bool{}, discoveryBudget: defaultDiscoveryBudget}
+}
+
+func (s *Store) WithProductPrices(product string, priceIDs ...string) *Store {
+	if product == "" {
+		return s
+	}
+	for _, price := range priceIDs {
+		if price != "" {
+			s.prices[price] = product
+		}
+	}
+	return s
 }
 
 func (s *Store) WithLiveMode(live bool) *Store {
@@ -108,8 +120,12 @@ func (s *Store) WithRetiredPrices(priceIDs ...string) *Store {
 	return s
 }
 
-func (s *Store) entitles(priceID string) bool {
-	return s.prices[priceID] && !s.retired[priceID]
+func (s *Store) productFor(priceID string) (string, bool) {
+	if s.retired[priceID] {
+		return "", false
+	}
+	product, ok := s.prices[priceID]
+	return product, ok && product != ""
 }
 
 func SafeError(err error) string {

@@ -266,7 +266,7 @@ func (s *Store) endOtherModeRefundLicences(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sesame_licences AS licence SET status = 'revoked', receipt_reference = 'mode_switch'
-		WHERE licence.product = $2 AND licence.source = 'refund' AND licence.status IN ('pending', 'active', 'grace_period')
+		WHERE licence.source = 'refund' AND licence.status IN ('pending', 'active', 'grace_period')
 			AND EXISTS (
 				SELECT 1 FROM sesame_billing_admin_refunds AS refund
 				JOIN sesame_billing_subscriptions AS subscription ON subscription.provider_subscription_id = refund.provider_subscription_id
@@ -277,7 +277,7 @@ func (s *Store) endOtherModeRefundLicences(ctx context.Context) error {
 				JOIN sesame_billing_subscriptions AS subscription ON subscription.provider_subscription_id = refund.provider_subscription_id
 				WHERE refund.account_id = licence.account_id AND refund.action = 'refund_keep' AND subscription.livemode = $1
 			)
-	`, s.live, syncProduct); err != nil {
+	`, s.live); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -287,10 +287,10 @@ func (s *Store) otherModeAccounts(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT subscription.account_id FROM sesame_billing_subscriptions AS subscription
 		JOIN sesame_licences AS licence ON licence.account_id = subscription.account_id
-			AND licence.product = $2 AND licence.source = 'billing' AND licence.status IN ('active', 'grace_period')
+			AND licence.source = 'billing' AND licence.status IN ('active', 'grace_period')
 		WHERE subscription.livemode <> $1 AND subscription.status IN ('active', 'trialing', 'past_due')
 		LIMIT 100
-	`, s.live, syncProduct)
+	`, s.live)
 	if err != nil {
 		return nil, err
 	}
@@ -318,11 +318,11 @@ func (s *Store) recomputeLicence(ctx context.Context, accountID, reason string) 
 	if err := lockAccount(ctx, tx, accountID); err != nil {
 		return err
 	}
-	entitled, err := s.priceRule(ctx, tx, "")
+	productOf, products, err := s.priceRules(ctx, tx, "")
 	if err != nil {
 		return err
 	}
-	if err := reconcileLicence(ctx, tx, accountID, s.now(), reason, reason, entitled, s.live); err != nil {
+	if err := reconcileAllLicences(ctx, tx, accountID, s.now(), reason, reason, products, productOf, s.live); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -337,13 +337,13 @@ func (s *Store) sweepExpired(ctx context.Context) (int64, error) {
 	now := s.now()
 	var total int64
 	for _, step := range []struct{ reason, query string }{
-		{"period_ended", `UPDATE sesame_licences SET status = 'expired' WHERE product = $1 AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= $2`},
-		{"grace_ended", `UPDATE sesame_licences SET status = 'expired' WHERE product = $1 AND status = 'grace_period' AND grace_ends_at <= $2`},
+		{"period_ended", `UPDATE sesame_licences SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= $1`},
+		{"grace_ended", `UPDATE sesame_licences SET status = 'expired' WHERE status = 'grace_period' AND grace_ends_at <= $1`},
 	} {
 		if _, err := tx.ExecContext(ctx, `SELECT set_config('sesame.entitlement_reason', $1, true)`, step.reason); err != nil {
 			return 0, err
 		}
-		result, err := tx.ExecContext(ctx, step.query, syncProduct, now)
+		result, err := tx.ExecContext(ctx, step.query, now)
 		if err != nil {
 			return 0, err
 		}
@@ -732,6 +732,61 @@ func (s *Store) addRefusal(ctx context.Context, q querier, accountID string, sta
 
 func (s *Store) HasOpenSubscription(ctx context.Context, accountID string) (bool, error) {
 	return hasOpenSubscription(ctx, s.db, accountID, s.live)
+}
+
+func (s *Store) HasOpenSubscriptionForProduct(ctx context.Context, accountID, product string) (bool, error) {
+	productOf, _, err := s.priceRules(ctx, s.db, "")
+	if err != nil {
+		return false, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT price_id FROM sesame_billing_subscriptions
+		WHERE account_id = $1 AND livemode = $2 AND status NOT IN ('canceled', 'incomplete_expired')
+	`, accountID, s.live)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var priceID string
+		if err := rows.Scan(&priceID); err != nil {
+			return false, err
+		}
+		if matched, ok := productOf(priceID); ok && matched == product {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func (s *Store) hasOtherLiveSubscriptionForProduct(ctx context.Context, tx *sql.Tx, provider, accountID, subscriptionID, incomingPriceID string) (bool, error) {
+	productOf, _, err := s.priceRules(ctx, tx, provider)
+	if err != nil {
+		return false, err
+	}
+	incomingProduct, incomingKnown := productOf(incomingPriceID)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT price_id FROM sesame_billing_subscriptions
+		WHERE account_id = $1 AND provider_subscription_id <> $2 AND livemode = $3 AND status IN ('active', 'trialing', 'past_due')
+	`, accountID, subscriptionID, s.live)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var priceID string
+		if err := rows.Scan(&priceID); err != nil {
+			return false, err
+		}
+		if !incomingKnown {
+			return true, nil
+		}
+		existingProduct, existingKnown := productOf(priceID)
+		if !existingKnown || existingProduct == incomingProduct {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func hasOpenSubscription(ctx context.Context, q querier, accountID string, live bool) (bool, error) {

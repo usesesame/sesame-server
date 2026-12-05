@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const SyncProduct = "sync"
+const (
+	SyncProduct = "sync"
+	MailProduct = "mail"
+)
 
 type SyncDenial string
 
@@ -23,8 +26,12 @@ type SyncAccess struct {
 }
 
 func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncAccess, error) {
-	var verified bool
-	err := s.db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified)
+	return s.ProductAccess(ctx, accountID, SyncProduct)
+}
+
+func (s *PostgresStore) ProductAccess(ctx context.Context, accountID, product string) (SyncAccess, error) {
+	var verified, suspended bool
+	err := s.db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified, &suspended)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SyncAccess{}, ErrNotFound
 	}
@@ -34,6 +41,9 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 	if !verified {
 		return SyncAccess{Denial: SyncDeniedEmailUnverified}, nil
 	}
+	if suspended {
+		return SyncAccess{Denial: SyncDeniedNoPlan}, nil
+	}
 	now := time.Now().UTC()
 	var live bool
 	if err := s.db.QueryRowContext(ctx, `
@@ -41,7 +51,7 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 			SELECT 1 FROM sesame_licences
 			WHERE account_id = $1 AND product = $2 AND `+liveLicenceCondition("$3")+`
 		)
-	`, accountID, SyncProduct, now).Scan(&live); err != nil {
+	`, accountID, product, now).Scan(&live); err != nil {
 		return SyncAccess{}, err
 	}
 	if live {
@@ -65,13 +75,45 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 				ORDER BY event.id DESC LIMIT 1
 			) = 'grace_period'
 		)
-	`, accountID, SyncProduct).Scan(&paymentDue); err != nil {
+	`, accountID, product).Scan(&paymentDue); err != nil {
 		return SyncAccess{}, err
 	}
 	if paymentDue {
 		return SyncAccess{Denial: SyncDeniedPaymentDue}, nil
 	}
 	return SyncAccess{Denial: SyncDeniedNoPlan}, nil
+}
+
+func (s *PostgresStore) ActiveProducts(ctx context.Context, accountID string) ([]string, error) {
+	var verified, suspended bool
+	err := s.db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified, &suspended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !verified || suspended {
+		return []string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT product FROM sesame_licences
+		WHERE account_id = $1 AND `+liveLicenceCondition("$2")+`
+		ORDER BY product ASC
+	`, accountID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	products := []string{}
+	for rows.Next() {
+		var product string
+		if err := rows.Scan(&product); err != nil {
+			return nil, err
+		}
+		products = append(products, product)
+	}
+	return products, rows.Err()
 }
 
 func (s *PostgresStore) GrantedSyncLicence(ctx context.Context, accountID string) (bool, *time.Time, error) {
