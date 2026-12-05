@@ -124,7 +124,7 @@ export async function provisionAccount(stack, { binaries, legal, report }) {
   return context
 }
 
-export async function turnSyncOn(stack, context, { report }) {
+export async function turnSyncOn(stack, context, { report, stepUpTakesTheCode = true }) {
   const { check } = report
   const [desktopA] = context.devices
   const probe = syncDevice('syncHostedProbe0001', desktopA.token)
@@ -137,7 +137,8 @@ export async function turnSyncOn(stack, context, { report }) {
     const admin = adminBrowser(stack)
     await admin.protect()
     expectStatus(await admin.call('POST', '/v1/admin/auth/login', { json: { email: context.adminEmail, password: context.adminPassword, code: await context.adminCodes.next() } }), 200, 'admin sign-in')
-    expectStatus(await admin.call('POST', '/v1/admin/auth/step-up', { json: { password: context.adminPassword, code: await context.adminCodes.next() } }), 200, 'admin step-up')
+    const stepUp = stepUpTakesTheCode ? { password: context.adminPassword, code: await context.adminCodes.next() } : { password: context.adminPassword }
+    expectStatus(await admin.call('POST', '/v1/admin/auth/step-up', { json: stepUp }), 200, 'admin step-up')
     expectStatus(await admin.call('PATCH', '/v1/admin/flags/cloud_sync_available', { json: { value: 'true' } }), 204, 'enable Sync')
     const flags = expectStatus(await admin.call('GET', '/v1/admin/flags'), 200, 'flags')
     assert.equal(flags.json.flags.find((flag) => flag.key === 'cloud_sync_available')?.value, 'true')

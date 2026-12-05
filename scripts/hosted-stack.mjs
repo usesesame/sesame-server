@@ -14,6 +14,7 @@ export { repositoryRoot }
 
 const migrationDirectory = ['internal', 'accounts', 'migrations']
 const legalSource = ['internal', 'httpapi', 'auth_routes.go']
+const adminAuthSource = ['internal', 'httpapi', 'admin_auth.go']
 const releaseTagPattern = /^v\d+\.\d+\.\d+$/
 
 export function redact(text) {
@@ -58,6 +59,10 @@ export function legalVersions(sourceRoot) {
     return match[1]
   }
   return { terms: read('termsVersion'), privacy: read('privacyVersion') }
+}
+
+export function adminStepUpTakesTheCode(sourceRoot) {
+  return !readFileSync(join(sourceRoot, ...adminAuthSource), 'utf8').includes('Send either the admin password or a current six-digit MFA code.')
 }
 
 export function migrationNames(sourceRoot) {

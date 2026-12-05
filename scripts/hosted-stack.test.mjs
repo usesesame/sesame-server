@@ -6,7 +6,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { exportSource, legalVersions, migrationNames, newestReleaseTag, redact, startMailbox, webBrowser } from './hosted-stack.mjs'
+import { adminStepUpTakesTheCode, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, repositoryRoot, startMailbox, webBrowser } from './hosted-stack.mjs'
 
 const scratch = []
 const scratchDirectory = () => {
@@ -65,6 +65,16 @@ describe('source readers', () => {
     assert.deepEqual(legalVersions(directory), { terms: '2030-01-02', privacy: '2030-03-04' })
     writeFileSync(join(directory, 'internal', 'httpapi', 'auth_routes.go'), 'package httpapi\n')
     assert.throws(() => legalVersions(directory), /termsVersion is not defined/)
+  })
+
+  it('tells whether the admin step-up takes the code with the password', () => {
+    const directory = scratchDirectory()
+    mkdirSync(join(directory, 'internal', 'httpapi'), { recursive: true })
+    writeFileSync(join(directory, 'internal', 'httpapi', 'admin_auth.go'), 'writeError(response, http.StatusBadRequest, "invalid_admin_step_up", "Send either the admin password or a current six-digit MFA code.")\n')
+    assert.equal(adminStepUpTakesTheCode(directory), false)
+    writeFileSync(join(directory, 'internal', 'httpapi', 'admin_auth.go'), 'writeError(response, http.StatusBadRequest, "invalid_admin_step_up", "Send the admin password and a current six-digit MFA code.")\n')
+    assert.equal(adminStepUpTakesTheCode(directory), true)
+    assert.equal(adminStepUpTakesTheCode(repositoryRoot), true)
   })
 
   it('lists migrations in order', () => {
