@@ -89,17 +89,55 @@ func (a *api) syncState(response http.ResponseWriter, request *http.Request) {
 func (a *api) syncCreateVault(response http.ResponseWriter, request *http.Request) {
 	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc {
 		return func(response http.ResponseWriter, request *http.Request) {
-			creator := &syncVaultCreator{}
-			h.CreateVault(response, request.WithContext(context.WithValue(request.Context(), syncVaultCreatorKey{}, creator)))
-			a.dropVaultOfDeletedAccount(context.WithoutCancel(request.Context()), creator.accountID)
+			caller := &syncCaller{}
+			h.CreateVault(response, request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller)))
+			a.dropVaultOfDeletedAccount(context.WithoutCancel(request.Context()), caller.accountID)
 		}
 	})
 }
 
-type syncVaultCreatorKey struct{}
+type syncCallerKey struct{}
 
-type syncVaultCreator struct {
+type syncCaller struct {
 	accountID string
+}
+
+type syncChangeEmail struct {
+	kind, subject, body string
+	success             int
+}
+
+var (
+	syncDeviceAddedEmail = syncChangeEmail{
+		kind: "security-sync-device-added", subject: "A device was added to Sesame Sync", success: http.StatusCreated,
+		body: "One of your devices added a new device to your synced vault. The new device can read the passwords in it.",
+	}
+	syncDeviceRemovedEmail = syncChangeEmail{
+		kind: "security-sync-device-removed", subject: "A device was removed from Sesame Sync", success: http.StatusNoContent,
+		body: "A device was removed from your synced vault and can no longer sync with it.",
+	}
+	syncVaultResetEmail = syncChangeEmail{
+		kind: "security-sync-vault-reset", subject: "Your synced vault was reset", success: http.StatusNoContent,
+		body: "One of your devices deleted the encrypted copy of your vault kept by Sesame Sync. The vault on each of your devices was not changed.",
+	}
+)
+
+func (a *api) emailingSyncChange(serve http.HandlerFunc, email syncChangeEmail) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		caller := &syncCaller{}
+		outcome := &syncOutcome{ResponseWriter: response}
+		serve(outcome, request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller)))
+		if outcome.status != email.success || caller.accountID == "" {
+			return
+		}
+		ctx := context.WithoutCancel(request.Context())
+		user, _, err := a.config.Accounts.FindByID(ctx, caller.accountID)
+		if err != nil {
+			requestLog(ctx).Warn("Sesame Sync change email could not find the account", "kind", email.kind)
+			return
+		}
+		a.sendSecurityNotification(ctx, user, email.kind, email.subject, email.body)
+	}
 }
 
 func (a *api) dropVaultOfDeletedAccount(ctx context.Context, accountID string) {
@@ -140,11 +178,15 @@ func (a *api) syncCancelPairing(response http.ResponseWriter, request *http.Requ
 }
 
 func (a *api) syncApprove(response http.ResponseWriter, request *http.Request) {
-	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc { return h.Approve })
+	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc {
+		return a.emailingSyncChange(h.Approve, syncDeviceAddedEmail)
+	})
 }
 
 func (a *api) syncRemove(response http.ResponseWriter, request *http.Request) {
-	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc { return h.Remove })
+	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc {
+		return a.emailingSyncChange(h.Remove, syncDeviceRemovedEmail)
+	})
 }
 
 func (a *api) syncUpgradeKey(response http.ResponseWriter, request *http.Request) {
@@ -184,7 +226,9 @@ func (a *api) syncCheckpoints(response http.ResponseWriter, request *http.Reques
 }
 
 func (a *api) syncReset(response http.ResponseWriter, request *http.Request) {
-	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc { return h.Reset })
+	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc {
+		return a.emailingSyncChange(h.Reset, syncVaultResetEmail)
+	})
 }
 
 type syncLimit struct {
@@ -246,8 +290,8 @@ func (host hostedSyncHost) Authenticate(response http.ResponseWriter, request *h
 	if limit.needsEntitlement && !a.syncEntitled(response, request, connection.AccountID) {
 		return syncsvc.Caller{}, false
 	}
-	if creator, ok := request.Context().Value(syncVaultCreatorKey{}).(*syncVaultCreator); ok {
-		creator.accountID = connection.AccountID
+	if caller, ok := request.Context().Value(syncCallerKey{}).(*syncCaller); ok {
+		caller.accountID = connection.AccountID
 	}
 	token := strings.TrimPrefix(request.Header.Get("Authorization"), "Sesame ")
 	return syncsvc.Caller{OwnerKey: syncOwnerKey(a.config.SyncOwnerPepper, connection.AccountID), TokenDeviceID: connection.DeviceID, Token: token}, true
@@ -336,4 +380,27 @@ func (a *api) sweepDeletedAccountSyncVault(ctx context.Context, accountID string
 	if err := a.deleteAccountSyncVault(ctx, accountID); err != nil {
 		requestLog(ctx).Warn("Sesame Sync vault of a deleted account could not be removed", "error", err)
 	}
+}
+
+type syncOutcome struct {
+	http.ResponseWriter
+	status int
+}
+
+func (outcome *syncOutcome) WriteHeader(status int) {
+	if outcome.status == 0 {
+		outcome.status = status
+	}
+	outcome.ResponseWriter.WriteHeader(status)
+}
+
+func (outcome *syncOutcome) Write(body []byte) (int, error) {
+	if outcome.status == 0 {
+		outcome.status = http.StatusOK
+	}
+	return outcome.ResponseWriter.Write(body)
+}
+
+func (outcome *syncOutcome) Unwrap() http.ResponseWriter {
+	return outcome.ResponseWriter
 }

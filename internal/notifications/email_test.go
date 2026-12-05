@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -159,6 +160,25 @@ func TestSecurityNoticesHaveNoLinkAndSayWhatToDo(t *testing.T) {
 	changedAway := composeForTest(t, httpapi.AccountEmail{Kind: "security-email-changed", To: "old@example.invalid", Subject: "Your Sesame account email changed", Body: "The email address for your Sesame website account was changed away from this address. Other website sessions were revoked.", ExpiresAt: time.Now().Add(time.Hour)})
 	if !strings.Contains(changedAway.text, "If you didn't make this change, contact Sesame support.") || strings.Contains(changedAway.text, "reset your Sesame account password") {
 		t.Fatalf("the email-changed notice gives the wrong advice:\n%s", changedAway.text)
+	}
+}
+
+func TestSyncNoticesPointAtSyncInsteadOfThePassword(t *testing.T) {
+	for kind, closing := range map[string]string{
+		"security-sync-device-added":   "If you don't know this device, remove it from Sync on a device you trust and contact Sesame support.",
+		"security-sync-device-removed": "If this wasn't you, contact Sesame support.",
+		"security-sync-vault-reset":    "If this wasn't you, contact Sesame support.",
+	} {
+		email := composeForTest(t, httpapi.AccountEmail{Kind: kind, To: "river@example.invalid", Subject: "Sesame Sync changed", Body: "A fictional Sync change happened.", ExpiresAt: time.Now().Add(time.Hour)})
+		for part, want := range map[string]string{email.text: closing, email.html: html.EscapeString(closing)} {
+			if !strings.Contains(part, want) || strings.Contains(part, "reset your Sesame account password") {
+				t.Fatalf("%s gives the wrong advice:\n%s", kind, part)
+			}
+		}
+	}
+	deleted := composeForTest(t, httpapi.AccountEmail{Kind: "security-sync-vault-deleted", To: "river@example.invalid", Subject: "Your synced vault was deleted", Body: "Your synced vault was deleted from the website.", ExpiresAt: time.Now().Add(time.Hour)})
+	if !strings.Contains(deleted.text, "If this wasn't you, reset your Sesame account password") {
+		t.Fatalf("a website deletion lost the password advice:\n%s", deleted.text)
 	}
 }
 

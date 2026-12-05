@@ -351,7 +351,8 @@ refuses the sign-in instead of creating a session.
   device ids or keys.
 - `DELETE /v1/account/sync-vault` with no body deletes the account's synced
   vault and returns `204`, also when there was none. It requires recent
-  authentication, records a `sync_vault_deleted` activity event, and answers
+  authentication, records a `sync_vault_deleted` activity event, emails the
+  account when a vault was deleted, and answers
   `503 sync_vault_unavailable` with `Retry-After` when the Sync store fails, or
   when synced vaults exist while `SESAME_SYNC_OWNER_PEPPER` is missing, too
   short or different from the value they were saved with. Only the operator can
@@ -708,11 +709,13 @@ into any Sync handler.
   `POST /v1/sync/pairings/mine/confirm` and `DELETE /v1/sync/pairings/{deviceId}`
   relay the messages of the pairing exchange. The service cannot read them.
 - `POST /v1/sync/devices` appends a signed `add` entry and the new device's key
-  package in one step. The service cannot produce the package.
+  package in one step. The service cannot produce the package. Each approval
+  emails the account that a device was added.
   A device's package key in the entry is either a 32 byte X25519 key or a 1216
   byte X-Wing key, in unpadded base64url, and the service checks only the length.
 - `POST /v1/sync/devices/remove` appends a signed `remove` entry with a new key
-  package for every device that stays. A device leaves the same way.
+  package for every device that stays. A device leaves the same way. Each
+  removal emails the account.
 - `POST /v1/sync/devices/key` appends a signed `key` entry in which a device
   replaces its own 32 byte package key with a 1216 byte X-Wing key. It changes
   neither the epoch nor any key package, and the service refuses it from a device
@@ -735,7 +738,12 @@ into any Sync handler.
   service keeps them so devices can compare what each saw, and a client checks
   them itself. It stores a checkpoint that names a head above its own, so a
   device that saw something the service no longer shows can still say so.
-- `POST /v1/sync/reset` deletes the vault when the caller names its epoch.
+- `POST /v1/sync/reset` deletes the vault when the caller names its epoch, and
+  emails the account that the vault was reset.
+
+These emails are always sent, carry no link, device id or vault id, and are
+queued only after the change succeeds. A failed email never changes the Sync
+answer.
 
 The service verifies signatures and chains so that it does not store nonsense,
 and a client verifies all of it again, so a lying service cannot make a device
