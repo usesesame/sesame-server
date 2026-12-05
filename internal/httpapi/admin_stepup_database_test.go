@@ -188,6 +188,20 @@ func stepUpTOTPCode(t *testing.T, secret string, at time.Time) string {
 	return fmt.Sprintf("%06d", value%1_000_000)
 }
 
+func stepUpCredentials(t *testing.T, secret string) map[string]any {
+	t.Helper()
+	return map[string]any{"password": adminStepUpPassword, "code": stepUpTOTPCode(t, secret, time.Now().UTC())}
+}
+
+func stepUpAuditMethod(t *testing.T, env *supportTestEnv, adminID string) string {
+	t.Helper()
+	var method string
+	if err := env.db.QueryRowContext(context.Background(), `SELECT detail->>'method' FROM sesame_admin_audit_log WHERE action = 'admin.step_up' AND admin_id = $1`, adminID).Scan(&method); err != nil {
+		t.Fatalf("read step-up audit detail: %v", err)
+	}
+	return method
+}
+
 func countAdminAudit(t *testing.T, env *supportTestEnv, action, adminID string) int {
 	t.Helper()
 	var count int
@@ -202,7 +216,7 @@ func countAdminAudit(t *testing.T, env *supportTestEnv, action, adminID string) 
 func TestAdminDestructiveActionsNeedFreshStepUp(t *testing.T) {
 	env := newAdminStepUpEnv(t)
 	ctx := context.Background()
-	actor := seedStepUpAdmin(t, env, "admin-step-up-actions", "admin-step-up-actions@example.invalid", adminstore.RoleSuper)
+	actor, secret := seedTOTPAdmin(t, env, "admin-step-up-actions@example.invalid")
 	env.seedAccount(t, "acct-step-up-actions", "step-up-actions@example.invalid")
 	seedStepUpFlag(t, env)
 
@@ -216,7 +230,7 @@ func TestAdminDestructiveActionsNeedFreshStepUp(t *testing.T) {
 		}
 	})
 
-	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), time.Now().UTC().UnixNano())
+	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), 2)
 	flagPath := "/v1/admin/flags/registration_mode"
 
 	response := adminSessionRequest(t, env, token, http.MethodDelete, "/v1/admin/users/acct-step-up-actions", nil)
@@ -253,9 +267,9 @@ func TestAdminDestructiveActionsNeedFreshStepUp(t *testing.T) {
 		}
 	}
 
-	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword})
+	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", stepUpCredentials(t, secret))
 	if response.Code != http.StatusOK {
-		t.Fatalf("password step-up = %d: %s", response.Code, response.Body.String())
+		t.Fatalf("step-up = %d: %s", response.Code, response.Body.String())
 	}
 	var receipt struct {
 		StepUpExpiresAt time.Time `json:"stepUpExpiresAt"`
@@ -301,28 +315,24 @@ func TestAdminDestructiveActionsNeedFreshStepUp(t *testing.T) {
 	if count := countAdminAudit(t, env, "admin.step_up", actor.ID); count != 1 {
 		t.Fatalf("admin.step_up audit rows = %d, want 1", count)
 	}
-	var method string
-	if err := env.db.QueryRowContext(ctx, `SELECT detail->>'method' FROM sesame_admin_audit_log WHERE action = 'admin.step_up' AND admin_id = $1`, actor.ID).Scan(&method); err != nil {
-		t.Fatalf("read step-up audit detail: %v", err)
-	}
-	if method != "password" {
-		t.Fatalf("step-up audit method = %q, want password", method)
+	if method := stepUpAuditMethod(t, env, actor.ID); method != "password_and_totp" {
+		t.Fatalf("step-up audit method = %q, want password_and_totp", method)
 	}
 }
 
 func TestAdminStepUpWindowExpires(t *testing.T) {
 	env := newAdminStepUpEnv(t)
 	ctx := context.Background()
-	actor := seedStepUpAdmin(t, env, "admin-step-up-window", "admin-step-up-window@example.invalid", adminstore.RoleSuper)
+	actor, secret := seedTOTPAdmin(t, env, "admin-step-up-window@example.invalid")
 	seedStepUpFlag(t, env)
 	flagPath := "/v1/admin/flags/registration_mode"
-	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), time.Now().UTC().UnixNano())
+	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), 3)
 
 	response := adminSessionRequest(t, env, token, http.MethodPatch, flagPath, map[string]any{"value": "public"})
 	if response.Code != http.StatusForbidden || errorCode(t, response) != "admin_step_up_required" {
 		t.Fatalf("expired step-up = %d %q", response.Code, errorCode(t, response))
 	}
-	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword})
+	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", stepUpCredentials(t, secret))
 	if response.Code != http.StatusOK {
 		t.Fatalf("step-up = %d: %s", response.Code, response.Body.String())
 	}
@@ -350,17 +360,17 @@ func TestAdminStepUpWindowExpires(t *testing.T) {
 
 func TestAdminStepUpDoesNotCarryAcrossSessions(t *testing.T) {
 	env := newAdminStepUpEnv(t)
-	actor := seedStepUpAdmin(t, env, "admin-step-up-sessions", "admin-step-up-sessions@example.invalid", adminstore.RoleSuper)
+	actor, secret := seedTOTPAdmin(t, env, "admin-step-up-sessions@example.invalid")
 	seedStepUpFlag(t, env)
 	flagPath := "/v1/admin/flags/registration_mode"
-	staleToken := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), time.Now().UTC().UnixNano())
-	freshToken := stepUpSession(t, env, actor, time.Now().UTC(), time.Now().UTC().UnixNano())
+	staleToken := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), 4)
+	freshToken := stepUpSession(t, env, actor, time.Now().UTC(), 5)
 
 	response := adminSessionRequest(t, env, staleToken, http.MethodPatch, flagPath, map[string]any{"value": "public"})
 	if response.Code != http.StatusForbidden || errorCode(t, response) != "admin_step_up_required" {
 		t.Fatalf("action before any step-up = %d %q", response.Code, errorCode(t, response))
 	}
-	response = adminSessionRequest(t, env, freshToken, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword})
+	response = adminSessionRequest(t, env, freshToken, http.MethodPost, "/v1/admin/auth/step-up", stepUpCredentials(t, secret))
 	if response.Code != http.StatusOK {
 		t.Fatalf("step-up on the second session = %d: %s", response.Code, response.Body.String())
 	}
@@ -377,7 +387,7 @@ func TestAdminStepUpDoesNotCarryAcrossSessions(t *testing.T) {
 	}
 }
 
-func TestAdminStepUpAcceptsTOTPAndRejectsReplay(t *testing.T) {
+func TestAdminStepUpNeedsPasswordAndCodeAndRejectsReplay(t *testing.T) {
 	env := newAdminStepUpEnv(t)
 	actor, secret := seedTOTPAdmin(t, env, "admin-step-up-totp@example.invalid")
 	seedStepUpFlag(t, env)
@@ -385,48 +395,54 @@ func TestAdminStepUpAcceptsTOTPAndRejectsReplay(t *testing.T) {
 
 	response := adminSessionRequest(t, env, token, http.MethodPatch, "/v1/admin/flags/registration_mode", map[string]any{"value": "public"})
 	if response.Code != http.StatusForbidden || errorCode(t, response) != "admin_step_up_required" {
-		t.Fatalf("flag change without a TOTP step-up = %d %q", response.Code, errorCode(t, response))
+		t.Fatalf("flag change without a step-up = %d %q", response.Code, errorCode(t, response))
 	}
-	code := stepUpTOTPCode(t, secret, time.Now().UTC())
-	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"code": code})
+	credentials := stepUpCredentials(t, secret)
+	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", credentials)
 	if response.Code != http.StatusOK {
-		t.Fatalf("TOTP step-up = %d: %s", response.Code, response.Body.String())
+		t.Fatalf("step-up = %d: %s", response.Code, response.Body.String())
 	}
 	response = adminSessionRequest(t, env, token, http.MethodPatch, "/v1/admin/flags/registration_mode", map[string]any{"value": "public"})
 	if response.Code != http.StatusNoContent {
-		t.Fatalf("flag change after a TOTP step-up = %d: %s", response.Code, response.Body.String())
+		t.Fatalf("flag change after a step-up = %d: %s", response.Code, response.Body.String())
 	}
-	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"code": code})
+	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", credentials)
 	if response.Code != http.StatusUnauthorized || errorCode(t, response) != "invalid_admin_credentials" {
-		t.Fatalf("replayed TOTP code = %d %q", response.Code, errorCode(t, response))
+		t.Fatalf("replayed code = %d %q", response.Code, errorCode(t, response))
 	}
 	if count := countAdminAudit(t, env, "admin.step_up", actor.ID); count != 1 {
 		t.Fatalf("admin.step_up audit rows = %d, want 1", count)
 	}
-	var method string
-	if err := env.db.QueryRowContext(context.Background(), `SELECT detail->>'method' FROM sesame_admin_audit_log WHERE action = 'admin.step_up' AND admin_id = $1`, actor.ID).Scan(&method); err != nil {
-		t.Fatalf("read step-up audit detail: %v", err)
-	}
-	if method != "totp" {
-		t.Fatalf("step-up audit method = %q, want totp", method)
+	if method := stepUpAuditMethod(t, env, actor.ID); method != "password_and_totp" {
+		t.Fatalf("step-up audit method = %q, want password_and_totp", method)
 	}
 }
 
-func TestAdminStepUpRejectsBadCredentials(t *testing.T) {
+func TestAdminStepUpRefusesOneFactorAndBadCredentials(t *testing.T) {
 	env := newAdminStepUpEnv(t)
-	actor := seedStepUpAdmin(t, env, "admin-step-up-bad", "admin-step-up-bad@example.invalid", adminstore.RoleSuper)
+	actor, secret := seedTOTPAdmin(t, env, "admin-step-up-bad@example.invalid")
 	seedStepUpFlag(t, env)
-	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), time.Now().UTC().UnixNano())
+	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), 2)
+	code := stepUpTOTPCode(t, secret, time.Now().UTC())
 
-	response := adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": "fictional-wrong-password"})
-	if response.Code != http.StatusUnauthorized || errorCode(t, response) != "invalid_admin_credentials" {
-		t.Fatalf("wrong password step-up = %d %q", response.Code, errorCode(t, response))
+	refusals := []struct {
+		name   string
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{"password only", map[string]any{"password": adminStepUpPassword}, http.StatusBadRequest, "invalid_admin_step_up"},
+		{"code only", map[string]any{"code": code}, http.StatusBadRequest, "invalid_admin_step_up"},
+		{"wrong password with a valid code", map[string]any{"password": "fictional-wrong-password", "code": code}, http.StatusUnauthorized, "invalid_admin_credentials"},
+		{"right password with a wrong code", map[string]any{"password": adminStepUpPassword, "code": "000000"}, http.StatusUnauthorized, "invalid_admin_credentials"},
 	}
-	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword, "code": "000000"})
-	if response.Code != http.StatusBadRequest || errorCode(t, response) != "invalid_admin_step_up" {
-		t.Fatalf("password and code step-up = %d %q", response.Code, errorCode(t, response))
+	for _, refusal := range refusals {
+		response := adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", refusal.body)
+		if response.Code != refusal.status || errorCode(t, response) != refusal.code {
+			t.Fatalf("%s step-up = %d %q", refusal.name, response.Code, errorCode(t, response))
+		}
 	}
-	response = adminSessionRequest(t, env, "fictional-unknown-session", http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword})
+	response := adminSessionRequest(t, env, "fictional-unknown-session", http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword, "code": code})
 	if response.Code != http.StatusUnauthorized || errorCode(t, response) != "admin_not_authenticated" {
 		t.Fatalf("step-up without a session = %d %q", response.Code, errorCode(t, response))
 	}
@@ -436,6 +452,10 @@ func TestAdminStepUpRejectsBadCredentials(t *testing.T) {
 	}
 	if count := countAdminAudit(t, env, "admin.step_up", actor.ID); count != 0 {
 		t.Fatalf("admin.step_up audit rows after refusals = %d, want 0", count)
+	}
+	response = adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": adminStepUpPassword, "code": code})
+	if response.Code != http.StatusOK {
+		t.Fatalf("the code refused with a wrong password was used up: step-up = %d: %s", response.Code, response.Body.String())
 	}
 }
 

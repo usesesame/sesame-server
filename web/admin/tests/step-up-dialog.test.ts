@@ -46,7 +46,7 @@ function mockApi(state: { flagFailures: number; stepUpFailures: number }): CallL
     if (url.endsWith('/v1/admin/flags/registration_mode') && method === 'PATCH') {
       log.flagUpdates += 1
       if (log.flagUpdates <= state.flagFailures) {
-        return jsonResponse({ error: { code: 'admin_step_up_required', message: 'Re-enter your admin password or MFA code to continue.' } }, 403)
+        return jsonResponse({ error: { code: 'admin_step_up_required', message: 'Re-enter your admin password and MFA code to continue.' } }, 403)
       }
       return new Response(null, { status: 204 })
     }
@@ -68,49 +68,55 @@ afterEach(() => {
   fetchMock.mockReset()
 })
 
-test('asks for the six-digit code first and retries the action after it', async () => {
+const password = 'fictional-admin-password-123'
+
+async function fillStepUp(dialog: HTMLElement, code: string, secret = password) {
+  await fireEvent.input(within(dialog).getByLabelText('Admin password'), { target: { value: secret } })
+  await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value: code } })
+}
+
+test('asks for the password and the code together and retries the action after it', async () => {
   const log = mockApi({ flagFailures: 1, stepUpFailures: 0 })
   const dialog = await triggerFlagChange()
   expect(within(dialog).getByText('Confirm it is you')).toBeTruthy()
-  expect(within(dialog).queryByLabelText('Admin password')).toBeNull()
+  expect(within(dialog).queryByRole('button', { name: /instead/ })).toBeNull()
   expect(log.flagUpdates).toBe(1)
 
   const confirm = within(dialog).getByRole('button', { name: 'Confirm' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
-  await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value: '123456' } })
+  await fillStepUp(dialog, '123456')
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
 
   expect(await screen.findByText('Feature flag updated live.')).toBeTruthy()
   expect(log.flagUpdates).toBe(2)
-  expect(log.stepUpBodies).toEqual([JSON.stringify({ code: '123456' })])
+  expect(log.stepUpBodies).toEqual([JSON.stringify({ password, code: '123456' })])
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-test('sends only the password after switching to it, and Enter submits', async () => {
-  const log = mockApi({ flagFailures: 1, stepUpFailures: 0 })
-  const dialog = await triggerFlagChange()
-  await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value: '654321' } })
-  await fireEvent.click(within(dialog).getByRole('button', { name: 'Use your password instead' }))
-  expect(within(dialog).queryByLabelText('Six-digit code')).toBeNull()
-
-  await fireEvent.input(within(dialog).getByLabelText('Admin password'), { target: { value: 'fictional-admin-password-123' } })
-  await fireEvent.submit(dialog.querySelector('form')!)
-
-  expect(await screen.findByText('Feature flag updated live.')).toBeTruthy()
-  expect(log.stepUpBodies).toEqual([JSON.stringify({ password: 'fictional-admin-password-123' })])
-})
-
-test('keeps Confirm off until the code has six digits', async () => {
+test('keeps Confirm off and sends nothing until both fields are filled', async () => {
   const log = mockApi({ flagFailures: 1, stepUpFailures: 0 })
   const dialog = await triggerFlagChange()
   const confirm = within(dialog).getByRole('button', { name: 'Confirm' }) as HTMLButtonElement
-  for (const value of ['12345', '12345a', 'abcdef']) {
-    await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value } })
-    expect(confirm.disabled).toBe(true)
-  }
+  const passwordField = within(dialog).getByLabelText('Admin password')
+  const codeField = within(dialog).getByLabelText('Six-digit code')
+
+  await fireEvent.input(codeField, { target: { value: '123456' } })
+  expect(confirm.disabled).toBe(true)
   await fireEvent.submit(dialog.querySelector('form')!)
+
+  await fireEvent.input(passwordField, { target: { value: password } })
+  for (const value of ['', '12345', '12345a', 'abcdef']) {
+    await fireEvent.input(codeField, { target: { value } })
+    expect(confirm.disabled).toBe(true)
+    await fireEvent.submit(dialog.querySelector('form')!)
+  }
   expect(log.stepUps).toBe(0)
+
+  await fireEvent.input(codeField, { target: { value: '654321' } })
+  await fireEvent.submit(dialog.querySelector('form')!)
+  expect(await screen.findByText('Feature flag updated live.')).toBeTruthy()
+  expect(log.stepUpBodies).toEqual([JSON.stringify({ password, code: '654321' })])
 })
 
 test('leaves the action unperformed when the dialog is cancelled', async () => {
@@ -127,7 +133,7 @@ test('leaves the action unperformed when the dialog is cancelled', async () => {
 test('keeps the dialog open with an error after a wrong code, then accepts the right one', async () => {
   const log = mockApi({ flagFailures: 1, stepUpFailures: 1 })
   const dialog = await triggerFlagChange()
-  await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value: '000000' } })
+  await fillStepUp(dialog, '000000')
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 
   expect((await within(dialog).findByRole('alert')).textContent).toBe('The admin password or MFA code is incorrect.')
@@ -139,6 +145,6 @@ test('keeps the dialog open with an error after a wrong code, then accepts the r
 
   expect(await screen.findByText('Feature flag updated live.')).toBeTruthy()
   expect(log.flagUpdates).toBe(2)
-  expect(log.stepUpBodies[1]).toBe(JSON.stringify({ code: '123456' }))
+  expect(log.stepUpBodies[1]).toBe(JSON.stringify({ password, code: '123456' }))
   expect(screen.queryByRole('dialog')).toBeNull()
 })

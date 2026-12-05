@@ -336,7 +336,7 @@ func (a *api) requireAdminStepUp(response http.ResponseWriter, request *http.Req
 		return adminstore.Account{}, false
 	}
 	if time.Since(authenticatedAt) > a.config.AdminStepUpTTL {
-		writeError(response, http.StatusForbidden, "admin_step_up_required", "Re-enter your admin password or MFA code to continue.")
+		writeError(response, http.StatusForbidden, "admin_step_up_required", "Re-enter your admin password and MFA code to continue.")
 		return adminstore.Account{}, false
 	}
 	return account, true
@@ -361,38 +361,33 @@ func (a *api) adminStepUp(response http.ResponseWriter, request *http.Request) {
 	if !decodeAdminJSON(response, request, &input) {
 		return
 	}
-	if (input.Password == "") == (input.Code == "") {
-		writeError(response, http.StatusBadRequest, "invalid_admin_step_up", "Send either the admin password or a current six-digit MFA code.")
+	if input.Password == "" || input.Code == "" {
+		writeError(response, http.StatusBadRequest, "invalid_admin_step_up", "Send the admin password and a current six-digit MFA code.")
 		return
 	}
 	now := time.Now().UTC()
-	totpCounter := int64(0)
-	if input.Password != "" {
-		passwordHash, err := store.PasswordHash(request.Context(), account.ID)
-		if err != nil {
-			writeError(response, http.StatusServiceUnavailable, "admin_step_up_unavailable", "Admin re-authentication is temporarily unavailable.")
-			return
-		}
-		matched, decided := checkPassword(response, request, passwordHash, input.Password)
-		if !decided {
-			return
-		}
-		if !matched {
-			writeError(response, http.StatusUnauthorized, "invalid_admin_credentials", "The admin password or MFA code is incorrect.")
-			return
-		}
-	} else {
-		secret, lastUsedCounter, err := store.TOTPSecret(request.Context(), account.ID)
-		if err != nil {
-			writeError(response, http.StatusServiceUnavailable, "admin_step_up_unavailable", "Admin re-authentication is temporarily unavailable.")
-			return
-		}
-		counter, totpOK := adminstore.VerifyTOTP(secret, input.Code, now)
-		if !totpOK || counter <= lastUsedCounter {
-			writeError(response, http.StatusUnauthorized, "invalid_admin_credentials", "The admin password or MFA code is incorrect.")
-			return
-		}
-		totpCounter = counter
+	passwordHash, err := store.PasswordHash(request.Context(), account.ID)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_step_up_unavailable", "Admin re-authentication is temporarily unavailable.")
+		return
+	}
+	matched, decided := checkPassword(response, request, passwordHash, input.Password)
+	if !decided {
+		return
+	}
+	if !matched {
+		writeError(response, http.StatusUnauthorized, "invalid_admin_credentials", "The admin password or MFA code is incorrect.")
+		return
+	}
+	secret, lastUsedCounter, err := store.TOTPSecret(request.Context(), account.ID)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "admin_step_up_unavailable", "Admin re-authentication is temporarily unavailable.")
+		return
+	}
+	totpCounter, totpOK := adminstore.VerifyTOTP(secret, input.Code, now)
+	if !totpOK || totpCounter <= lastUsedCounter {
+		writeError(response, http.StatusUnauthorized, "invalid_admin_credentials", "The admin password or MFA code is incorrect.")
+		return
 	}
 	if err := store.MarkSessionAuthenticated(request.Context(), account, tokenHash, a.adminIPHash(request), now, totpCounter); err != nil {
 		if errors.Is(err, adminstore.ErrTOTPReplay) {

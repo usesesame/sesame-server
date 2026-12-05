@@ -954,15 +954,17 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   be read, and then nothing is recorded. The admin identity from `GET /v1/admin/auth/me` carries
   `billing:true` when billing is on, so the console shows the action only then.
 - `POST /v1/admin/auth/step-up` renews the re-authentication of the caller's
-  own admin session. Send exactly one of `password` or `code`; the code is a
-  current six-digit TOTP value and is rejected if its time step was already
-  used. Sign-in and step-up share the same counter, so a code used to sign in
-  cannot be reused for step-up. The pending action still enforces its role
-  permission separately. A wrong password or code returns
-  `401 invalid_admin_credentials`. Success
-  returns the `200` receipt `{"stepUpExpiresAt": "...", "windowSeconds": 300}`.
-  A successful check writes one `admin.step_up` audit entry naming the method,
-  and the route is rate limited per administrator and per peer.
+  own admin session. Send both `password` and `code`. The code is a current
+  six-digit TOTP value and is rejected if its time step was already used.
+  Sign-in and step-up share the same counter, so a code used to sign in cannot
+  be reused for step-up. The password is checked first, so a wrong password
+  does not use up the code. A request missing either field returns
+  `400 invalid_admin_step_up`, and a wrong password or code returns
+  `401 invalid_admin_credentials`. The pending action still enforces its role
+  permission separately. Success returns the `200` receipt
+  `{"stepUpExpiresAt": "...", "windowSeconds": 300}` and writes one
+  `admin.step_up` audit entry with the method `password_and_totp` and the code
+  counter. The route is rate limited per administrator and per peer.
 
 The API exposes role-checked routes for account support, feature flags,
 release metadata, product plans, administrators, aggregated system status and

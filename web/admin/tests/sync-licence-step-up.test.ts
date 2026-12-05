@@ -32,7 +32,7 @@ test('Grant Sync goes through the step-up dialog and retries the grant once afte
     if (url.pathname === '/v1/admin/auth/step-up' && method === 'POST') { stepUps += 1; return json({ stepUpExpiresAt: '2026-11-21T12:05:00Z', windowSeconds: 300 }) }
     if (url.pathname === '/v1/admin/users/user-test/sync-licence' && method === 'POST') {
       grants.push(String(init?.body ?? ''))
-      if (stepUps === 0) return json({ error: { code: 'admin_step_up_required', message: 'Re-enter your admin password or MFA code to continue.' } }, 403)
+      if (stepUps === 0) return json({ error: { code: 'admin_step_up_required', message: 'Re-enter your admin password and MFA code to continue.' } }, 403)
       return new Response(null, { status: 204 })
     }
     return json({ error: { code: 'not_found', message: 'not found' } }, 404)
@@ -46,6 +46,7 @@ test('Grant Sync goes through the step-up dialog and retries the grant once afte
   await fireEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Grant Sync' }))
   const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
   expect(grants).toHaveLength(1)
+  await fireEvent.input(within(dialog).getByLabelText('Admin password'), { target: { value: 'fictional-admin-password-123' } })
   await fireEvent.input(within(dialog).getByLabelText('Six-digit code'), { target: { value: '123456' } })
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
