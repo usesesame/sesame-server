@@ -80,6 +80,7 @@
   let passwordError = ''
   let emailFormOpen = false
   let passwordFormOpen = false
+  let passwordSetupOpen = false
   let passkeys: PasskeyInfo[] = []
   let passkeysLoaded = false
   let passkeyError = ''
@@ -690,18 +691,28 @@
               </form>
             {/if}
           </div>
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
-            <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
-            {#if passwordFormOpen}
-              <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
-                <label>Current password<input type="password" autocomplete="current-password" bind:value={currentPassword} required /></label>
-                <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
-                <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
-                <div class="button-row"><button class="button" type="submit" disabled={passwordSaving}>{passwordSaving ? 'Saving…' : 'Update password and revoke other sessions'}</button></div>
-              </form>
-            {/if}
-          </div>
+          {#if passwordSet}
+            <div class="settings-row">
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
+              {#if passwordFormOpen}
+                <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
+                  <label>Current password<input type="password" autocomplete="current-password" bind:value={currentPassword} required /></label>
+                  <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
+                  <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
+                  <div class="button-row"><button class="button" type="submit" disabled={passwordSaving}>{passwordSaving ? 'Saving…' : 'Update password and revoke other sessions'}</button></div>
+                </form>
+              {/if}
+            </div>
+          {:else}
+            <div class="settings-row">
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Not set. Add one to sign in without a passkey.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordSetupOpen} aria-controls="password-setup" on:click={() => (passwordSetupOpen = !passwordSetupOpen)}>Set a password</button>
+              {#if passwordSetupOpen}
+                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={() => { passwordSet = true; credentialSetupRequired = false; passwordSetupOpen = false; notice = 'Password set.' }} /></div>
+              {/if}
+            </div>
+          {/if}
         </div>
       </section>
       {#if canUsePasskey}

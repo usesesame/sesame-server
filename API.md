@@ -240,6 +240,8 @@ that registration therefore sets a new password right after verifying, with
 `POST /v1/account/password/setup` and `{newPassword}`. It returns `204`. It
 requires a recently authenticated session, a verified email, and an account
 that has no password yet, and it answers `409 password_already_set` otherwise.
+An account that already has a passkey also needs a confirmation, described
+below.
 The account portal shows this step after verification when
 `credentialSetupRequired` is true, and again on the account overview while it
 stays true. A passkey registered from the
@@ -273,13 +275,15 @@ and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
 
-An email change, the start of a passkey registration and desktop-link creation
-need a confirmation instead, because a stolen cookie from a fresh sign-in would
+An email change, the start of a passkey registration, desktop-link creation and
+setting a first password on an account that has a passkey need a confirmation
+instead, because a stolen cookie from a fresh sign-in would
 otherwise be enough. Either reauthenticate route sets the confirmation on that
 session. It lasts five minutes and covers one of these changes, and the change
 uses it only after its own input checks pass. Without one the request receives
 `403 confirmation_required`. An account with no password and no passkey can
-still start its first passkey registration with a recent session.
+still start its first passkey registration or set its first password with a
+recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and

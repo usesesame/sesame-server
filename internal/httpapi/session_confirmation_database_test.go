@@ -428,3 +428,46 @@ func TestPasskeyConfirmationNeedsAPasskeyAndASession(t *testing.T) {
 		t.Fatal("passkey check finish with no session did not answer with an error")
 	}
 }
+
+func (c *preHijackClient) setupPassword(password string) *httptest.ResponseRecorder {
+	return c.request(http.MethodPost, "/v1/account/password/setup", map[string]any{"newPassword": password})
+}
+
+func TestPasskeyOnlyAccountConfirmsBeforeAddingAPassword(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID, passkey := passkeyOnlyAccount(t, env, "passkey-password")
+	passwordStored := func() bool {
+		return env.countRows(t, `SELECT COUNT(*) FROM sesame_accounts WHERE id = $1 AND password_hash <> ''`, accountID) == 1
+	}
+	requireConfirmationRefusal(t, "password setup", client.setupPassword("fictional-stolen-cookie-password"))
+	if passwordStored() {
+		t.Fatal("a session without a confirmation set a password")
+	}
+	if invalid := client.setupPassword("short"); invalid.Code != http.StatusBadRequest {
+		t.Fatalf("short password setup = %d: %s", invalid.Code, invalid.Body.String())
+	}
+
+	if begin := client.beginPasskeyConfirmation(t); begin.Code != http.StatusOK {
+		t.Fatalf("passkey check begin = %d: %s", begin.Code, begin.Body.String())
+	}
+	if finished := client.finishPasskeyConfirmation(env.passkeyAssertion(t, client, passkey, 2, true)); finished.Code != http.StatusNoContent {
+		t.Fatalf("passkey check finish = %d: %s", finished.Code, finished.Body.String())
+	}
+	if set := client.setupPassword("fictional-owner-chosen-password"); set.Code != http.StatusNoContent {
+		t.Fatalf("password setup after the passkey check = %d: %s", set.Code, set.Body.String())
+	}
+	if !passwordStored() {
+		t.Fatal("the confirmed password setup stored nothing")
+	}
+}
+
+func TestAccountWithoutCredentialsSetsItsFirstPasswordWithoutAConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID := env.setupAccount(t, "first-password")
+	if set := client.setupPassword("fictional-first-password-1"); set.Code != http.StatusNoContent {
+		t.Fatalf("first password setup = %d: %s", set.Code, set.Body.String())
+	}
+	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_accounts WHERE id = $1 AND password_hash <> ''`, accountID); count != 1 {
+		t.Fatal("the first password was not stored")
+	}
+}
