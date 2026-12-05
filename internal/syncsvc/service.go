@@ -511,6 +511,9 @@ func (s *Service) Activate(ctx context.Context, caller Caller, request SignedReq
 		if err := requireApproved(actor); err != nil {
 			return err
 		}
+		if actor.Device.ActivatedEpoch == actor.Vault.Epoch {
+			return nil
+		}
 		pkg, err := tx.KeyPackage(actor.Vault.ID, actor.Device.DeviceID)
 		if err != nil {
 			return err
@@ -520,7 +523,10 @@ func (s *Service) Activate(ctx context.Context, caller Caller, request SignedReq
 		}
 		device := actor.Device
 		device.ActivatedEpoch = actor.Vault.Epoch
-		return tx.PutDevice(device)
+		if err := tx.PutDevice(device); err != nil {
+			return err
+		}
+		return tx.DeleteKeyPackage(actor.Vault.ID, actor.Device.DeviceID)
 	})
 }
 

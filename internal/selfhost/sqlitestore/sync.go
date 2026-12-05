@@ -372,6 +372,10 @@ func (t *syncTx) KeyPackage(vaultID, recipientDeviceID string) (syncsvc.KeyPacka
 		vaultID, recipientDeviceID)
 }
 
+func (t *syncTx) DeleteKeyPackage(vaultID, recipientDeviceID string) error {
+	return t.exec(`DELETE FROM sync_key_packages WHERE vault_id = ? AND recipient_device_id = ?`, vaultID, recipientDeviceID)
+}
+
 func (t *syncTx) DeleteKeyPackages(vaultID string) error {
 	return t.exec(`DELETE FROM sync_key_packages WHERE vault_id = ?`, vaultID)
 }

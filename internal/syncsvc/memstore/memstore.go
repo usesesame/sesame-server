@@ -292,6 +292,11 @@ func (t *tx) KeyPackage(vaultID, recipientDeviceID string) (syncsvc.KeyPackage, 
 	return pkg, nil
 }
 
+func (t *tx) DeleteKeyPackage(vaultID, recipientDeviceID string) error {
+	delete(t.data.packages, key(vaultID, recipientDeviceID))
+	return nil
+}
+
 func (t *tx) DeleteKeyPackages(vaultID string) error {
 	for id, pkg := range t.data.packages {
 		if pkg.VaultID == vaultID {

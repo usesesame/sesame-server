@@ -352,6 +352,10 @@ func (t *transaction) KeyPackage(vaultID, recipientDeviceID string) (syncsvc.Key
 		WHERE vault_id = $1 AND recipient_device_id = $2`, vaultID, recipientDeviceID)
 }
 
+func (t *transaction) DeleteKeyPackage(vaultID, recipientDeviceID string) error {
+	return t.exec(`DELETE FROM sesame_sync3_key_packages WHERE vault_id = $1 AND recipient_device_id = $2`, vaultID, recipientDeviceID)
+}
+
 func (t *transaction) DeleteKeyPackages(vaultID string) error {
 	return t.exec(`DELETE FROM sesame_sync3_key_packages WHERE vault_id = $1`, vaultID)
 }
