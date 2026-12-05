@@ -58,7 +58,10 @@ type recorder struct {
 	http.ResponseWriter
 	status int
 	route  string
+	busy   bool
 }
+
+func (r *recorder) MarkRefusedAsBusy() { r.busy = true }
 
 func (r *recorder) WriteHeader(status int) {
 	if r.status == 0 {
@@ -133,30 +136,36 @@ func (s *server) wrap(mux *http.ServeMux) http.Handler {
 					status = http.StatusInternalServerError
 				}
 			}
-			s.finish(r, rec.route, status, started)
+			s.finish(r, rec.route, status, completed && rec.busy && status == http.StatusServiceUnavailable, started)
 		}()
 		mux.ServeHTTP(rec, r)
 		completed = true
 	})
 }
 
-func (s *server) finish(r *http.Request, route string, status int, started time.Time) {
+func (s *server) finish(r *http.Request, route string, status int, busy bool, started time.Time) {
 	if route == "" || route == "/" {
 		route = "unmatched"
 	}
 	level := slog.LevelInfo
 	switch {
+	case busy:
+		level = slog.LevelWarn
 	case status >= http.StatusInternalServerError:
 		level = slog.LevelError
 	case isProbeRoute(route):
 		level = slog.LevelDebug
 	}
 	elapsed := time.Since(started)
-	requestLog(r.Context()).Log(r.Context(), level, "Sesame server request",
+	attrs := []any{
 		"method", methodLabel(r.Method),
 		"route", route,
 		"status", status,
 		"durationMs", elapsed.Milliseconds(),
-	)
+	}
+	if busy {
+		attrs = append(attrs, "refusal", "busy")
+	}
+	requestLog(r.Context()).Log(r.Context(), level, "Sesame server request", attrs...)
 	s.metrics.observe(methodLabel(r.Method), route, status, elapsed)
 }

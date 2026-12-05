@@ -31,6 +31,7 @@ const (
 
 type RequestObserver interface {
 	ObserveRequest(route string, status int, elapsed time.Duration)
+	ObserveBusyRefusal(route string, elapsed time.Duration)
 }
 
 type Config struct {

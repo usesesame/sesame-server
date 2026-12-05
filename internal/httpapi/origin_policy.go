@@ -302,9 +302,14 @@ func (a *api) secureMux(mux *http.ServeMux) http.Handler {
 			if !completed && !recorder.committed() {
 				status = http.StatusInternalServerError
 			}
-			logRequest(request, loggedPattern, policy.audience, status, started)
+			busy := completed && refusedAsBusy(recorder, status)
+			logRequest(request, loggedPattern, policy.audience, status, busy, started)
 			if a.config.Metrics != nil {
-				a.config.Metrics.ObserveRequest(routeLabel(loggedPattern), status, time.Since(started))
+				if busy {
+					a.config.Metrics.ObserveBusyRefusal(routeLabel(loggedPattern), time.Since(started))
+				} else {
+					a.config.Metrics.ObserveRequest(routeLabel(loggedPattern), status, time.Since(started))
+				}
 			}
 			if recovered != nil {
 				panic(http.ErrAbortHandler)

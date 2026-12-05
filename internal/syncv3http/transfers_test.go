@@ -1,6 +1,10 @@
 package syncv3http
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestOneOwnerUploadsOneSnapshotAtATime(t *testing.T) {
 	gate := newTransferGate(defaultUploadBudgetBytes, defaultDownloadLimit)
@@ -76,5 +80,46 @@ func TestDownloadsAreLimitedInTotalAndPerOwner(t *testing.T) {
 	releaseFirst()
 	if _, ok := gate.beginDownload("owner-d"); !ok {
 		t.Fatal("a freed slot was not reusable")
+	}
+}
+
+type markingRecorder struct {
+	*httptest.ResponseRecorder
+	marked bool
+}
+
+func (recorder *markingRecorder) MarkRefusedAsBusy() { recorder.marked = true }
+
+func TestABusyTransferRefusalIsMarkedAndAnAdmittedTransferIsNot(t *testing.T) {
+	gate := newTransferGate(smallBodyBytes, 1)
+	release, admitted := gate.beginUpload("owner-fictional", 1024)
+	if !admitted {
+		t.Fatal("the first upload was refused")
+	}
+	defer release()
+
+	refused := &markingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	_, refusedAdmitted := gate.beginUpload("owner-fictional", 1024)
+	if _, ok := startTransfer(refused, nil, refusedAdmitted); ok {
+		t.Fatal("a second upload from the same owner was admitted")
+	}
+	if !refused.marked || refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") == "" {
+		t.Fatalf("refused upload marked %v status %d retry %q, want a marked 503 with Retry-After", refused.marked, refused.Code, refused.Header().Get("Retry-After"))
+	}
+
+	downloadRelease, downloadAdmitted := gate.beginDownload("owner-fictional")
+	if !downloadAdmitted {
+		t.Fatal("the first download was refused")
+	}
+	defer downloadRelease()
+	refusedDownload := &markingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	_, secondDownload := gate.beginDownload("owner-fictional")
+	if _, ok := startTransfer(refusedDownload, nil, secondDownload); ok || !refusedDownload.marked {
+		t.Fatalf("a download over the limit was admitted %v or not marked %v", ok, refusedDownload.marked)
+	}
+
+	accepted := &markingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	if _, ok := startTransfer(accepted, func() {}, true); !ok || accepted.marked {
+		t.Fatalf("an admitted transfer returned %v and marked %v", ok, accepted.marked)
 	}
 }

@@ -16,6 +16,7 @@ func TestTheExpositionCountsRequestsByRouteAndStatusClass(t *testing.T) {
 	registry.ObserveRequest("GET /v1/sync/state", 503, 5*time.Millisecond)
 	registry.ObserveRequest("unmatched", 404, time.Millisecond)
 	registry.ObserveRequest("odd", 999, time.Millisecond)
+	registry.ObserveBusyRefusal("POST /v1/sync/snapshots", time.Millisecond)
 	var out strings.Builder
 	if _, err := registry.WriteTo(&out); err != nil {
 		t.Fatal(err)
@@ -27,6 +28,7 @@ func TestTheExpositionCountsRequestsByRouteAndStatusClass(t *testing.T) {
 		`sesame_http_requests_total{route="GET /v1/sync/state",status="5xx"} 1` + "\n",
 		`sesame_http_requests_total{route="unmatched",status="4xx"} 1` + "\n",
 		`sesame_http_requests_total{route="odd",status="other"} 1` + "\n",
+		`sesame_http_requests_total{route="POST /v1/sync/snapshots",status="busy"} 1` + "\n",
 		`sesame_http_request_seconds_total{route="GET /v1/sync/state",status="2xx"} 0.03` + "\n",
 		"sesame_go_goroutines ",
 		"sesame_go_heap_bytes ",

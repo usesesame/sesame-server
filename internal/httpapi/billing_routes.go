@@ -11,6 +11,7 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
+	"usesesame.app/backend/internal/busyrefusal"
 )
 
 const (
@@ -382,6 +383,7 @@ func (a *api) stripeWebhook(response http.ResponseWriter, request *http.Request)
 	case a.webhooks <- struct{}{}:
 		defer func() { <-a.webhooks }()
 	default:
+		busyrefusal.Mark(response)
 		response.Header().Set("Retry-After", "5")
 		writeError(response, http.StatusServiceUnavailable, "webhook_busy", "Too many webhooks are being handled. Send this one again shortly.")
 		return
