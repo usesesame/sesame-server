@@ -46,7 +46,15 @@ func New() *Registry {
 }
 
 func (r *Registry) ObserveRequest(route string, status int, elapsed time.Duration) {
-	key := requestKey{route: route, status: statusClass(status)}
+	r.observe(route, statusClass(status), elapsed)
+}
+
+func (r *Registry) ObserveBusyRefusal(route string, elapsed time.Duration) {
+	r.observe(route, "busy", elapsed)
+}
+
+func (r *Registry) observe(route, class string, elapsed time.Duration) {
+	key := requestKey{route: route, status: class}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	stat := r.requests[key]

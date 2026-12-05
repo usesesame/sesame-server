@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/busyrefusal"
 	"usesesame.app/backend/internal/clientaddr"
 )
 
@@ -327,6 +328,7 @@ var (
 )
 
 func writePasswordWorkBusy(response http.ResponseWriter) {
+	busyrefusal.Mark(response)
 	response.Header().Set("Retry-After", strconv.Itoa(passwordWorkRetrySeconds))
 	writeError(response, http.StatusServiceUnavailable, "password_check_busy", "The server is busy checking passwords. Try again in a moment.")
 }

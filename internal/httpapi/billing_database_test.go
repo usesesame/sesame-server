@@ -754,10 +754,15 @@ func TestAtMostFourWebhooksRunAtOnce(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
+	logs := captureRequestLogs(t)
 	busy := env.webhook("evt_busy_4", "customer.subscription.updated", "subscription", "sub_busy_4", "", time.Now())
+	refusals := requestLines(logs())
 	close(env.stripe.gate)
 	if busy.Code != http.StatusServiceUnavailable || busy.Header().Get("Retry-After") == "" {
 		t.Fatalf("a fifth webhook = %d %s", busy.Code, busy.Body.String())
+	}
+	if len(refusals) != 1 || refusals[0]["level"] != "WARN" || refusals[0]["refusal"] != "busy" {
+		t.Fatalf("the busy webhook logged %v, want one WARN line with refusal busy", refusals)
 	}
 	for range 4 {
 		if recorder := <-results; recorder.Code != http.StatusOK {

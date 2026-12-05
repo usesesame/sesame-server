@@ -11,6 +11,7 @@ import (
 type observation struct {
 	route  string
 	status int
+	busy   bool
 }
 
 type recordingObserver struct {
