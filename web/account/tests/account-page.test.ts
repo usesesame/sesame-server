@@ -755,6 +755,22 @@ async function openSyncedVault(status: SyncVaultStatus = syncedVault) {
   return (await screen.findByText('Encrypted copy kept by Sesame')).closest('.list-row') as HTMLElement
 }
 
+test('removing a desktop says it stays in the synced vault only when the account has one', async () => {
+  const syncNote = 'The desktop also stays in your synced vault until you remove it from Sync on another device.'
+  await openSyncedVault()
+  const row = screen.getByText('Studio desktop').closest('li') as HTMLElement
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+  expect(row.textContent).toContain('Its vault stays on that computer. ' + syncNote)
+  cleanup()
+
+  auth.getSyncVault.mockResolvedValue({ available: true, hasVault: false, approvedDevices: 0 })
+  const plain = await openDesktops()
+  await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalled())
+  await fireEvent.click(within(plain).getByRole('button', { name: 'Remove' }))
+  expect(plain.textContent).toContain('Its vault stays on that computer.')
+  expect(plain.textContent).not.toContain(syncNote)
+})
+
 test('the Desktops page shows the synced vault only when the server has one for this account', async () => {
   for (const status of [
     { available: false, hasVault: false, approvedDevices: 0 },
