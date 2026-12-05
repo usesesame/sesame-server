@@ -77,7 +77,7 @@ var actionLabels = map[string]string{
 
 func safeActionURL(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != "" && parsed.User == nil
+	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Hostname() != "" && parsed.User == nil
 }
 
 func emailContentFor(message httpapi.AccountEmail) (emailContent, error) {

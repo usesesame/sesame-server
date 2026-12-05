@@ -106,6 +106,48 @@ describe('mail capture', () => {
       await mailbox.close()
     }
   })
+
+  it('reads the decoded plain text part of a multipart quoted-printable message', async () => {
+    const mailbox = await startMailbox()
+    try {
+      const [host, port] = mailbox.address.split(':')
+      const socket = net.connect(Number(port), host)
+      const send = (line) => new Promise((resolveSend) => socket.write(`${line}\r\n`, resolveSend))
+      const body = [
+        'Subject: Verify your Sesame account email',
+        'Content-Type: multipart/alternative;',
+        ' boundary="outer"',
+        '',
+        '--outer',
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: quoted-printable',
+        '',
+        'Verify email:',
+        'http://localhost/verify-email#token=3Dabc_DEF-123xyz_long_token_value_that_wr=',
+        'aps_onto_the_next_line',
+        '',
+        '--outer',
+        'Content-Type: multipart/related; type="text/html"; boundary="inner"',
+        '',
+        '--inner',
+        'Content-Type: text/html; charset=UTF-8',
+        'Content-Transfer-Encoding: quoted-printable',
+        '',
+        '<a href=3D"http://localhost/verify-email#token=3Dwrong">Verify</a>',
+        '--inner--',
+        '',
+        '--outer--',
+        '.',
+      ].join('\r\n')
+      for (const line of ['EHLO localhost', 'MAIL FROM:<accounts@example.com>', 'RCPT TO:<ada@example.com>', 'DATA', body, 'QUIT']) await send(line)
+      const message = await mailbox.waitFor('ada@example.com', 'Verify your Sesame account email', 5)
+      assert.match(message.text, /#token=abc_DEF-123xyz_long_token_value_that_wraps_onto_the_next_line\r\n/)
+      assert.doesNotMatch(message.text, /wrong|=3D|<a /)
+      socket.destroy()
+    } finally {
+      await mailbox.close()
+    }
+  })
 })
 
 describe('browser with a cookie jar', () => {

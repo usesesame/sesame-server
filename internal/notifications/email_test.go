@@ -177,7 +177,7 @@ func TestAnActionURLThatIsNotAnHTTPAddressIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new SMTP sender: %v", err)
 	}
-	for _, actionURL := range []string{"javascript:alert(1)", "mailto:river@example.invalid", "//phish.example.invalid/reset", "https:///no-host", "ftp://files.example.invalid/x", "https://river:secret@account.example.invalid/support", "data:text/html,hi"} {
+	for _, actionURL := range []string{"javascript:alert(1)", "mailto:river@example.invalid", "//phish.example.invalid/reset", "https:///no-host", "https://:443/reset", "ftp://files.example.invalid/x", "https://river:secret@account.example.invalid/support", "data:text/html,hi"} {
 		for _, message := range []httpapi.AccountEmail{
 			{Kind: "support-reply", To: "river@example.invalid", Subject: "Sesame support replied to your request", Body: "Sign in to read the reply.", ActionURL: actionURL, ExpiresAt: time.Now().Add(time.Hour)},
 			linkEmail("recover-password", actionURL),

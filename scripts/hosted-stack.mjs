@@ -92,10 +92,38 @@ function freePort() {
   })
 }
 
-function parseMessage(envelopeTo, raw) {
+function splitEntity(raw) {
   const [head, ...rest] = raw.split('\r\n\r\n')
-  const subject = head.match(/^Subject: (.*)$/m)?.[1] ?? ''
-  return { to: envelopeTo, subject, text: rest.join('\r\n\r\n') }
+  return { head: head.replace(/\r\n[ \t]+/g, ' '), body: rest.join('\r\n\r\n') }
+}
+
+function headerValue(head, name) {
+  return head.match(new RegExp(`^${name}:[ \\t]*(.*)$`, 'im'))?.[1].trim() ?? ''
+}
+
+function decodeQuotedPrintable(text) {
+  const bytes = text.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+  return Buffer.from(bytes, 'latin1').toString('utf8')
+}
+
+function plainText({ head, body }) {
+  const contentType = headerValue(head, 'Content-Type')
+  const boundary = contentType.match(/boundary="?([^";]+)"?/i)?.[1]
+  if (/^multipart\//i.test(contentType) && boundary) {
+    for (const part of body.split(`--${boundary}`).slice(1)) {
+      if (part.startsWith('--')) break
+      const text = plainText(splitEntity(part.replace(/^\r\n/, '')))
+      if (text !== null) return text
+    }
+    return null
+  }
+  if (contentType && !/^text\/plain/i.test(contentType)) return null
+  return /quoted-printable/i.test(headerValue(head, 'Content-Transfer-Encoding')) ? decodeQuotedPrintable(body) : body
+}
+
+function parseMessage(envelopeTo, raw) {
+  const entity = splitEntity(raw)
+  return { to: envelopeTo, subject: headerValue(entity.head, 'Subject'), text: plainText(entity) ?? entity.body }
 }
 
 export async function startMailbox() {
