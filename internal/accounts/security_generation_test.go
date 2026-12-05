@@ -604,11 +604,14 @@ func TestCredentialSetupIsRequiredAfterFirstVerificationUntilACredentialExists(t
 	if required, err := store.CredentialSetupRequired(ctx, "acct-setup-state"); err != nil || required {
 		t.Fatalf("account with a passkey setup required = %v, error = %v, want false", required, err)
 	}
-	if removed, err := store.DeleteCredential(ctx, "acct-setup-state", bytes.Repeat([]byte{0x23}, 16)); err != nil || !removed {
-		t.Fatalf("delete passkey removed = %v, error = %v", removed, err)
+	if removed, err := store.DeleteCredential(ctx, "acct-setup-state", bytes.Repeat([]byte{0x23}, 16)); !errors.Is(err, ErrLastSignInMethod) || removed {
+		t.Fatalf("delete the only passkey removed = %v, error = %v, want ErrLastSignInMethod", removed, err)
 	}
 	if err := store.EnrollPassword(ctx, "acct-setup-state", securityGenerationOf(t, db, "acct-setup-state"), "fictional-new-hash"); err != nil {
 		t.Fatalf("enroll password: %v", err)
+	}
+	if removed, err := store.DeleteCredential(ctx, "acct-setup-state", bytes.Repeat([]byte{0x23}, 16)); err != nil || !removed {
+		t.Fatalf("delete passkey once a password exists removed = %v, error = %v", removed, err)
 	}
 	if required, err := store.CredentialSetupRequired(ctx, "acct-setup-state"); err != nil || required {
 		t.Fatalf("account with a password setup required = %v, error = %v, want false", required, err)

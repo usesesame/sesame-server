@@ -275,15 +275,18 @@ and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
 
-An email change, the start of a passkey registration, desktop-link creation and
-setting a first password on an account that has a passkey need a confirmation
-instead, because a stolen cookie from a fresh sign-in would
-otherwise be enough. Either reauthenticate route sets the confirmation on that
-session. It lasts five minutes and covers one of these changes, and the change
-uses it only after its own input checks pass. Without one the request receives
-`403 confirmation_required`. An account with no password and no passkey can
-still start its first passkey registration or set its first password with a
-recent session.
+An email change, the start of a passkey registration, passkey removal,
+desktop-link creation and setting a first password on an account that has a
+passkey need a confirmation instead, because a stolen cookie from a fresh
+sign-in would otherwise be enough. Either reauthenticate route sets the
+confirmation on that session. It lasts five minutes and covers one of these
+changes, and the change uses it only after its own input checks, rate limits
+and password hashing pass. Without one the request receives
+`403 confirmation_required`. Desktop-link cancellation, connected-device
+removal or renaming, synced vault deletion and browser-session revocation clear
+a confirmation the session holds. An account with no password and no
+passkey can still start its first passkey registration or set its first
+password with a recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and
@@ -293,11 +296,14 @@ creation of the replacement current session are one database transaction.
 
 - `POST /v1/account/passkey/register/begin` and `.../finish` register a
   WebAuthn passkey for the signed-in account. Registration requires a
-  confirmation, described above.
+  confirmation, described above. The finish step answers
+  `400 passkey_ceremony_mismatch` to a ceremony that was not started as a
+  registration for this account.
 - `POST /v1/auth/passkey/login/begin` and `.../finish` sign in with a
   discoverable passkey and mark the session recently authenticated.
 - `GET /v1/account/passkeys` lists them; `DELETE /v1/account/passkeys?id=<hex>`
-  removes one.
+  removes one after a confirmation. An account with no password keeps its last
+  passkey and the request receives `409 last_sign_in_method`.
 
 A passkey authenticates the website account only. It never unlocks,
 identifies, or touches a local vault, and no vault material is part of any

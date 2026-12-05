@@ -328,8 +328,9 @@
   async function addPasskey() {
     securityBusy = true; passkeyError = ''
     try {
-      await confirmSensitive(securityPassword)
+      if (!credentialSetupRequired) await confirmSensitive(securityPassword)
       await registerPasskey(newPasskeyName.trim() || 'Passkey')
+      credentialSetupRequired = false
       securityPassword = ''; newPasskeyName = ''
       await loadPasskeys()
     } catch (reason) { passkeyError = reason instanceof Error ? reason.message : 'That passkey could not be added.' }
@@ -798,19 +799,19 @@
             </div>
             <div class="code-card-manage">
               {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-              <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>Regenerate</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={deviceRowBusy || !devicesPassword}>Cancel</button></div>
+              <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Regenerate</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Cancel</button></div>
             </div>
           </div>
         {:else if link?.state === 'connected'}
           <Notice kind="ok" title="Desktop connected" role="status" />
           <div class="password-action">
             {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-            <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>Connect another desktop</button>
+            <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Connect another desktop</button>
           </div>
         {:else}
           <div class="password-action">
             {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-            <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
+            <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
           </div>
         {/if}
       </section>

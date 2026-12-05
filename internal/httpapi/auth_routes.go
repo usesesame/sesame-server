@@ -286,26 +286,29 @@ type passwordSetupRequest struct {
 	NewPassword string `json:"newPassword"`
 }
 
-func (a *api) passwordSetupConfirmed(response http.ResponseWriter, request *http.Request, accountID string, sessionTokenHash []byte) bool {
-	_, existingHash, err := a.config.Accounts.FindByID(request.Context(), accountID)
+func (a *api) passwordSetupNeedsConfirmation(response http.ResponseWriter, request *http.Request, user accounts.User) (bool, bool) {
+	if !user.EmailVerified {
+		return false, true
+	}
+	_, existingHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "password_setup_unavailable", "Setting your password is temporarily unavailable.")
-		return false
+		return false, false
 	}
 	if existingHash != "" {
 		writeError(response, http.StatusConflict, "password_already_set", "This account already has a password. Change it from the security settings.")
-		return false
+		return false, false
 	}
 	confirmations, ok := a.confirmationStore(response)
 	if !ok {
-		return false
+		return false, false
 	}
-	setupRequired, err := confirmations.CredentialSetupRequired(request.Context(), accountID)
+	setupRequired, err := confirmations.CredentialSetupRequired(request.Context(), user.ID)
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "password_setup_unavailable", "Setting your password is temporarily unavailable.")
-		return false
+		return false, false
 	}
-	return setupRequired || a.useSessionConfirmation(response, request, sessionTokenHash)
+	return !setupRequired, true
 }
 
 func (a *api) setupPassword(response http.ResponseWriter, request *http.Request) {
@@ -328,7 +331,8 @@ func (a *api) setupPassword(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusBadRequest, "invalid_password", "Use a new password of 12 to 1024 characters.")
 		return
 	}
-	if user.EmailVerified && !a.passwordSetupConfirmed(response, request, user.ID, sessionTokenHash) {
+	needsConfirmation, ok := a.passwordSetupNeedsConfirmation(response, request, user)
+	if !ok {
 		return
 	}
 	passwordHash, err := hashPassword(response, request, input.NewPassword)
@@ -337,6 +341,9 @@ func (a *api) setupPassword(response http.ResponseWriter, request *http.Request)
 	}
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "password_setup_unavailable", "Setting your password is temporarily unavailable.")
+		return
+	}
+	if needsConfirmation && !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	err = store.EnrollPassword(request.Context(), user.ID, session.SecurityGeneration, passwordHash)

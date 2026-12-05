@@ -57,7 +57,7 @@ func (a *api) removeAccountSyncVault(response http.ResponseWriter, request *http
 		writeError(response, http.StatusUnsupportedMediaType, "request_body_not_supported", "Deleting the synced vault does not accept a request body.")
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}

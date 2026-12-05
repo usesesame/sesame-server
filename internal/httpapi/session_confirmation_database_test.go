@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -469,5 +470,147 @@ func TestAccountWithoutCredentialsSetsItsFirstPasswordWithoutAConfirmation(t *te
 	}
 	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_accounts WHERE id = $1 AND password_hash <> ''`, accountID); count != 1 {
 		t.Fatal("the first password was not stored")
+	}
+}
+
+func (c *preHijackClient) deletePasskey(passkey testPasskey) *httptest.ResponseRecorder {
+	return c.request(http.MethodDelete, "/v1/account/passkeys?id="+hex.EncodeToString(passkey.id), nil)
+}
+
+func (e *preHijackEnv) confirmWithPasskey(t *testing.T, client *preHijackClient, passkey testPasskey, counter uint32) {
+	t.Helper()
+	if begin := client.beginPasskeyConfirmation(t); begin.Code != http.StatusOK {
+		t.Fatalf("passkey check begin = %d: %s", begin.Code, begin.Body.String())
+	}
+	if finished := client.finishPasskeyConfirmation(e.passkeyAssertion(t, client, passkey, counter, true)); finished.Code != http.StatusNoContent {
+		t.Fatalf("passkey check finish = %d: %s", finished.Code, finished.Body.String())
+	}
+}
+
+func TestAStolenCookieCannotRemoveTheLastPasskeyToReachTheSetupExemption(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID, passkey := passkeyOnlyAccount(t, env, "last-passkey")
+	requireConfirmationRefusal(t, "passkey removal", client.deletePasskey(passkey))
+	requireConfirmationRefusal(t, "password setup", client.setupPassword("fictional-stolen-cookie-password"))
+
+	env.confirmWithPasskey(t, client, passkey, 2)
+	if refused := client.deletePasskey(passkey); refused.Code != http.StatusConflict || errorCode(t, refused) != "last_sign_in_method" {
+		t.Fatalf("removing the only passkey of a passwordless account = %d: %s", refused.Code, refused.Body.String())
+	}
+	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 1 {
+		t.Fatalf("passkeys after the refused removal = %d, want 1", count)
+	}
+	requireConfirmationRefusal(t, "password setup after the refused removal", client.setupPassword("fictional-stolen-cookie-password"))
+}
+
+func TestRemovingAPasskeyFromAnAccountWithAPasswordUsesTheConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID, _ := env.verifiedOwner(t, "passkey-removal")
+	client.mustConfirmWithPassword(t)
+	passkey := env.registerPasskey(t, client, accountID)
+	requireConfirmationRefusal(t, "passkey removal", client.deletePasskey(passkey))
+	client.mustConfirmWithPassword(t)
+	if removed := client.deletePasskey(passkey); removed.Code != http.StatusNoContent {
+		t.Fatalf("passkey removal after the confirmation = %d: %s", removed.Code, removed.Body.String())
+	}
+	if confirmed, _ := env.confirmedAt(t, client); confirmed {
+		t.Fatal("the passkey removal left its confirmation unspent")
+	}
+}
+
+func TestActionsThatNeedNoConfirmationClearTheOneTheSessionHolds(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, _, _ := env.verifiedOwner(t, "leftover")
+	for _, action := range []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"desktop code cancel", http.MethodDelete, "/v1/account/desktop-link"},
+		{"desktop removal", http.MethodDelete, "/v1/account/devices/missing-desktop"},
+		{"desktop rename", http.MethodPatch, "/v1/account/devices/missing-desktop"},
+		{"synced vault deletion", http.MethodDelete, "/v1/account/sync-vault"},
+		{"session revoke", http.MethodDelete, "/v1/account/sessions/missing-session"},
+	} {
+		client.mustConfirmWithPassword(t)
+		var body any
+		if action.method == http.MethodPatch {
+			body = map[string]any{"name": "Fictional desktop"}
+		}
+		client.request(action.method, action.path, body)
+		if confirmed, _ := env.confirmedAt(t, client); confirmed {
+			t.Fatalf("%s left the confirmation for a stolen copy of the cookie", action.name)
+		}
+	}
+}
+
+func TestAPasswordAlreadySetKeepsTheConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, _, _ := env.verifiedOwner(t, "already-set")
+	client.mustConfirmWithPassword(t)
+	if refused := client.setupPassword("fictional-second-password"); refused.Code != http.StatusConflict || errorCode(t, refused) != "password_already_set" {
+		t.Fatalf("setup on an account with a password = %d: %s", refused.Code, refused.Body.String())
+	}
+	if confirmed, _ := env.confirmedAt(t, client); !confirmed {
+		t.Fatal("a refused setup spent the confirmation")
+	}
+}
+
+func TestBusyPasswordWorkKeepsTheConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, _, passkey := passkeyOnlyAccount(t, env, "busy-setup")
+	env.confirmWithPasskey(t, client, passkey, 2)
+	installBusyPasswordWork(t)
+	if busy := client.setupPassword("fictional-owner-chosen-password"); busy.Code != http.StatusServiceUnavailable {
+		t.Fatalf("password setup while password work is busy = %d: %s", busy.Code, busy.Body.String())
+	}
+	if confirmed, _ := env.confirmedAt(t, client); !confirmed {
+		t.Fatal("a busy refusal spent the confirmation")
+	}
+}
+
+func TestRegistrationFinishRefusesAPasskeyConfirmationCeremony(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, _, _ := passkeyOnlyAccount(t, env, "ceremony-kind")
+	if begin := client.beginPasskeyConfirmation(t); begin.Code != http.StatusOK {
+		t.Fatalf("passkey check begin = %d: %s", begin.Code, begin.Body.String())
+	}
+	finished := client.request(http.MethodPost, "/v1/account/passkey/register/finish", map[string]any{"id": "x"})
+	if finished.Code != http.StatusBadRequest || errorCode(t, finished) != "passkey_ceremony_mismatch" {
+		t.Fatalf("registration finish with a confirmation ceremony = %d: %s", finished.Code, finished.Body.String())
+	}
+}
+
+func TestEmailChangeLimitKeepsTheConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, _, _ := env.verifiedOwner(t, "mail-limit")
+	target := env.uniqueEmail("mail-limit-target")
+	for attempt := range identityMailLimit {
+		client.mustConfirmWithPassword(t)
+		if accepted := client.changeEmail(target); accepted.Code != http.StatusAccepted {
+			t.Fatalf("email change %d = %d: %s", attempt, accepted.Code, accepted.Body.String())
+		}
+	}
+	client.mustConfirmWithPassword(t)
+	if limited := client.changeEmail(target); limited.Code != http.StatusTooManyRequests {
+		t.Fatalf("email change over the limit = %d: %s", limited.Code, limited.Body.String())
+	}
+	if confirmed, _ := env.confirmedAt(t, client); !confirmed {
+		t.Fatal("a rate limited email change spent the confirmation")
+	}
+}
+
+func TestRegistrationBeginThatCannotStartKeepsTheConfirmation(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID, _ := env.verifiedOwner(t, "begin-broken")
+	if _, err := env.db.ExecContext(context.Background(), `INSERT INTO sesame_webauthn_credentials (credential_id, account_id, credential, name) VALUES ($1, $2, '{"id":5}', 'Fictional unreadable passkey')`, []byte("fictional-unreadable-"+accountID), accountID); err != nil {
+		t.Fatalf("store an unreadable passkey: %v", err)
+	}
+	client.mustConfirmWithPassword(t)
+	if failed := client.beginPasskeyRegistration(); failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("registration begin with an unreadable passkey = %d: %s", failed.Code, failed.Body.String())
+	}
+	if confirmed, _ := env.confirmedAt(t, client); !confirmed {
+		t.Fatal("a registration that could not start spent the confirmation")
 	}
 }

@@ -376,12 +376,12 @@ func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your current email address before changing it.")
 		return
 	}
-	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
-		return
-	}
 	// Bounded again by the destination so this route cannot mail people with no Sesame account.
 	if !a.allowIdentity(response, request, "email-change", user.ID, identityMailLimit, identityMailWindow) ||
 		!a.allowIdentity(response, request, "email-change-target", newEmail, identityMailLimit, identityMailWindow) {
+		return
+	}
+	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
@@ -491,7 +491,7 @@ func (a *api) revokeAllAccountSessions(response http.ResponseWriter, request *ht
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -511,7 +511,7 @@ func (a *api) accountSession(response http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
-	user, current, _, ok := a.recentSessionForRequest(response, request)
+	user, current, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -963,6 +963,17 @@ func (a *api) recentSessionForRequest(response http.ResponseWriter, request *htt
 		return accounts.User{}, accounts.SessionInfo{}, nil, false
 	}
 	return user, session, tokenHash, true
+}
+
+func (a *api) recentSessionWithoutConfirmation(response http.ResponseWriter, request *http.Request) (accounts.User, accounts.SessionInfo, bool) {
+	user, session, tokenHash, ok := a.recentSessionForRequest(response, request)
+	if !ok {
+		return accounts.User{}, accounts.SessionInfo{}, false
+	}
+	if store, ok := a.config.Accounts.(accounts.SessionConfirmationStore); ok {
+		_, _ = store.ConsumeSessionConfirmation(request.Context(), tokenHash, time.Now().UTC(), sessionConfirmationTTL)
+	}
+	return user, session, true
 }
 
 func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, token string, expiresAt time.Time) error {

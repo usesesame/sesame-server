@@ -92,7 +92,7 @@ func (a *api) cancelDesktopLink(response http.ResponseWriter, request *http.Requ
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "desktop-link-cancel", 20, time.Minute) {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -137,7 +137,7 @@ func (a *api) revokeAccountDevice(response http.ResponseWriter, request *http.Re
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "account-device-revoke", 20, time.Minute) {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -173,7 +173,7 @@ func (a *api) renameAccountDevice(response http.ResponseWriter, request *http.Re
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "account-device-rename") {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}

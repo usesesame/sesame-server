@@ -33,6 +33,7 @@ var (
 	ErrEmailUnverified            = errors.New("account email is not verified")
 	ErrSecurityStateChanged       = errors.New("account security state changed")
 	ErrPasswordAlreadySet         = errors.New("account already has a password")
+	ErrLastSignInMethod           = errors.New("the last way to sign in cannot be removed")
 	ErrIdempotencyConflict        = errors.New("idempotency key does not match this request")
 	ErrDownloadTicketUsed         = errors.New("download ticket has already been redeemed")
 )
