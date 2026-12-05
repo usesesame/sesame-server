@@ -46,7 +46,7 @@ func (a *api) regenerateDesktopLink(response http.ResponseWriter, request *http.
 		writeError(response, http.StatusUnsupportedMediaType, "request_body_not_supported", "Creating a desktop link does not accept a request body.")
 		return
 	}
-	user, session, _, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.sessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -57,6 +57,9 @@ func (a *api) regenerateDesktopLink(response http.ResponseWriter, request *http.
 	manager, ok := a.config.Accounts.(accounts.DesktopLinkManager)
 	if !ok {
 		writeError(response, http.StatusServiceUnavailable, "desktop_link_unavailable", "Desktop linking is not configured.")
+		return
+	}
+	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	code, codeHash, err := accounts.NewSessionToken()
@@ -89,7 +92,7 @@ func (a *api) cancelDesktopLink(response http.ResponseWriter, request *http.Requ
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "desktop-link-cancel", 20, time.Minute) {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -134,7 +137,7 @@ func (a *api) revokeAccountDevice(response http.ResponseWriter, request *http.Re
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "account-device-revoke", 20, time.Minute) {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -170,7 +173,7 @@ func (a *api) renameAccountDevice(response http.ResponseWriter, request *http.Re
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "account-device-rename") {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}

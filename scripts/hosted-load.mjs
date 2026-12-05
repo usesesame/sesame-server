@@ -77,6 +77,7 @@ async function provisionLoadAccount(stack, binaries, legal, index) {
   const session = websiteFor(stack, address)
   await session.protect()
   expectStatus(await session.call('POST', '/v1/auth/login', { json: { email, password: accountPassword } }), 200, `sign in ${email}`)
+  expectStatus(await session.call('POST', '/v1/account/reauthenticate', { json: { password: accountPassword } }), 204, `confirm ${email}`)
   const code = expectStatus(await session.call('POST', '/v1/account/desktop-link'), 201, `link code ${email}`).json.code
   const linked = expectStatus(await request(stack.instance, 'POST', '/v1/desktop/link', { json: { code, deviceName: `Load desktop ${index}` }, headers: { 'x-forwarded-for': address } }), 201, `link ${email}`)
   const device = syncDevice(`syncLoad${String(index).padStart(11, '0')}`, linked.json.accessToken)

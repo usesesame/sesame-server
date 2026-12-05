@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte'
 
   export let onComplete: () => void
+  export let beforeSubmit: (() => Promise<void>) | undefined = undefined
 
   let newPassword = ''
   let confirmPassword = ''
@@ -21,6 +22,7 @@
     }
     submitting = true
     try {
+      if (beforeSubmit) await beforeSubmit()
       await setupPassword(newPassword)
       newPassword = ''
       confirmPassword = ''

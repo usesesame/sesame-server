@@ -52,8 +52,17 @@ func (a *api) passkeyRegisterBegin(response http.ResponseWriter, request *http.R
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
+		return
+	}
+	confirmations, ok := a.confirmationStore(response)
+	if !ok {
+		return
+	}
+	setupRequired, err := confirmations.CredentialSetupRequired(request.Context(), user.ID)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "passkey_unavailable", "Sesame could not start passkey registration.")
 		return
 	}
 	waUser, ok := a.webAuthnUser(response, store, request, user)
@@ -65,6 +74,9 @@ func (a *api) passkeyRegisterBegin(response http.ResponseWriter, request *http.R
 	creation, session, err := wa.BeginRegistration(waUser, webauthn.WithAuthenticatorSelection(selection))
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "passkey_unavailable", "Sesame could not start passkey registration.")
+		return
+	}
+	if !setupRequired && !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	if !a.storeCeremony(response, request, user.ID, session) {
@@ -89,7 +101,7 @@ func (a *api) passkeyRegisterFinish(response http.ResponseWriter, request *http.
 	if !ok {
 		return
 	}
-	if accountID != user.ID {
+	if accountID != user.ID || len(session.CredParams) == 0 {
 		writeError(response, http.StatusBadRequest, "passkey_ceremony_mismatch", "That passkey registration did not match your account.")
 		return
 	}
@@ -111,6 +123,91 @@ func (a *api) passkeyRegisterFinish(response http.ResponseWriter, request *http.
 	a.recordAccountEvent(request.Context(), user.ID, "passkey_added", passkeyName(request), nil)
 	a.sendSecurityNotification(request.Context(), user, "security-passkey-added", "A passkey was added to your Sesame account", "A new passkey was added to your Sesame website account.")
 	writeJSON(response, http.StatusCreated, map[string]any{"registered": true})
+}
+
+func (a *api) passkeyConfirmBegin(response http.ResponseWriter, request *http.Request) {
+	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "reauthenticate") {
+		return
+	}
+	wa, store, ok := a.passkeyContext(response)
+	if !ok {
+		return
+	}
+	user, _, _, ok := a.sessionForRequest(response, request)
+	if !ok {
+		return
+	}
+	if !a.allowIdentity(response, request, "reauthenticate", user.ID, identityGuessLimit, identityGuessWindow) {
+		return
+	}
+	waUser, ok := a.webAuthnUser(response, store, request, user)
+	if !ok {
+		return
+	}
+	if len(waUser.WebAuthnCredentials()) == 0 {
+		writeError(response, http.StatusBadRequest, "passkey_not_found", "This account has no passkey.")
+		return
+	}
+	assertion, session, err := wa.BeginLogin(waUser, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "passkey_unavailable", "Sesame could not start the passkey check.")
+		return
+	}
+	if !a.storeCeremony(response, request, user.ID, session) {
+		return
+	}
+	writeJSON(response, http.StatusOK, assertion)
+}
+
+func (a *api) passkeyConfirmFinish(response http.ResponseWriter, request *http.Request) {
+	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "reauthenticate") {
+		return
+	}
+	wa, store, ok := a.passkeyContext(response)
+	if !ok {
+		return
+	}
+	user, _, sessionTokenHash, ok := a.sessionForRequest(response, request)
+	if !ok {
+		return
+	}
+	confirmations, ok := a.confirmationStore(response)
+	if !ok {
+		return
+	}
+	accountID, session, ok := a.takeCeremony(response, request)
+	if !ok {
+		return
+	}
+	if accountID != user.ID || len(session.CredParams) != 0 || len(session.AllowedCredentialIDs) == 0 {
+		writeError(response, http.StatusBadRequest, "passkey_ceremony_mismatch", "That passkey check did not match your account.")
+		return
+	}
+	waUser, ok := a.webAuthnUser(response, store, request, user)
+	if !ok {
+		return
+	}
+	request.Body = http.MaxBytesReader(response, request.Body, maxPasskeyBodyBytes)
+	credential, err := wa.FinishLogin(waUser, session, request)
+	if err != nil {
+		writeError(response, http.StatusUnauthorized, "passkey_confirmation_failed", "That passkey could not be verified.")
+		return
+	}
+	if credential.Authenticator.CloneWarning {
+		a.recordAccountEvent(request.Context(), user.ID, "passkey_clone_warning", "Passkey", nil)
+		writeError(response, http.StatusUnauthorized, "passkey_clone_warning", "Sesame refused that passkey because its authenticator reported a possible clone. Remove the passkey and register it again.")
+		return
+	}
+	if err := persistPasskeyCredentialState(request.Context(), store, credential); err != nil {
+		requestLog(request.Context()).Error("passkey credential state could not be persisted after a successful confirmation", "error", err)
+		writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+		return
+	}
+	if err := confirmations.ConfirmSession(request.Context(), sessionTokenHash, time.Now().UTC()); err != nil {
+		writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+		return
+	}
+	response.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) passkeyLoginBegin(response http.ResponseWriter, request *http.Request) {
@@ -249,7 +346,7 @@ func (a *api) deletePasskey(response http.ResponseWriter, request *http.Request)
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -258,7 +355,14 @@ func (a *api) deletePasskey(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusBadRequest, "invalid_passkey", "That passkey id is invalid.")
 		return
 	}
+	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
+		return
+	}
 	deleted, err := store.DeleteCredential(request.Context(), user.ID, credentialID)
+	if errors.Is(err, accounts.ErrLastSignInMethod) {
+		writeError(response, http.StatusConflict, "last_sign_in_method", "Add a password or another passkey before removing this one.")
+		return
+	}
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "passkey_unavailable", "Sesame could not remove that passkey.")
 		return

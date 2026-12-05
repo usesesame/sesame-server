@@ -13,6 +13,12 @@ const (
 	TokenChangeEmail     = "change_email"
 )
 
+type SessionConfirmationStore interface {
+	ConfirmSession(context.Context, []byte, time.Time) error
+	ConsumeSessionConfirmation(context.Context, []byte, time.Time, time.Duration) (bool, error)
+	CredentialSetupRequired(context.Context, string) (bool, error)
+}
+
 // Website-account lifecycle and browser-session security; no vault-data methods.
 type AccountSecurityStore interface {
 	RegisterEligible(context.Context, Registration) (User, error)
@@ -231,6 +237,32 @@ func (s *PostgresStore) MarkSessionAuthenticated(ctx context.Context, tokenHash 
 		return err
 	}
 	return affectedOrNotFound(result)
+}
+
+func (s *PostgresStore) ConfirmSession(ctx context.Context, tokenHash []byte, confirmedAt time.Time) error {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE sesame_sessions SET authenticated_at = $2, last_seen_at = $2, confirmed_at = $2
+		WHERE token_hash = $1 AND expires_at > $2
+	`, tokenHash, confirmedAt)
+	if err != nil {
+		return err
+	}
+	return affectedOrNotFound(result)
+}
+
+func (s *PostgresStore) ConsumeSessionConfirmation(ctx context.Context, tokenHash []byte, now time.Time, maxAge time.Duration) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE sesame_sessions SET confirmed_at = NULL
+		WHERE token_hash = $1 AND expires_at > $2 AND confirmed_at IS NOT NULL AND confirmed_at > $3 AND confirmed_at <= $2
+	`, tokenHash, now, now.Add(-maxAge))
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
 }
 
 func (s *PostgresStore) SessionsForAccount(ctx context.Context, accountID string) ([]SessionInfo, error) {

@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	emailVerificationTTL = 24 * time.Hour
-	passwordRecoveryTTL  = 30 * time.Minute
-	emailChangeTTL       = 30 * time.Minute
-	downloadTicketTTL    = 5 * time.Minute
+	emailVerificationTTL   = 24 * time.Hour
+	passwordRecoveryTTL    = 30 * time.Minute
+	emailChangeTTL         = 30 * time.Minute
+	downloadTicketTTL      = 5 * time.Minute
+	sessionConfirmationTTL = 5 * time.Minute
 )
 
 type EmailSender interface {
@@ -280,10 +281,6 @@ func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "reauthenticate") {
 		return
 	}
-	store, ok := a.accountSecurity(response)
-	if !ok {
-		return
-	}
 	user, _, tokenHash, ok := a.sessionForRequest(response, request)
 	if !ok {
 		return
@@ -313,11 +310,41 @@ func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your account password is incorrect.")
 		return
 	}
-	if err := store.MarkSessionAuthenticated(request.Context(), tokenHash, time.Now().UTC()); err != nil {
+	confirmations, ok := a.confirmationStore(response)
+	if !ok {
+		return
+	}
+	if err := confirmations.ConfirmSession(request.Context(), tokenHash, time.Now().UTC()); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "reauthentication_unavailable", "Authentication could not be refreshed.")
 		return
 	}
 	response.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) confirmationStore(response http.ResponseWriter) (accounts.SessionConfirmationStore, bool) {
+	store, ok := a.config.Accounts.(accounts.SessionConfirmationStore)
+	if !ok {
+		writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+		return nil, false
+	}
+	return store, true
+}
+
+func (a *api) useSessionConfirmation(response http.ResponseWriter, request *http.Request, tokenHash []byte) bool {
+	store, ok := a.confirmationStore(response)
+	if !ok {
+		return false
+	}
+	confirmed, err := store.ConsumeSessionConfirmation(request.Context(), tokenHash, time.Now().UTC(), sessionConfirmationTTL)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+		return false
+	}
+	if !confirmed {
+		writeError(response, http.StatusForbidden, "confirmation_required", "Confirm it's you before making this change.")
+		return false
+	}
+	return true
 }
 
 func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Request) {
@@ -328,7 +355,7 @@ func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
-	user, session, _, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.sessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -345,9 +372,16 @@ func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusBadRequest, "invalid_email", "Enter a different valid email address.")
 		return
 	}
+	if !user.EmailVerified {
+		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your current email address before changing it.")
+		return
+	}
 	// Bounded again by the destination so this route cannot mail people with no Sesame account.
 	if !a.allowIdentity(response, request, "email-change", user.ID, identityMailLimit, identityMailWindow) ||
 		!a.allowIdentity(response, request, "email-change-target", newEmail, identityMailLimit, identityMailWindow) {
+		return
+	}
+	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
@@ -457,7 +491,7 @@ func (a *api) revokeAllAccountSessions(response http.ResponseWriter, request *ht
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -477,7 +511,7 @@ func (a *api) accountSession(response http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
-	user, current, _, ok := a.recentSessionForRequest(response, request)
+	user, current, ok := a.recentSessionWithoutConfirmation(response, request)
 	if !ok {
 		return
 	}
@@ -636,6 +670,11 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
 		return
 	}
+	_, passwordHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
+		return
+	}
 	payload := map[string]any{
 		"account":           user,
 		"access":            access,
@@ -654,6 +693,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"connectedDesktops":       len(devices),
 			"recentAuthenticationAt":  session.AuthenticatedAt,
 			"credentialSetupRequired": setupRequired,
+			"passwordSet":             passwordHash != "",
 		},
 	}
 	if delivery, known := a.verificationEmailDelivery(request.Context(), user); known {
@@ -923,6 +963,20 @@ func (a *api) recentSessionForRequest(response http.ResponseWriter, request *htt
 		return accounts.User{}, accounts.SessionInfo{}, nil, false
 	}
 	return user, session, tokenHash, true
+}
+
+func (a *api) recentSessionWithoutConfirmation(response http.ResponseWriter, request *http.Request) (accounts.User, accounts.SessionInfo, bool) {
+	user, session, tokenHash, ok := a.recentSessionForRequest(response, request)
+	if !ok {
+		return accounts.User{}, accounts.SessionInfo{}, false
+	}
+	if store, ok := a.config.Accounts.(accounts.SessionConfirmationStore); ok {
+		if _, err := store.ConsumeSessionConfirmation(request.Context(), tokenHash, time.Now().UTC(), sessionConfirmationTTL); err != nil {
+			writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+			return accounts.User{}, accounts.SessionInfo{}, false
+		}
+	}
+	return user, session, true
 }
 
 func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, token string, expiresAt time.Time) error {

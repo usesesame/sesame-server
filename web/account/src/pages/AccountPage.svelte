@@ -33,7 +33,7 @@
     type VerificationEmail,
   } from '../lib/auth'
   import { getBillingState, type BillingState } from '../lib/billing'
-  import { deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
+  import { confirmWithPasskey, deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
   import { capabilities, capabilityEnabled, type CapabilityConfig } from '../lib/capabilities'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
@@ -63,6 +63,7 @@
   let capabilityConfig: CapabilityConfig | null = null
   let accessLoaded = false
   let credentialSetupRequired = false
+  let passwordSet = true
   let connectedDesktops = 0
   let verificationEmail: VerificationEmail | undefined
   let billingAvailable = false
@@ -79,6 +80,7 @@
   let passwordError = ''
   let emailFormOpen = false
   let passwordFormOpen = false
+  let passwordSetupOpen = false
   let passkeys: PasskeyInfo[] = []
   let passkeysLoaded = false
   let passkeyError = ''
@@ -197,6 +199,7 @@
       capabilityConfig = configuration
       supportUnread = bootstrap.notificationCounts.support
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
+      passwordSet = bootstrap.security?.passwordSet !== false
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
       billingAvailable = bootstrap.capabilities?.billing === true
@@ -267,6 +270,10 @@
   }
 
   async function confirmSensitive(password: string) {
+    if (!passwordSet) {
+      await confirmWithPasskey()
+      return
+    }
     if (!password) throw new Error('Enter your website account password to continue.')
     await reauthenticate(password)
   }
@@ -321,8 +328,9 @@
   async function addPasskey() {
     securityBusy = true; passkeyError = ''
     try {
-      await confirmSensitive(securityPassword)
+      if (!credentialSetupRequired) await confirmSensitive(securityPassword)
       await registerPasskey(newPasskeyName.trim() || 'Passkey')
+      credentialSetupRequired = false
       securityPassword = ''; newPasskeyName = ''
       await loadPasskeys()
     } catch (reason) { passkeyError = reason instanceof Error ? reason.message : 'That passkey could not be added.' }
@@ -339,7 +347,7 @@
 
   async function removePasskey(id: string) {
     passkeyRowError = ''
-    if (!securityPassword) {
+    if (passwordSet && !securityPassword) {
       passkeyRowError = 'Enter your account password, then remove the passkey again.'
       askForPassword(passkeyPasswordInput)
       return
@@ -423,7 +431,7 @@
   async function removeSession(session: AccountSession) {
     if (sessionsBusy || sessionConfirmId !== session.id) return
     sessionRowError = ''
-    if (!sessionsPassword) {
+    if (passwordSet && !sessionsPassword) {
       sessionRowError = 'Enter your account password, then revoke the session again.'
       askForPassword(sessionsPasswordInput)
       return
@@ -458,7 +466,7 @@
   async function removeAllSessions() {
     if (sessionsBusy || !revokeAllConfirm) return
     revokeAllError = ''
-    if (!sessionsPassword) {
+    if (passwordSet && !sessionsPassword) {
       revokeAllError = 'Enter your account password, then revoke every session again.'
       askForPassword(revokeAllPasswordInput)
       return
@@ -508,7 +516,7 @@
   async function removeSyncVault() {
     if (deviceRowBusy || !syncVaultConfirm) return
     syncVaultError = ''
-    if (!devicesPassword) {
+    if (passwordSet && !devicesPassword) {
       syncVaultError = 'Enter your account password, then delete the synced vault again.'
       askForPassword(syncVaultPasswordInput)
       return
@@ -574,7 +582,7 @@
   async function removeDevice(device: DesktopDevice) {
     if (deviceRowBusy || deviceConfirmId !== device.deviceId) return
     deviceRowError = ''
-    if (!devicesPassword) {
+    if (passwordSet && !devicesPassword) {
       deviceRowError = 'Enter your account password, then remove the desktop again.'
       askForPassword(devicesPasswordInput)
       return
@@ -658,7 +666,7 @@
             {#if !deleteOpen}<button class="button button-danger-text button-sm" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>{/if}
             {#if deleteOpen}
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
-                <label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>{/if}
                 <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
                 {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
                 <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || !deletePassword}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
@@ -679,23 +687,33 @@
             {#if emailFormOpen}
               <form id="email-form" class="account-form row-form" aria-labelledby="email-title" on:submit|preventDefault={startEmailChange}>
                 <label>New email<input type="email" autocomplete="email" bind:value={newEmail} required maxlength="254" /></label>
-                <label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>{/if}
                 <div class="button-row"><button class="button button-secondary" type="submit" disabled={securityBusy}>Send confirmation to new email</button></div>
               </form>
             {/if}
           </div>
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
-            <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
-            {#if passwordFormOpen}
-              <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
-                <label>Current password<input type="password" autocomplete="current-password" bind:value={currentPassword} required /></label>
-                <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
-                <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
-                <div class="button-row"><button class="button" type="submit" disabled={passwordSaving}>{passwordSaving ? 'Saving…' : 'Update password and revoke other sessions'}</button></div>
-              </form>
-            {/if}
-          </div>
+          {#if passwordSet}
+            <div class="settings-row">
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
+              {#if passwordFormOpen}
+                <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
+                  <label>Current password<input type="password" autocomplete="current-password" bind:value={currentPassword} required /></label>
+                  <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
+                  <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
+                  <div class="button-row"><button class="button" type="submit" disabled={passwordSaving}>{passwordSaving ? 'Saving…' : 'Update password and revoke other sessions'}</button></div>
+                </form>
+              {/if}
+            </div>
+          {:else}
+            <div class="settings-row">
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Not set. Add one to sign in without a passkey.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordSetupOpen} aria-controls="password-setup" on:click={() => (passwordSetupOpen = !passwordSetupOpen)}>Set a password</button>
+              {#if passwordSetupOpen}
+                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={() => { passwordSet = true; credentialSetupRequired = false; passwordSetupOpen = false; notice = 'Password set.' }} /></div>
+              {/if}
+            </div>
+          {/if}
         </div>
       </section>
       {#if canUsePasskey}
@@ -707,7 +725,7 @@
                 <li class="list-row" class:confirming={passkeyConfirmId === passkey.id}>
                   {#if passkeyConfirmId === passkey.id}
                     <div class="row-text"><p class="row-title">Remove the passkey "{passkey.name}"?</p> <p class="row-meta">It can no longer sign in to this account.</p></div>
-                    <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} bind:this={passkeyPasswordInput} disabled={securityBusy} /></label><button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)} disabled={securityBusy}>{removingPasskeyId === passkey.id ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={keepPasskey} disabled={securityBusy}>Cancel</button></div>
+                    <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} bind:this={passkeyPasswordInput} disabled={securityBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)} disabled={securityBusy}>{removingPasskeyId === passkey.id ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={keepPasskey} disabled={securityBusy}>Cancel</button></div>
                     {#if passkeyRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{passkeyRowError}</p>{/if}
                   {:else}
                     <div class="row-text"><p class="row-name"><strong>{passkey.name}</strong></p><p class="row-meta row-facts">added {formatDate(passkey.createdAt)}</p></div>
@@ -719,7 +737,7 @@
             <li class="settings-row">
               <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
                 <label>Name<input type="text" bind:value={newPasskeyName} maxlength="64" placeholder="This laptop" /></label>
-                <label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>{/if}
                 <button class="button button-secondary" type="submit" disabled={securityBusy}>Add passkey</button>
               </form>
             </li>
@@ -736,7 +754,7 @@
               <li class="list-row" class:confirming={sessionConfirmId === session.id}>
                 {#if sessionConfirmId === session.id}
                   <div class="row-text"><p class="row-title">{session.current ? 'Revoke this session?' : `Revoke ${session.label || 'this browser session'}?`}</p> <p class="row-meta">{session.current ? 'This browser is signed out.' : 'That browser is signed out.'}</p></div>
-                  <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={sessionsPasswordInput} disabled={sessionsBusy} /></label><button class="button button-danger" type="button" on:click={() => removeSession(session)} disabled={sessionsBusy}>{revokingSession === session.id ? 'Revoking…' : 'Revoke session'}</button><button class="button button-secondary" type="button" on:click={keepSession} disabled={sessionsBusy}>Cancel</button></div>
+                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={sessionsPasswordInput} disabled={sessionsBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeSession(session)} disabled={sessionsBusy}>{revokingSession === session.id ? 'Revoking…' : 'Revoke session'}</button><button class="button button-secondary" type="button" on:click={keepSession} disabled={sessionsBusy}>Cancel</button></div>
                   {#if sessionRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{sessionRowError}</p>{/if}
                 {:else}
                   <div class="row-text"><p class="row-name"><strong>{session.label || 'Browser session'}</strong>{#if session.current}<span class="tag">This browser</span>{/if}</p><p class="row-meta row-facts"><span>last used {formatDate(session.lastSeenAt)}</span><span>expires {formatDate(session.expiresAt)}</span></p></div>
@@ -750,7 +768,7 @@
           {#if revokeAllConfirm}
             <div class="list-row confirming" role="group" aria-labelledby="revoke-all-title">
               <div class="row-text"><p class="row-title" id="revoke-all-title">Revoke every session?</p> <p class="row-meta">Every browser is signed out, this one included.</p></div>
-              <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={revokeAllPasswordInput} disabled={sessionsBusy} /></label><button class="button button-danger" type="button" on:click={removeAllSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Revoking…' : 'Revoke every session'}</button><button class="button button-secondary" type="button" on:click={keepAllSessions} disabled={sessionsBusy}>Cancel</button></div>
+              <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={revokeAllPasswordInput} disabled={sessionsBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={removeAllSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Revoking…' : 'Revoke every session'}</button><button class="button button-secondary" type="button" on:click={keepAllSessions} disabled={sessionsBusy}>Cancel</button></div>
               {#if revokeAllError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{revokeAllError}</p>{/if}
             </div>
           {:else}
@@ -780,20 +798,20 @@
               <button class="button button-secondary button-sm" type="button" on:click={copyDesktopCode}><Icon name="copy" size={14} />{copied ? 'Copied' : 'Copy code'}</button>
             </div>
             <div class="code-card-manage">
-              <label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>
-              <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>Regenerate</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={deviceRowBusy || !devicesPassword}>Cancel</button></div>
+              {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
+              <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Regenerate</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Cancel</button></div>
             </div>
           </div>
         {:else if link?.state === 'connected'}
           <Notice kind="ok" title="Desktop connected" role="status" />
           <div class="password-action">
-            <label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>
-            <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>Connect another desktop</button>
+            {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
+            <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Connect another desktop</button>
           </div>
         {:else}
           <div class="password-action">
-            <label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>
-            <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
+            {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
+            <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
           </div>
         {/if}
       </section>
@@ -805,11 +823,11 @@
               <li class="list-row" class:confirming={deviceConfirmId === device.deviceId}>
                 {#if deviceConfirmId === device.deviceId}
                   <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">Its vault stays on that computer.</p></div>
-                  <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={devicesPasswordInput} disabled={deviceRowBusy} /></label><button class="button button-danger" type="button" on:click={() => removeDevice(device)} disabled={deviceRowBusy}>{revokingDeviceId === device.deviceId ? 'Removing…' : 'Remove desktop'}</button><button class="button button-secondary" type="button" on:click={keepDevice} disabled={deviceRowBusy}>Cancel</button></div>
+                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={devicesPasswordInput} disabled={deviceRowBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeDevice(device)} disabled={deviceRowBusy}>{revokingDeviceId === device.deviceId ? 'Removing…' : 'Remove desktop'}</button><button class="button button-secondary" type="button" on:click={keepDevice} disabled={deviceRowBusy}>Cancel</button></div>
                   {#if deviceRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{deviceRowError}</p>{/if}
                 {:else}
                   <div class="row-text">
-                    {#if renameDraftId === device.deviceId}<label class="row-rename-label" for="device-rename-{device.deviceId}">Desktop name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={renameDraftValue} maxlength="64" disabled={deviceRowBusy} /><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{#if deviceError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deviceError}</p>{/if}{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame desktop'}</strong></p>{/if}
+                    {#if renameDraftId === device.deviceId}<label class="row-rename-label" for="device-rename-{device.deviceId}">Desktop name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={renameDraftValue} maxlength="64" disabled={deviceRowBusy} />{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}{#if deviceError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deviceError}</p>{/if}{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame desktop'}</strong></p>{/if}
                     <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}</span>{/if}{#if device.appVersion}<span class="version">{device.appVersion}</span>{/if}<span>connected {formatDate(device.connectedAt)}</span><span>authorization expires {formatDate(device.expiresAt)}</span></p>
                   </div>
                   <div class="row-actions">{#if renameDraftId === device.deviceId}<button class="button button-text" type="button" on:click={() => renameDevice(device)} disabled={deviceRowBusy}>{renamingDeviceId === device.deviceId ? 'Saving…' : 'Save name'}</button><button class="button button-text" type="button" on:click={cancelRename} disabled={deviceRowBusy}>Cancel</button>{:else}<button class="button button-text" type="button" on:click={() => startRename(device)} disabled={deviceRowBusy}>Rename</button><button class="button button-danger-text" type="button" on:click={() => askRemoveDevice(device)} disabled={deviceRowBusy}>Remove</button>{/if}</div>
@@ -828,7 +846,7 @@
             <div class="list-row" class:confirming={syncVaultConfirm} role="group" aria-labelledby="sync-vault-row-title">
               {#if syncVaultConfirm}
                 <div class="row-text"><p class="row-title" id="sync-vault-row-title">Delete the synced vault?</p> <p class="row-meta">The vault on each device stays.</p></div>
-                <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={syncVaultPasswordInput} disabled={deviceRowBusy} /></label><button class="button button-danger" type="button" on:click={removeSyncVault} disabled={deviceRowBusy}>{syncVaultDeleting ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={keepSyncVault} disabled={deviceRowBusy}>Cancel</button></div>
+                <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={syncVaultPasswordInput} disabled={deviceRowBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={removeSyncVault} disabled={deviceRowBusy}>{syncVaultDeleting ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={keepSyncVault} disabled={deviceRowBusy}>Cancel</button></div>
                 {#if syncVaultError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{syncVaultError}</p>{/if}
               {:else}
                 <div class="row-text"><p class="row-name" id="sync-vault-row-title"><strong>Encrypted copy kept by Sesame</strong></p><p class="row-meta row-facts"><span>{plural(syncVault.approvedDevices, 'approved device')}</span><span>changed {formatDate(syncVault.updatedAt)}</span></p></div>

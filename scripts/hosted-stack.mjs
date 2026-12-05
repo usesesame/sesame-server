@@ -65,6 +65,13 @@ export function adminStepUpTakesTheCode(sourceRoot) {
   return !readFileSync(join(sourceRoot, ...adminAuthSource), 'utf8').includes('Send either the admin password or a current six-digit MFA code.')
 }
 
+export function accountChangesNeedAConfirmation(sourceRoot) {
+  const routes = join(sourceRoot, 'internal', 'httpapi')
+  return readdirSync(routes)
+    .filter((name) => name.endsWith('.go') && !name.endsWith('_test.go'))
+    .some((name) => readFileSync(join(routes, name), 'utf8').includes('"confirmation_required"'))
+}
+
 export function migrationNames(sourceRoot) {
   return readdirSync(join(sourceRoot, ...migrationDirectory)).filter((name) => name.endsWith('.sql')).sort()
 }

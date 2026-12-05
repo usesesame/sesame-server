@@ -125,12 +125,42 @@ func (s *PostgresStore) ListCredentials(ctx context.Context, accountID string) (
 }
 
 func (s *PostgresStore) DeleteCredential(ctx context.Context, accountID string, credentialID []byte) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_webauthn_credentials WHERE account_id = $1 AND credential_id = $2`, accountID, credentialID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var hasPassword bool
+	err = tx.QueryRowContext(ctx, `SELECT password_hash <> '' FROM sesame_accounts WHERE id = $1 FOR UPDATE`, accountID).Scan(&hasPassword)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var target, remaining int
+	err = tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE credential_id = $2), COUNT(*)
+		FROM sesame_webauthn_credentials WHERE account_id = $1
+	`, accountID, credentialID).Scan(&target, &remaining)
+	if err != nil {
+		return false, err
+	}
+	if target == 0 {
+		return false, nil
+	}
+	if !hasPassword && remaining <= 1 {
+		return false, ErrLastSignInMethod
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM sesame_webauthn_credentials WHERE account_id = $1 AND credential_id = $2`, accountID, credentialID)
 	if err != nil {
 		return false, err
 	}
 	affected, err := result.RowsAffected()
-	return affected > 0, err
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, tx.Commit()
 }
 
 func (s *PostgresStore) SaveWebAuthnSession(ctx context.Context, id []byte, accountID string, data []byte, expiresAt time.Time) error {

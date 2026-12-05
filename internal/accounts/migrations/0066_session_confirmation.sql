@@ -1,0 +1,1 @@
+ALTER TABLE sesame_sessions ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;

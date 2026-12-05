@@ -6,7 +6,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { adminStepUpTakesTheCode, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, repositoryRoot, startMailbox, webBrowser } from './hosted-stack.mjs'
+import { accountChangesNeedAConfirmation, adminStepUpTakesTheCode, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, repositoryRoot, startMailbox, webBrowser } from './hosted-stack.mjs'
 
 const scratch = []
 const scratchDirectory = () => {
@@ -75,6 +75,17 @@ describe('source readers', () => {
     writeFileSync(join(directory, 'internal', 'httpapi', 'admin_auth.go'), 'writeError(response, http.StatusBadRequest, "invalid_admin_step_up", "Send the admin password and a current six-digit MFA code.")\n')
     assert.equal(adminStepUpTakesTheCode(directory), true)
     assert.equal(adminStepUpTakesTheCode(repositoryRoot), true)
+  })
+
+  it('tells whether account changes need a confirmation', () => {
+    const directory = scratchDirectory()
+    mkdirSync(join(directory, 'internal', 'httpapi'), { recursive: true })
+    writeFileSync(join(directory, 'internal', 'httpapi', 'account_flows.go'), 'package httpapi\n')
+    writeFileSync(join(directory, 'internal', 'httpapi', 'account_flows_test.go'), 'const code = "confirmation_required"\n')
+    assert.equal(accountChangesNeedAConfirmation(directory), false)
+    writeFileSync(join(directory, 'internal', 'httpapi', 'account_flows.go'), 'writeError(response, http.StatusForbidden, "confirmation_required", "Confirm it\'s you.")\n')
+    assert.equal(accountChangesNeedAConfirmation(directory), true)
+    assert.equal(accountChangesNeedAConfirmation(repositoryRoot), true)
   })
 
   it('lists migrations in order', () => {

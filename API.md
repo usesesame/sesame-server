@@ -240,6 +240,8 @@ that registration therefore sets a new password right after verifying, with
 `POST /v1/account/password/setup` and `{newPassword}`. It returns `204`. It
 requires a recently authenticated session, a verified email, and an account
 that has no password yet, and it answers `409 password_already_set` otherwise.
+An account that already has a passkey also needs a confirmation, described
+below.
 The account portal shows this step after verification when
 `credentialSetupRequired` is true, and again on the account overview while it
 stays true. A passkey registered from the
@@ -254,6 +256,12 @@ and email change completion mark a browser session as recently authenticated.
 The default recent-auth window is ten minutes.
 
 - `POST /v1/account/reauthenticate` with `{password}` returns `204`.
+- `POST /v1/account/reauthenticate/passkey/begin` returns `200` with the
+  assertion options for one of the account's own passkeys, or
+  `400 passkey_not_found` when the account has no passkey.
+  `POST /v1/account/reauthenticate/passkey/finish` takes the assertion and
+  returns `204`. Any account with a passkey can confirm this way, including
+  one that also has a password.
 - `GET /v1/account/sessions` returns `{sessions:[Session]}`.
 - `DELETE /v1/account/sessions` returns `204` and revokes every website session
   and every linked desktop token.
@@ -264,11 +272,24 @@ The default recent-auth window is ten minutes.
 labels are coarse browser/OS names; raw User-Agent strings and IP addresses are
 not stored.
 
-Recent authentication is required before password changes, passkey add/remove,
-desktop-link creation/cancellation, connected-device revocation, email changes,
-synced vault deletion, and browser-session revocation. A stale request receives
+Recent authentication is required before password changes, passkey removal,
+desktop-link cancellation, connected-device revocation, synced vault deletion,
+and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
+
+An email change, the start of a passkey registration, passkey removal,
+desktop-link creation and setting a first password on an account that has a
+passkey need a confirmation instead, because a stolen cookie from a fresh
+sign-in would otherwise be enough. Either reauthenticate route sets the
+confirmation on that session. It lasts five minutes and covers one of these
+changes, and the change uses it only after its own input checks, rate limits
+and password hashing pass. Without one the request receives
+`403 confirmation_required`. Desktop-link cancellation, connected-device
+removal or renaming, synced vault deletion and browser-session revocation clear
+a confirmation the session holds. An account with no password and no
+passkey can still start its first passkey registration or set its first
+password with a recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and
@@ -277,12 +298,15 @@ creation of the replacement current session are one database transaction.
 ## Passkeys
 
 - `POST /v1/account/passkey/register/begin` and `.../finish` register a
-  WebAuthn passkey for the signed-in account. Registration requires recent
-  authentication.
+  WebAuthn passkey for the signed-in account. Registration requires a
+  confirmation, described above. The finish step answers
+  `400 passkey_ceremony_mismatch` to a ceremony that was not started as a
+  registration for this account.
 - `POST /v1/auth/passkey/login/begin` and `.../finish` sign in with a
   discoverable passkey and mark the session recently authenticated.
 - `GET /v1/account/passkeys` lists them; `DELETE /v1/account/passkeys?id=<hex>`
-  removes one.
+  removes one after a confirmation. An account with no password keeps its last
+  passkey and the request receives `409 last_sign_in_method`.
 
 A passkey authenticates the website account only. It never unlocks,
 identifies, or touches a local vault, and no vault material is part of any
@@ -295,7 +319,7 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns the signed-in account id and email only.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`, and
+  `security` object includes `credentialSetupRequired` and `passwordSet`, and
   `capabilities.billing` is true only when the billing routes below exist.
   While the account's
   email is not verified it also carries

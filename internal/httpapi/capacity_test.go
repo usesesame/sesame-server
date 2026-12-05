@@ -51,9 +51,11 @@ func installBusyPasswordWork(t *testing.T) *busyPasswordWork {
 type passwordTestStore struct {
 	accounts.Store
 	accounts.AccountSecurityStore
-	known     bool
-	sessions  int
-	verifyErr error
+	known        bool
+	passwordless bool
+	sessions     int
+	verifyErr    error
+	consumeErr   error
 }
 
 func (s *passwordTestStore) FindByEmail(context.Context, string) (accounts.User, string, error) {
@@ -63,8 +65,24 @@ func (s *passwordTestStore) FindByEmail(context.Context, string) (accounts.User,
 	return accounts.User{ID: "acct-capacity", Email: "capacity@example.invalid", EmailVerified: true}, "$argon2id$v=19$m=19456,t=2,p=1$ZmljdGlvbmFsLXNhbHQtMQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", nil
 }
 
+func (s *passwordTestStore) CredentialSetupRequired(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *passwordTestStore) ConfirmSession(context.Context, []byte, time.Time) error {
+	return nil
+}
+
+func (s *passwordTestStore) ConsumeSessionConfirmation(context.Context, []byte, time.Time, time.Duration) (bool, error) {
+	return false, s.consumeErr
+}
+
 func (s *passwordTestStore) FindByID(context.Context, string) (accounts.User, string, error) {
-	return s.FindByEmail(context.Background(), "")
+	user, hash, err := s.FindByEmail(context.Background(), "")
+	if s.passwordless {
+		hash = ""
+	}
+	return user, hash, err
 }
 
 func (s *passwordTestStore) CreateSession(context.Context, string, []byte, time.Time) error {
@@ -123,7 +141,7 @@ func TestBusyPasswordWorkIsNeverAWrongPassword(t *testing.T) {
 	}
 	for _, tc := range cases {
 		calls := installBusyPasswordWork(t)
-		store := &passwordTestStore{known: tc.known}
+		store := &passwordTestStore{known: tc.known, passwordless: tc.name == "set up a password"}
 		service := newPasswordTestAPI(store)
 		response := httptest.NewRecorder()
 		tc.handler(service)(response, tc.request)
@@ -331,5 +349,23 @@ func TestRequestDeadlineAppliesOutsideStreamedRoutes(t *testing.T) {
 	}
 	if deadlines["stream"] != -1 {
 		t.Fatalf("streamed route had a deadline in %s", deadlines["stream"])
+	}
+}
+
+func TestAnActionThatCannotClearTheConfirmationStops(t *testing.T) {
+	service := newPasswordTestAPI(&passwordTestStore{known: true, consumeErr: errors.New("fictional database failure")})
+	for name, call := range map[string]func(http.ResponseWriter, *http.Request){
+		"session revoke":        service.accountSession,
+		"every session revoke":  service.revokeAllAccountSessions,
+		"desktop code cancel":   service.cancelDesktopLink,
+		"desktop removal":       service.revokeAccountDevice,
+		"desktop rename":        service.renameAccountDevice,
+		"synced vault deletion": service.removeAccountSyncVault,
+	} {
+		response := httptest.NewRecorder()
+		call(response, jsonRequest(http.MethodDelete, "/v1/account/fictional", ""))
+		if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "confirmation_unavailable" {
+			t.Fatalf("%s while the confirmation cannot be cleared = %d %s", name, response.Code, response.Body.String())
+		}
 	}
 }

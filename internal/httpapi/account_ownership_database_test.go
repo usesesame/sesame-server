@@ -58,6 +58,7 @@ func (e *preHijackEnv) verifiedOwner(t *testing.T, label string) (*preHijackClie
 
 func (c *preHijackClient) issueDesktopCode(t *testing.T) string {
 	t.Helper()
+	c.env.seedConfirmation(t, c)
 	created := c.request(http.MethodPost, "/v1/account/desktop-link", nil)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("desktop link status = %d: %s", created.Code, created.Body.String())
@@ -309,6 +310,7 @@ func TestPendingDesktopLinkCodeDoesNotSurviveAnEmailChange(t *testing.T) {
 	pending := client.issueDesktopCode(t)
 	movedAddress := env.uniqueEmail("moved")
 
+	client.mustConfirmWithPassword(t)
 	requested := client.request(http.MethodPost, "/v1/account/email/change/request", map[string]any{"newEmail": movedAddress})
 	if requested.Code != http.StatusAccepted {
 		t.Fatalf("email change request status = %d: %s", requested.Code, requested.Body.String())

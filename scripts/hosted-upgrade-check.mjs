@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { adminStepUpTakesTheCode, describeFailure, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, reporter, repositoryRoot, startStack } from './hosted-stack.mjs'
+import { accountChangesNeedAConfirmation, adminStepUpTakesTheCode, describeFailure, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, reporter, repositoryRoot, startStack } from './hosted-stack.mjs'
 import { provisionAccount, pushAndPull, pushNextRevision, readBack, turnSyncOn } from './hosted-journey.mjs'
 
 function parseArguments(args) {
@@ -32,7 +32,7 @@ async function main(report, stack, options) {
     stack.migrate(previous)
   })
   const oldApi = await check(`the ${tag} API starts on that database`, async () => stack.startApi(previous))
-  const context = await provisionAccount(stack, { binaries: previous, legal: legalVersions(previousRoot), report })
+  const context = await provisionAccount(stack, { binaries: previous, legal: legalVersions(previousRoot), report, confirmsAccountChanges: accountChangesNeedAConfirmation(previousRoot) })
   await turnSyncOn(stack, context, { report, stepUpTakesTheCode: adminStepUpTakesTheCode(previousRoot) })
   await pushAndPull(stack, context, { report })
   await check(`the ${tag} API stops`, async () => {
