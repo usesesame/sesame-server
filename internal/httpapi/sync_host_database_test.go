@@ -38,6 +38,7 @@ type syncHostEnv struct {
 	bodies    *[]string
 	ipPrefix  string
 	ipCounter int64
+	requests  context.Context
 }
 
 type syncHostAccount struct {
@@ -350,6 +351,9 @@ func (e *syncHostEnv) signed(account syncHostAccount, method, target string, bod
 		Method: method, Target: target, Body: raw, Token: account.token, Timestamp: timestamp, Nonce: encoded,
 	}.SigningPayload())
 	request := httptest.NewRequest(method, target, bytes.NewReader(raw))
+	if e.requests != nil {
+		request = request.WithContext(e.requests)
+	}
 	request.RemoteAddr = e.nextIP()
 	request.Header.Set("Authorization", "Sesame "+account.token)
 	request.Header.Set("Sesame-Request-Signature", fmt.Sprintf("%d.%s.%s", timestamp, encoded, base64.RawURLEncoding.EncodeToString(signature)))
