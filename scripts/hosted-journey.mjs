@@ -133,11 +133,11 @@ export async function turnSyncOn(stack, context, { report }) {
     expectError(await request(stack.instance, 'GET', '/v1/sync/state', tokenHeaders(probe)), 403, 'sync_unavailable', 'sync state before the flag')
   })
 
-  await check('the administrator turns Sync on after a fresh password confirmation', async () => {
+  await check('the administrator turns Sync on after a fresh password and code confirmation', async () => {
     const admin = adminBrowser(stack)
     await admin.protect()
     expectStatus(await admin.call('POST', '/v1/admin/auth/login', { json: { email: context.adminEmail, password: context.adminPassword, code: await context.adminCodes.next() } }), 200, 'admin sign-in')
-    expectStatus(await admin.call('POST', '/v1/admin/auth/step-up', { json: { password: context.adminPassword } }), 200, 'admin step-up')
+    expectStatus(await admin.call('POST', '/v1/admin/auth/step-up', { json: { password: context.adminPassword, code: await context.adminCodes.next() } }), 200, 'admin step-up')
     expectStatus(await admin.call('PATCH', '/v1/admin/flags/cloud_sync_available', { json: { value: 'true' } }), 204, 'enable Sync')
     const flags = expectStatus(await admin.call('GET', '/v1/admin/flags'), 200, 'flags')
     assert.equal(flags.json.flags.find((flag) => flag.key === 'cloud_sync_available')?.value, 'true')

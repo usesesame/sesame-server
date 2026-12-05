@@ -41,7 +41,6 @@
   let stepUpOpen = false
   let stepUpPassword = ''
   let stepUpCode = ''
-  let stepUpMethod: 'code' | 'password' = 'code'
   let stepUpError = ''
   let stepUpBusy = false
   let stepUpResolvers: ((renewed: boolean) => void)[] = []
@@ -104,7 +103,7 @@
   let ticketSearchTimer: ReturnType<typeof setTimeout> | undefined
 
   $: isSetup = setupToken.length > 0
-  $: stepUpReady = stepUpMethod === 'code' ? /^\d{6}$/.test(stepUpCode) : stepUpPassword !== ''
+  $: stepUpReady = stepUpPassword !== '' && /^\d{6}$/.test(stepUpCode)
   $: projectProfile = deploymentProfile === 'project'
   $: if (!projectProfile && (page === 'releases' || page === 'plans')) page = 'overview'
   $: canUsers = me?.role === 'super' || me?.role === 'support' || me?.role === 'billing' || me?.role === 'readonly'
@@ -186,7 +185,6 @@
     if (stepUpResolvers.length === 0) {
       stepUpPassword = ''
       stepUpCode = ''
-      stepUpMethod = 'code'
       stepUpError = ''
       stepUpBusy = false
       stepUpOpen = true
@@ -201,13 +199,6 @@
     for (const resolve of resolvers) resolve(renewed)
   }
 
-  function switchStepUpMethod() {
-    stepUpMethod = stepUpMethod === 'code' ? 'password' : 'code'
-    stepUpPassword = ''
-    stepUpCode = ''
-    stepUpError = ''
-  }
-
   function focusField(node: HTMLInputElement) {
     node.focus()
   }
@@ -215,7 +206,7 @@
   async function submitStepUp(event?: SubmitEvent) {
     event?.preventDefault()
     if (stepUpBusy || !stepUpReady) return
-    const body = stepUpMethod === 'code' ? { code: stepUpCode } : { password: stepUpPassword }
+    const body = { password: stepUpPassword, code: stepUpCode }
     stepUpBusy = true
     stepUpError = ''
     try {
@@ -1098,14 +1089,9 @@
       <div class="stepup-panel" role="dialog" aria-modal="true" aria-label="Confirm it is you">
       <form onsubmit={submitStepUp}>
         <h2>Confirm it is you</h2>
-        {#if stepUpMethod === 'code'}
-          <p>Enter the current six-digit code from your authenticator app.</p>
-          <label>Six-digit code<input use:focusField bind:value={stepUpCode} inputmode="numeric" pattern={'[0-9]{6}'} maxlength="6" autocomplete="one-time-code" /></label>
-        {:else}
-          <p>Enter your admin password.</p>
-          <label>Admin password<input use:focusField type="password" bind:value={stepUpPassword} autocomplete="current-password" /></label>
-        {/if}
-        <button type="button" class="link-button" onclick={switchStepUpMethod} disabled={stepUpBusy}>{stepUpMethod === 'code' ? 'Use your password instead' : 'Use a six-digit code instead'}</button>
+        <p>Enter your admin password and the current code from your authenticator app.</p>
+        <label>Admin password<input use:focusField type="password" bind:value={stepUpPassword} autocomplete="current-password" /></label>
+        <label>Six-digit code<input bind:value={stepUpCode} inputmode="numeric" pattern={'[0-9]{6}'} maxlength="6" autocomplete="one-time-code" /></label>
         {#if stepUpError}<p class="message error" role="alert">{stepUpError}</p>{/if}
         <div class="stepup-actions">
           <button type="button" onclick={() => finishStepUp(false)} disabled={stepUpBusy}>Cancel</button>

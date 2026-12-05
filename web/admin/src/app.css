@@ -75,8 +75,6 @@ details summary { cursor: pointer; }
 .stepup-panel p:not(.message) { color: var(--text-muted); font-size: var(--type-3); line-height: 1.6; }
 .stepup-panel .message { margin: 16px 0 0; }
 .stepup-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
-.link-button, .link-button:hover:not(:disabled), .link-button:active:not(:disabled) { min-height: 0; margin-top: 10px; border: 0; padding: 0; background: none; box-shadow: none; transform: none; color: var(--accent-link); font-size: var(--type-2); }
-.link-button:hover:not(:disabled) { text-decoration: underline; }
 
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 235px minmax(0, 1fr); }
 .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 24px 17px; background: var(--surface-inset); color: var(--text); }
@@ -286,7 +284,7 @@ tbody tr[role="button"]:focus-visible { outline: 2px solid var(--focus-ring); ou
 
 @media (max-width: 1050px) { .split-view { grid-template-columns: 1fr; } .support-split.has-detail { grid-template-columns: 1fr; } .detail, .support-detail { position: static; max-height: none; } .form-grid { grid-template-columns: 1fr 1fr; } .release-card-body { grid-template-columns: 1fr; } .audit-filters > div:first-child { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 760px) { .app-shell { grid-template-columns: minmax(0, 1fr); } .sidebar { position: static; height: auto; } .sidebar nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; } .sidebar nav button { width: auto; flex: none; } .admin-self { margin-top: 20px; } .form-grid { grid-template-columns: 1fr 1fr; } .page-head { align-items: flex-start; } .table-panel { overflow-x: auto; } }
-@media (max-width: 500px) { .link-button { min-height: 44px; } .content { padding-inline: 14px; } .form-grid, .two, .audit-filters > div:first-child { grid-template-columns: 1fr; } .toolbar { align-items: stretch; flex-direction: column; } .toolbar > * { width: 100%; } .toolbar .search, .toolbar > input:not(.search) { flex: 0 0 auto; max-width: none; } .toolbar > span { margin-left: 0; } }
+@media (max-width: 500px) { .content { padding-inline: 14px; } .form-grid, .two, .audit-filters > div:first-child { grid-template-columns: 1fr; } .toolbar { align-items: stretch; flex-direction: column; } .toolbar > * { width: 100%; } .toolbar .search, .toolbar > input:not(.search) { flex: 0 0 auto; max-width: none; } .toolbar > span { margin-left: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   button:active:not(:disabled) { transform: none; }

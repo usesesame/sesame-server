@@ -441,19 +441,13 @@ func (s *Store) TOTPSecret(ctx context.Context, id string) (string, int64, error
 }
 
 func (s *Store) MarkSessionAuthenticated(ctx context.Context, actor Account, tokenHash []byte, ipHash string, now time.Time, totpCounter int64) error {
-	detail := map[string]any{"method": "password"}
-	if totpCounter > 0 {
-		detail = map[string]any{"method": "totp", "totp_counter": totpCounter}
-	}
+	detail := map[string]any{"method": "password_and_totp", "totp_counter": totpCounter}
 	return s.mutate(ctx, actor, "admin.step_up", "admin", actor.ID, ipHash, detail, func(tx *sql.Tx) error {
 		if err := affected(tx.ExecContext(ctx, `
 			UPDATE sesame_admin_sessions SET authenticated_at = $2
 			WHERE token_hash = $1 AND admin_id = $3 AND expires_at > $2
 		`, tokenHash, now, actor.ID)); err != nil {
 			return err
-		}
-		if totpCounter <= 0 {
-			return nil
 		}
 		result, err := tx.ExecContext(ctx, `
 			UPDATE sesame_admin_accounts SET totp_last_used_counter = $2
