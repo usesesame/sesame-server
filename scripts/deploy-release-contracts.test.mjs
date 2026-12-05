@@ -1126,10 +1126,10 @@ test('production keeps the container hardening baseline for every application se
   const services = composeServices(readFileSync(join(root, 'deploy', 'compose', 'compose.prod.yaml'), 'utf8'))
   const baseline = {
     migrate: { pids: '128', memory: '128m' },
-    api: { pids: '256', memory: '1g', port: '127.0.0.1:8787:8787' },
-    account: { pids: '128', memory: '64m', port: '127.0.0.1:4175:8080' },
-    admin: { pids: '128', memory: '64m', port: '127.0.0.1:4174:8080' },
-    gateway: { pids: '128', memory: '128m', port: '127.0.0.1:8791:8791' },
+    api: { pids: '256', memory: '1g', ports: ['127.0.0.1:8787:8787', '127.0.0.1:9101:9101'] },
+    account: { pids: '128', memory: '64m', ports: ['127.0.0.1:4175:8080'] },
+    admin: { pids: '128', memory: '64m', ports: ['127.0.0.1:4174:8080'] },
+    gateway: { pids: '128', memory: '128m', ports: ['127.0.0.1:8791:8791'] },
   }
   for (const [name, expected] of Object.entries(baseline)) {
     const service = services[name]
@@ -1143,8 +1143,9 @@ test('production keeps the container hardening baseline for every application se
       service.tmpfs.some((entry) => entry === '/tmp' || entry.startsWith('/tmp:')),
       `${name} must keep a writable tmpfs at /tmp`,
     )
-    if (expected.port) assert.deepEqual(service.ports, [expected.port], `${name} must keep its loopback port binding`)
+    if (expected.ports) assert.deepEqual(service.ports, expected.ports, `${name} must keep its loopback port bindings`)
   }
+  assert.match(serviceBlocks(readFileSync(join(root, 'deploy', 'compose', 'compose.prod.yaml'), 'utf8')).api, /\n {6}SESAME_METRICS_ADDR: 0\.0\.0\.0:9101\n/, 'the API must serve its metrics on the port published to loopback')
   for (const name of ['account', 'admin']) {
     for (const mount of ['/var/cache/nginx', '/run']) {
       assert.ok(
