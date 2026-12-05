@@ -140,10 +140,18 @@ if (!Number.isInteger(Number(production.services.db?.pids_limit)) || Number(prod
 if (!Number.isFinite(Number(production.services.db?.mem_limit)) || Number(production.services.db.mem_limit) < 256 * 1024 * 1024) {
   throw new Error('PostgreSQL must keep a memory limit of at least 256 MiB.')
 }
-for (const service of ['api', 'account', 'admin', 'gateway']) {
-  const ports = production.services[service]?.ports ?? []
-  if (ports.length !== 1 || ports[0]?.host_ip !== '127.0.0.1') {
-    throw new Error(`Production ${service} must keep its single loopback port binding.`)
+const productionLoopbackPorts = {
+  api: ['8787:8787', '9101:9101'],
+  account: ['4175:8080'],
+  admin: ['4174:8080'],
+  gateway: ['8791:8791'],
+}
+for (const [service, expected] of Object.entries(productionLoopbackPorts)) {
+  const ports = (production.services[service]?.ports ?? []).map((port) =>
+    port.host_ip === '127.0.0.1' && (port.protocol ?? 'tcp') === 'tcp' ? `${port.published}:${port.target}` : 'not loopback',
+  )
+  if (JSON.stringify(ports) !== JSON.stringify(expected)) {
+    throw new Error(`Production ${service} must publish only ${expected.join(' and ')} on 127.0.0.1.`)
   }
 }
 

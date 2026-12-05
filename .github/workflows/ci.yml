@@ -158,6 +158,8 @@ jobs:
         env:
           SESAME_REQUIRE_AGE: "1"
 
+      - run: npm run compose:config
+
       - run: npm run selfhost:smoke -- --skip-console-build
 
       - run: npm run backup:contract:age
