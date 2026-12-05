@@ -673,10 +673,10 @@ it and nothing outside can.
 The counters are:
 
 - `sesame_http_requests_total` and `sesame_http_request_seconds_total`, by
-  route pattern and status class. A 503 that asks the client to retry because
-  the server is busy, such as a Sync transfer over the memory budget,
-  `password_check_busy` or `webhook_busy`, counts under `busy` instead of
-  `5xx`.
+  route pattern and status class. Three refusals the server marks as busy
+  count under `busy` instead of `5xx`: a Sync transfer over the memory
+  budget, `password_check_busy` and `webhook_busy`. Every other 503 counts
+  under `5xx`.
 - `sesame_db_open_connections`, `sesame_db_in_use_connections`,
   `sesame_db_max_open_connections`, `sesame_db_waits_total` and
   `sesame_db_wait_seconds_total`, for the `accounts` and `admin` pools. A
