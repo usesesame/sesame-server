@@ -115,9 +115,9 @@ test('register posts the legal acceptance without expecting an account back', as
   const { register } = await import('../src/lib/auth')
   await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, {
     termsAccepted: true,
-    termsVersion: '2026-12-03',
+    termsVersion: '2026-12-06',
     privacyAcknowledged: true,
-    privacyVersion: '2026-12-03',
+    privacyVersion: '2026-12-06',
   })).resolves.toBeUndefined()
   const [url, init] = fetchMock.mock.calls[1]
   expect(url).toBe('https://api.test.invalid/v1/auth/register')
@@ -126,9 +126,9 @@ test('register posts the legal acceptance without expecting an account back', as
     email: 'tester@example.invalid',
     password: 'correct horse battery staple',
     termsAccepted: true,
-    termsVersion: '2026-12-03',
+    termsVersion: '2026-12-06',
     privacyAcknowledged: true,
-    privacyVersion: '2026-12-03',
+    privacyVersion: '2026-12-06',
   })
   expect(new Headers(init.headers).get('X-Sesame-CSRF')).toBe('csrf-test')
 })

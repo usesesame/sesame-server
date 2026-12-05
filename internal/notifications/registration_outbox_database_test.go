@@ -37,7 +37,7 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})
 	register := func(octet int) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"email":%q,"password":"fictional-outbox-password","termsAccepted":true,"termsVersion":"2026-12-03","privacyAcknowledged":true,"privacyVersion":"2026-12-03"}`, email)
+		body := fmt.Sprintf(`{"email":%q,"password":"fictional-outbox-password","termsAccepted":true,"termsVersion":"2026-12-06","privacyAcknowledged":true,"privacyVersion":"2026-12-06"}`, email)
 		request := httptest.NewRequest(http.MethodPost, "/v1/auth/register", strings.NewReader(body))
 		request.RemoteAddr = fmt.Sprintf("10.251.3.%d:40000", octet)
 		request.Header.Set("Content-Type", "application/json")
