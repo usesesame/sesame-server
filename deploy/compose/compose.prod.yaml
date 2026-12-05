@@ -43,6 +43,7 @@ services:
     image: ${SESAME_API_IMAGE:?set to an immutable API digest}
     environment:
       SESAME_API_ADDR: 0.0.0.0:8787
+      SESAME_METRICS_ADDR: 0.0.0.0:9101
       SESAME_ENV: production
       SESAME_WEB_ORIGIN: ${SESAME_ACCOUNT_ORIGIN:?}
       SESAME_ADMIN_ORIGIN: ${SESAME_ADMIN_ORIGIN:?}
@@ -107,6 +108,7 @@ services:
       - "${SESAME_SMTP_HOST_GATEWAY:-sesame-smtp-gateway.invalid}:host-gateway"
     ports:
       - "127.0.0.1:8787:8787"
+      - "127.0.0.1:9101:9101"
     healthcheck:
       test: ["CMD", "/sesame-healthcheck"]
       interval: 5s

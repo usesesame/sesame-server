@@ -665,10 +665,10 @@ to retry and nothing failed.
 
 Set `SESAME_METRICS_ADDR` to serve counters at `/metrics` on a listener of
 its own, in the Prometheus text format. It is off when the value is empty,
-and the public API port never serves it. Inside the container set
-`SESAME_METRICS_ADDR=0.0.0.0:9101` and publish the port to the host's
-loopback only, as `127.0.0.1:9101:9101`, so a collector on the host can read
-it and nothing outside can.
+and the public API port never serves it. The production compose file sets
+`SESAME_METRICS_ADDR=0.0.0.0:9101` inside the container and publishes the
+port to the host's loopback only, as `127.0.0.1:9101:9101`, so a collector on
+the host can read it and nothing outside can.
 
 The counters are:
 
