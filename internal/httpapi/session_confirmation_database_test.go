@@ -16,8 +16,6 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
-
-	"usesesame.app/backend/internal/accounts"
 )
 
 func (c *preHijackClient) confirmWithPassword(t *testing.T, password string) *httptest.ResponseRecorder {
@@ -386,7 +384,6 @@ func TestPasskeyConfirmationNeedsItsOwnCeremony(t *testing.T) {
 	if refused := client.finishPasskeyConfirmation(env.passkeyAssertion(t, client, passkey, 2, true)); refused.Code != http.StatusBadRequest || errorCode(t, refused) != "passkey_ceremony_mismatch" {
 		t.Fatalf("passkey check with a registration ceremony = %d: %s", refused.Code, refused.Body.String())
 	}
-	env.clearConfirmation(t, client)
 	if confirmed, _ := env.confirmedAt(t, client); confirmed {
 		t.Fatal("a mismatched ceremony left a confirmation on the session")
 	}
@@ -397,13 +394,6 @@ func (c *preHijackClient) mustBeginRegistrationCeremony(t *testing.T) {
 	c.env.seedConfirmation(t, c)
 	if begin := c.beginPasskeyRegistration(); begin.Code != http.StatusOK {
 		t.Fatalf("passkey registration begin = %d: %s", begin.Code, begin.Body.String())
-	}
-}
-
-func (e *preHijackEnv) clearConfirmation(t *testing.T, client *preHijackClient) {
-	t.Helper()
-	if _, err := e.db.ExecContext(context.Background(), `UPDATE sesame_sessions SET confirmed_at = NULL WHERE token_hash = $1`, accounts.HashSessionToken(client.cookies[sessionCookieName].Value)); err != nil {
-		t.Fatalf("clear session confirmation: %v", err)
 	}
 }
 

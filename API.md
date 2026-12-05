@@ -256,9 +256,12 @@ and email change completion mark a browser session as recently authenticated.
 The default recent-auth window is ten minutes.
 
 - `POST /v1/account/reauthenticate` with `{password}` returns `204`.
-- `POST /v1/account/reauthenticate/passkey/begin` and `.../finish` confirm the
-  session with one of the account's own passkeys and return `204`. Begin
-  answers `400 passkey_not_found` when the account has no passkey.
+- `POST /v1/account/reauthenticate/passkey/begin` returns `200` with the
+  assertion options for one of the account's own passkeys, or
+  `400 passkey_not_found` when the account has no passkey.
+  `POST /v1/account/reauthenticate/passkey/finish` takes the assertion and
+  returns `204`. Any account with a passkey can confirm this way, including
+  one that also has a password.
 - `GET /v1/account/sessions` returns `{sessions:[Session]}`.
 - `DELETE /v1/account/sessions` returns `204` and revokes every website session
   and every linked desktop token.
