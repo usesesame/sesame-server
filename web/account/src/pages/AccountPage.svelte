@@ -51,7 +51,6 @@
   export let onSelectTab: (next: AccountTab) => void = (next) => { tab = next }
 
   let shownTab: AccountTab | null = null
-  const siteHost = new URL(siteOrigin).host
   let now = Date.now()
   let clock: number | undefined
   let poll: number | undefined
@@ -152,8 +151,6 @@
   $: desktopCode = link?.code ? splitDesktopCode(link.code) : { prefix: '', groups: [] as string[] }
   $: trackLinkTotal(link?.code ?? '', linkSeconds)
   $: linkFraction = linkTotal > 0 ? Math.min(1, linkSeconds / linkTotal) : 0
-  $: headerFact = pageFact(tab, account, sessionsLoaded, sessions.length, devicesLoaded || accessLoaded, desktopCount, activityLoaded, activity.length)
-  $: headerDetail = tab === 'security' && account ? account.emailVerified ? 'email verified' : 'email not verified' : tab === 'overview' && account && accessLoaded ? betaGranted ? 'beta access' : 'no beta access' : tab === 'devices' && link?.code ? 'a code is waiting' : ''
   $: if (tab !== shownTab) showTab(tab)
   $: betaGranted = access?.betaAccess ?? account?.betaAccess ?? false
   $: desktopCount = devicesLoaded ? devices.length : connectedDesktops
@@ -247,14 +244,6 @@
     return `${count} ${word}${count === 1 ? '' : 's'}`
   }
 
-  function pageFact(current: AccountTab, who: Account | null, haveSessions: boolean, sessionCount: number, haveDesktops: boolean, desktops: number, haveActivity: boolean, events: number) {
-    if (!who) return ''
-    if (current === 'overview' || current === 'security') return who.email
-    if (current === 'sessions') return haveSessions ? plural(sessionCount, 'session') : ''
-    if (current === 'devices') return haveDesktops ? plural(desktops, 'desktop') : ''
-    return haveActivity ? plural(events, 'event') : ''
-  }
-
   function platformName(value?: string) {
     const names: Record<string, string> = { linux: 'Linux', windows: 'Windows', macos: 'macOS', darwin: 'macOS' }
     return value ? names[value.toLowerCase()] ?? value : ''
@@ -265,7 +254,7 @@
     shownTab = next
     if (!first) { error = ''; notice = '' }
     if (next === 'security' && canUsePasskey && !passkeysLoaded) void loadPasskeys()
-    if (next === 'security' && !notificationPreferencesLoaded) void loadNotificationPreferences()
+    if (next === 'notifications' && !notificationPreferencesLoaded) void loadNotificationPreferences()
     if (next === 'sessions' && !sessionsLoaded) void loadSessions()
     if (next === 'devices' && !devicesLoaded) void loadDevicesAndLink()
     if (next === 'activity' && !activityLoaded) void loadActivity()
@@ -619,7 +608,7 @@
 </script>
 
 <div class="page">
-  <PageHeader title={accountTabLabel(tab)} fact={headerFact} detail={headerDetail} />
+  <PageHeader title={accountTabLabel(tab)} />
 
   {#if account}
     {#if notice}<Notice kind="ok" title={notice} role="status" />{/if}
@@ -629,7 +618,7 @@
       {#if credentialSetupRequired}
         <section class="group" aria-labelledby="setup-title">
           <h2 class="section-title" id="setup-title">Set a password</h2>
-          <p class="group-note">This account has no password yet, so you cannot sign in again after this session ends. Choose one now, or add a passkey on the Security page.</p>
+          <p class="group-note">You need one to sign in again after this session.</p>
           <PasswordSetupForm onComplete={() => { credentialSetupRequired = false; notice = 'Password set.' }} />
         </section>
       {/if}
@@ -654,26 +643,29 @@
       <section class="group" aria-labelledby="details-title">
         <h2 class="section-title" id="details-title">Account</h2>
         <dl class="spec-rows">
-          <div><dt>Signed in as</dt><dd><span class="spec-value">{account.email}</span><span class={account.emailVerified ? 'tag tag-ok' : 'tag tag-warn'}>{account.emailVerified ? 'Email verified' : 'Email not verified'}</span></dd></div>
+          {#if !account.emailVerified}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
           <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
-          <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Your requests and replies</a></dd></div>
-          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}{#if !access?.licences.length && !billingAvailable}<span class="spec-note">Purchases will show here when sales open.</span>{/if}</dd></div>
+          <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
+          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
         </dl>
       </section>
       <section class="group danger-zone" aria-labelledby="delete-title">
-        <h2 class="section-title" id="delete-title">Delete website account</h2>
-        <p class="group-note">Deletes sessions, eligibility, licences, desktop links, and the synced vault with its linked devices. Local vaults are untouched.</p>
-        {#if !deleteOpen}
-          <button class="button button-danger-text button-flush" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>
-        {:else}
-          <form class="account-form" on:submit|preventDefault={confirmDelete}>
-            <label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>
-            <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
-            {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
-            <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || !deletePassword}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
-          </form>
-        {/if}
+        <h2 class="section-title" id="delete-title">Delete account</h2>
+        <div class="rows">
+          <div class="settings-row">
+            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p></div>
+            {#if !deleteOpen}<button class="button button-danger-text button-sm" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>{/if}
+            {#if deleteOpen}
+              <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
+                <label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>
+                <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
+                {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
+                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || !deletePassword}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
+              </form>
+            {/if}
+          </div>
+        </div>
       </section>
 
     {:else if tab === 'security'}
@@ -693,7 +685,7 @@
             {/if}
           </div>
           <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out every other session.</p></div>
+            <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
             <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
             {#if passwordFormOpen}
               <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
@@ -709,10 +701,8 @@
       {#if canUsePasskey}
         <section class="group" aria-labelledby="passkeys-title">
           <h2 class="section-title" id="passkeys-title">Passkeys</h2>
-          <p class="group-note">Passkeys sign in to this website account. They do not unlock the desktop vault.</p>
           {#if passkeyError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{passkeyError}</p>{/if}
-          {#if passkeys.length > 0}
-            <ul class="rows">
+          <ul class="rows">
               {#each passkeys as passkey (passkey.id)}
                 <li class="list-row" class:confirming={passkeyConfirmId === passkey.id}>
                   {#if passkeyConfirmId === passkey.id}
@@ -725,42 +715,27 @@
                   {/if}
                 </li>
               {/each}
-            </ul>
-          {:else if passkeysLoaded}<p class="rows-empty">No passkeys.</p>{/if}
-          <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
-            <label>Name<input type="text" bind:value={newPasskeyName} maxlength="64" placeholder="This laptop" /></label>
-            <label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>
-            <button class="button button-secondary" type="submit" disabled={securityBusy}>Add passkey</button>
-          </form>
+            {#if passkeysLoaded && passkeys.length === 0}<li class="list-row"><p class="row-meta">No passkeys yet.</p></li>{/if}
+            <li class="settings-row">
+              <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
+                <label>Name<input type="text" bind:value={newPasskeyName} maxlength="64" placeholder="This laptop" /></label>
+                <label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>
+                <button class="button button-secondary" type="submit" disabled={securityBusy}>Add passkey</button>
+              </form>
+            </li>
+          </ul>
         </section>
       {/if}
-      <section class="group" aria-labelledby="notifications-title">
-        <h2 class="section-title" id="notifications-title">Email notifications</h2>
-        <p class="group-note">Security notices such as sign-ins and account changes are always sent. Choose optional updates below.</p>
-        {#if notificationPreferencesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{notificationPreferencesError}</p>{/if}
-        <div class="check-rows" role="group" aria-label="Optional email notifications">
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.betaReleases} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>New beta releases</span></label>
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.supportReplies} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Support replies</span></label>
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.productAnnouncements} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Product announcements</span></label>
-        </div>
-        {#if supportReplyNoticeVisible}
-          <Notice title="Reply email is now on for this account." body="You get an email when support answers a request." role="status">
-            <button slot="action" class="button button-secondary button-sm" type="button" on:click={dismissSupportReplyNotice}>Got it</button>
-          </Notice>
-        {/if}
-        <div class="button-row"><button class="button button-secondary button-sm" type="button" on:click={saveNotificationPreferences} disabled={notificationPreferencesSaving || !notificationPreferencesLoaded}>{notificationPreferencesSaving ? 'Saving…' : 'Save preferences'}</button></div>
-      </section>
-
     {:else if tab === 'sessions'}
       <section class="group" aria-labelledby="sessions-title">
-        <div class="group-head"><div><h2 class="section-title" id="sessions-title">Website sessions</h2><p class="group-note">Browsers signed in to {siteHost}. Desktop links are listed separately.</p></div><button class="button button-secondary button-sm" type="button" on:click={loadSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Checking…' : 'Refresh'}</button></div>
+        <div class="group-head"><div><h2 class="section-title" id="sessions-title">Browsers</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Checking…' : 'Refresh'}</button></div>
         {#if sessionError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{sessionError}</p>{/if}
         {#if sessions.length > 0}
           <ul class="rows">
             {#each sessions as session (session.id)}
               <li class="list-row" class:confirming={sessionConfirmId === session.id}>
                 {#if sessionConfirmId === session.id}
-                  <div class="row-text"><p class="row-title">{session.current ? 'Revoke this session?' : `Revoke ${session.label || 'this browser session'}?`}</p> <p class="row-meta">{session.current ? 'This browser is signed out and goes back to the sign-in page.' : 'That browser is signed out of this account.'}</p></div>
+                  <div class="row-text"><p class="row-title">{session.current ? 'Revoke this session?' : `Revoke ${session.label || 'this browser session'}?`}</p> <p class="row-meta">{session.current ? 'This browser is signed out.' : 'That browser is signed out.'}</p></div>
                   <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={sessionsPasswordInput} disabled={sessionsBusy} /></label><button class="button button-danger" type="button" on:click={() => removeSession(session)} disabled={sessionsBusy}>{revokingSession === session.id ? 'Revoking…' : 'Revoke session'}</button><button class="button button-secondary" type="button" on:click={keepSession} disabled={sessionsBusy}>Cancel</button></div>
                   {#if sessionRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{sessionRowError}</p>{/if}
                 {:else}
@@ -774,13 +749,12 @@
         {#if sessions.length > 1}
           {#if revokeAllConfirm}
             <div class="list-row confirming" role="group" aria-labelledby="revoke-all-title">
-              <div class="row-text"><p class="row-title" id="revoke-all-title">Revoke every session?</p> <p class="row-meta">Every browser is signed out of this account, this one included, and this browser goes back to the sign-in page.</p></div>
+              <div class="row-text"><p class="row-title" id="revoke-all-title">Revoke every session?</p> <p class="row-meta">Every browser is signed out, this one included.</p></div>
               <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={revokeAllPasswordInput} disabled={sessionsBusy} /></label><button class="button button-danger" type="button" on:click={removeAllSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Revoking…' : 'Revoke every session'}</button><button class="button button-secondary" type="button" on:click={keepAllSessions} disabled={sessionsBusy}>Cancel</button></div>
               {#if revokeAllError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{revokeAllError}</p>{/if}
             </div>
           {:else}
             <button class="button button-danger-text button-flush" type="button" on:click={askRevokeAllSessions} disabled={sessionsBusy}>Revoke every session</button>
-            <p class="field-hint">Revoking every session signs out each browser, this one included. It needs your account password.</p>
           {/if}
         {/if}
       </section>
@@ -796,7 +770,7 @@
         {:else if link?.state === 'pending' && link.code && linkSeconds > 0}
           <div class="code-card">
             <div class="code-card-head">
-              <div><p class="code-card-title">Desktop code</p><p class="code-card-hint">Enter it in Sesame Settings before it expires.</p></div>
+              <div><p class="code-card-title">Desktop code</p><p class="code-card-hint">Enter it in Sesame Settings.</p></div>
               <p class="code-time" aria-label={`${linkSeconds} seconds remaining`}><span class="code-time-value">{linkCountdown}</span><span class="code-time-label">left</span></p>
             </div>
             <svg class="code-time-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="code-time-track" width="100" height="3" /><rect class="code-time-fill" width={linkFraction * 100} height="3" /></svg>
@@ -811,7 +785,7 @@
             </div>
           </div>
         {:else if link?.state === 'connected'}
-          <Notice kind="ok" title="Desktop connected" body="The one-time code is closed. You can manage the desktop below." role="status" />
+          <Notice kind="ok" title="Desktop connected" role="status" />
           <div class="password-action">
             <label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>
             <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>Connect another desktop</button>
@@ -821,17 +795,16 @@
             <label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>
             <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
           </div>
-          <p class="field-hint">You enter the code in Sesame Settings, and a new code cancels the old one.</p>
         {/if}
       </section>
       <section class="group" aria-labelledby="desktops-title">
-        <div class="group-head"><div><h2 class="section-title" id="desktops-title">Connected desktops</h2><p class="group-note">Removing a link does not remove or delete the local vault.</p></div><button class="button button-secondary button-sm" type="button" on:click={refreshDevices} disabled={devicesLoading}>{devicesLoading ? 'Checking…' : 'Refresh'}</button></div>
+        <div class="group-head"><div><h2 class="section-title" id="desktops-title">Connected desktops</h2></div><button class="button button-secondary button-sm" type="button" on:click={refreshDevices} disabled={devicesLoading}>{devicesLoading ? 'Checking…' : 'Refresh'}</button></div>
         {#if devices.length > 0}
           <ul class="rows">
             {#each devices as device (device.deviceId)}
               <li class="list-row" class:confirming={deviceConfirmId === device.deviceId}>
                 {#if deviceConfirmId === device.deviceId}
-                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">It is disconnected from this account until you connect it again with a new code. The vault on that computer is not touched.</p></div>
+                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">Its vault stays on that computer.</p></div>
                   <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={devicesPasswordInput} disabled={deviceRowBusy} /></label><button class="button button-danger" type="button" on:click={() => removeDevice(device)} disabled={deviceRowBusy}>{revokingDeviceId === device.deviceId ? 'Removing…' : 'Remove desktop'}</button><button class="button button-secondary" type="button" on:click={keepDevice} disabled={deviceRowBusy}>Cancel</button></div>
                   {#if deviceRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{deviceRowError}</p>{/if}
                 {:else}
@@ -845,7 +818,7 @@
             {/each}
           </ul>
         {:else if devicesLoaded}
-          <div class="empty-state"><h3>No desktops yet</h3><p>Connect the desktop app to see it here. Your vault stays on that computer either way.</p></div>
+          <p class="rows-empty">No desktops yet.</p>
         {/if}
       </section>
       {#if syncVault?.available && syncVault.hasVault}
@@ -854,7 +827,7 @@
           <div class="rows">
             <div class="list-row" class:confirming={syncVaultConfirm} role="group" aria-labelledby="sync-vault-row-title">
               {#if syncVaultConfirm}
-                <div class="row-text"><p class="row-title" id="sync-vault-row-title">Delete the synced vault?</p> <p class="row-meta">This removes the encrypted copy kept by Sesame. The vault on each of your devices stays, and a device can turn Sync on again afterwards.</p></div>
+                <div class="row-text"><p class="row-title" id="sync-vault-row-title">Delete the synced vault?</p> <p class="row-meta">The vault on each device stays.</p></div>
                 <div class="row-actions"><label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={syncVaultPasswordInput} disabled={deviceRowBusy} /></label><button class="button button-danger" type="button" on:click={removeSyncVault} disabled={deviceRowBusy}>{syncVaultDeleting ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={keepSyncVault} disabled={deviceRowBusy}>Cancel</button></div>
                 {#if syncVaultError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{syncVaultError}</p>{/if}
               {:else}
@@ -863,13 +836,31 @@
               {/if}
             </div>
           </div>
-          {#if showPlanLink}<p class="group-note">This account has no Sesame Sync plan. <a href="/account/billing">Start one on the Sync plan page</a>.</p>{/if}
+          {#if showPlanLink}<p class="group-note">No Sync plan yet. <a href="/account/billing">Start one</a>.</p>{/if}
         </section>
       {/if}
 
+    {:else if tab === 'notifications'}
+      <section class="group" aria-labelledby="notifications-title">
+        <h2 class="section-title" id="notifications-title">Email</h2>
+        {#if notificationPreferencesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{notificationPreferencesError}</p>{/if}
+        <div class="check-rows" role="group" aria-label="Optional email notifications">
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.betaReleases} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>New beta releases</span></label>
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.supportReplies} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Support replies</span></label>
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.productAnnouncements} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Product announcements</span></label>
+        </div>
+        <p class="field-hint">Sign-in and security emails are always sent.</p>
+        {#if supportReplyNoticeVisible}
+          <Notice title="Support reply emails are on." role="status">
+            <button slot="action" class="button button-secondary button-sm" type="button" on:click={dismissSupportReplyNotice}>Got it</button>
+          </Notice>
+        {/if}
+        <div class="button-row"><button class="button button-sm" type="button" on:click={saveNotificationPreferences} disabled={notificationPreferencesSaving || !notificationPreferencesLoaded}>{notificationPreferencesSaving ? 'Saving…' : 'Save preferences'}</button></div>
+      </section>
+
     {:else if tab === 'activity'}
       <section class="group" aria-labelledby="activity-title">
-        <div class="group-head"><div><h2 class="section-title" id="activity-title">Security activity</h2><p class="group-note">A retained history of account-security changes. It never includes passwords, tokens, vault data, or IP addresses.</p></div><button class="button button-secondary button-sm" type="button" on:click={loadActivity} disabled={activityLoading}>{activityLoading ? 'Checking…' : 'Refresh'}</button></div>
+        <div class="group-head"><div><h2 class="section-title" id="activity-title">Security events</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadActivity} disabled={activityLoading}>{activityLoading ? 'Checking…' : 'Refresh'}</button></div>
         {#if activityError}<Notice kind="danger" title={activityError} role="alert" />{/if}
         {#if activity.length > 0}
           <ul class="rows">
@@ -878,7 +869,7 @@
               <li class="list-row activity-row"><div class="row-text"><p class="row-name"><strong>{described.title}</strong></p>{#if described.detail}<p class="row-meta">{described.detail}</p>{/if}</div><time class="row-time" datetime={event.createdAt}>{formatDate(event.createdAt)}</time></li>
             {/each}
           </ul>
-        {:else if activityLoaded}<p class="rows-empty">No retained security activity.</p>{/if}
+        {:else if activityLoaded}<p class="rows-empty">No security events yet.</p>{/if}
       </section>
     {/if}
   {:else if authState.state === 'loading'}
@@ -888,6 +879,6 @@
       <button slot="action" class="button button-secondary button-sm" type="button" on:click={() => window.location.reload()}>Try again</button>
     </Notice>
   {:else}
-    <section class="group"><h2 class="section-title">You are signed out</h2><p class="group-note">Sign in to manage website services.</p><div class="button-row"><a class="button" href="/login">Sign in</a></div></section>
+    <section class="group"><h2 class="section-title">You are signed out</h2><div class="button-row"><a class="button" href="/login">Sign in</a></div></section>
   {/if}
 </div>

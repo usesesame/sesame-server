@@ -70,6 +70,7 @@ test('the sidebar lists every account page and Support, with the unread count on
     ['Security', '/account/security'],
     ['Sessions', '/account/sessions'],
     ['Desktops', '/account/desktops'],
+    ['Notifications', '/account/notifications'],
     ['Activity', '/account/activity'],
     [expect.stringMatching(/^Support/), '/support'],
   ])
@@ -191,4 +192,25 @@ test('the signed-in shell has a skip link to the main content and no marketing f
   expect(screen.getByRole('main').id).toBe('top')
   expect(screen.queryByRole('contentinfo')).toBeNull()
   expect(screen.queryByRole('tab')).toBeNull()
+})
+
+test('/account/notifications opens the email preferences with Notifications marked in the sidebar', async () => {
+  openAt('/account/notifications')
+  expect(await screen.findByRole('heading', { level: 1, name: 'Notifications' })).toBeTruthy()
+  expect(sidebar().getByRole('link', { name: 'Notifications' }).getAttribute('aria-current')).toBe('page')
+  const group = await screen.findByRole('group', { name: 'Optional email notifications' })
+  expect(within(group).getAllByRole('checkbox')).toHaveLength(3)
+  await waitFor(() => expect(auth.getNotificationPreferences).toHaveBeenCalled())
+})
+
+test('each sidebar link has its own hidden icon beside the label', () => {
+  openAt('/account')
+  const links = sidebar().getAllByRole('link')
+  const shapes = links.map((link) => {
+    const icons = link.querySelectorAll('svg.nav-icon')
+    expect(icons, link.textContent ?? '').toHaveLength(1)
+    expect(icons[0].getAttribute('aria-hidden')).toBe('true')
+    return icons[0].innerHTML
+  })
+  expect(new Set(shapes).size).toBe(links.length)
 })

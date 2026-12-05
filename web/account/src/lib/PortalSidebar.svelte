@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from './Icon.svelte'
+  import NavIcon from './NavIcon.svelte'
   import { accountDestinations } from './account-routes'
   import { siteOrigin } from './runtime-config'
 
@@ -58,15 +59,17 @@
       <nav class="sidebar-nav" aria-label="Portal navigation">
         {#each destinations as item (item.id)}
           <a href={item.path} aria-current={current === item.id ? 'page' : undefined} on:click={(event) => choose(event, item.path)}>
-            <span>{item.label}</span>
+            <NavIcon name={item.id} /><span class="nav-label-text">{item.label}</span>
             {#if item.id === 'support' && supportUnread > 0}<span class="nav-count" aria-label={`${supportUnread} unread support ${supportUnread === 1 ? 'reply' : 'replies'}`}>{supportUnread}</span>{/if}
           </a>
         {/each}
       </nav>
       <div class="sidebar-foot">
-        <a class="sidebar-origin" href={siteOrigin}>{siteHost}</a>
         {#if email}<p class="sidebar-email">{email}</p>{/if}
-        <button class="button button-text button-sm sidebar-signout" type="button" on:click={onSignOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
+        <div class="sidebar-foot-actions">
+          <button class="button button-text button-sm sidebar-signout" type="button" on:click={onSignOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
+          <a class="sidebar-origin" href={siteOrigin}>{siteHost}</a>
+        </div>
         {#if signOutError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{signOutError}</p>{/if}
       </div>
     </div>

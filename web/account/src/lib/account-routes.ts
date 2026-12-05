@@ -10,6 +10,7 @@ export const ACCOUNT_TABS: readonly AccountDestination[] = [
   { id: 'sessions', label: 'Sessions', path: '/account/sessions' },
   { id: 'devices', label: 'Desktops', path: '/account/desktops' },
   { id: 'billing', label: 'Sync plan', path: '/account/billing' },
+  { id: 'notifications', label: 'Notifications', path: '/account/notifications' },
   { id: 'activity', label: 'Activity', path: '/account/activity' },
 ]
 

@@ -170,27 +170,26 @@
 <section class="auth-page">
   <div class="auth-column">
     {#if isRegistering && !registrationLoading && !registrationError && !registrationAllowed}
-      <h1>Accounts are invite-only for now</h1>
-      <div class="auth-form card registration-closed">
-        <p>New accounts need an invitation link. If you have one, open it from the email it came in. To ask for early access, send a message from the support page.</p>
+      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <h1>Invite only for now</h1>
+      <div class="auth-form registration-closed">
+        <p>Open your invitation link from its email, or ask for one.</p>
         <a class="button" href="/support/request">Ask for an invitation</a>
         <a class="button button-soft" href="/login">Back to sign in</a>
       </div>
     {:else if registered}
+      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
       <h1>Check your email</h1>
-      <div class="auth-form card">
-        <p>If <strong>{registeredEmail}</strong> can be registered, a verification link is on its way. Open it, then sign in. This page never says whether an address already has an account.</p>
-        <p>Nothing yet? Look in your spam folder. If nothing arrives in a few minutes, sign in and send the link again. If it still has not arrived, <a href="/support/request">ask support</a>.</p>
+      <div class="auth-form">
+        <p>If <strong>{registeredEmail}</strong> can be registered, a verification link is on its way.</p>
+        <p>Nothing after a few minutes? Check spam, or <a href="/support/request">ask support</a>.</p>
         <a class="button button-secondary" href="/login">Back to sign in</a>
       </div>
     {:else}
+      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
       <h1>{isRegistering ? 'Create your account' : 'Sign in'}</h1>
-      <p class="auth-lede">
-        {isRegistering
-          ? "Your account is for downloads, your devices and support. This page never asks for your vault's master password."
-          : "Use your Sesame website account. This is not your vault's master password."}
-      </p>
-      <form class="auth-form card" on:submit|preventDefault={submit} novalidate={isRegistering} aria-busy={registrationLoading || submitting}>
+      <p class="auth-lede">Not your vault's master password.</p>
+      <form class="auth-form" on:submit|preventDefault={submit} novalidate={isRegistering} aria-busy={registrationLoading || submitting}>
         {#if sessionExpired}<Notice title="Your session expired. Sign in again to continue." role="status" />{/if}
         {#if unavailable}<Notice kind="danger" title={unavailable} role="alert"><button slot="action" type="button" class="button button-secondary button-sm" on:click={() => window.location.reload()}>Try again</button></Notice>{/if}
         {#if registrationLoading}
@@ -249,7 +248,7 @@
           </button>
           {#if !isRegistering && canUsePasskey}
             <p class="auth-or" aria-hidden="true"><span>or</span></p>
-            <button class="button button-soft auth-passkey" type="button" on:click={signInWithAPasskey} disabled={submitting}>Sign in with a passkey</button>
+            <button class="button button-secondary auth-passkey" type="button" on:click={signInWithAPasskey} disabled={submitting}>Sign in with a passkey</button>
           {/if}
         {/if}
       </form>

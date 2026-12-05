@@ -60,7 +60,7 @@ test('the navigation shows Sync plan when the server says billing is on', async 
   const nav = await navigation()
   const link = await nav.findByRole('link', { name: 'Sync plan' })
   expect(link.getAttribute('href')).toBe('/account/billing')
-  expect(nav.getAllByRole('link').map((item) => item.textContent?.trim())).toEqual(['Overview', 'Security', 'Sessions', 'Desktops', 'Sync plan', 'Activity', 'Support'])
+  expect(nav.getAllByRole('link').map((item) => item.textContent?.trim())).toEqual(['Overview', 'Security', 'Sessions', 'Desktops', 'Sync plan', 'Notifications', 'Activity', 'Support'])
 })
 
 test('with billing off or unknown the navigation has no Sync plan entry and the Overview makes no billing request', async () => {

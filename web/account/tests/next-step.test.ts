@@ -27,7 +27,8 @@ test('connecting is not offered while linking is turned off, and the reason is g
   const step = nextStep({ ...ready, desktopLinkReady: false })
   expect(step?.id).toBe('linking-unavailable')
   expect(step?.action).toBeUndefined()
-  expect(step?.body).toMatch(/turned off|not available/i)
+  expect(step?.title).toMatch(/unavailable/i)
+  expect(step?.body).toMatch(/ask support/i)
 })
 
 test('an account without beta access is told how to ask, not to connect', () => {

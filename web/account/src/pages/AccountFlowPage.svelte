@@ -46,7 +46,7 @@
         ? setupRequired && !passwordSet ? 'Choose a password' : passwordSet ? 'Password set' : 'Email verified'
         : mode === 'confirm-email-change' ? 'Email updated' : 'Password updated'
     : mode === 'forgot-password'
-      ? 'Recover your account'
+      ? 'Reset your password'
       : mode === 'reset-password'
         ? 'Choose a new password'
         : mode === 'verify-email'
@@ -102,14 +102,15 @@
 
 <section class="auth-page account-flow-page">
   <div class="auth-column">
+    <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
     <h1>{title}</h1>
     {#if !complete && mode === 'forgot-password'}
-      <p class="auth-lede">Enter the email address on your website account and we will send a link to choose a new password.</p>
+      <p class="auth-lede">We'll email you a link to choose a new one.</p>
     {/if}
-    <div class="auth-form card">
+    <div class="auth-form">
       {#if complete}
         {#if mode === 'forgot-password'}
-          <p>If an eligible account exists for that address, we sent a recovery link. This page never confirms whether an address is registered.</p>
+          <p>If that address has an account, a reset link is on its way.</p>
           <a class="button button-secondary" href="/login">Back to sign in</a>
         {:else if mode === 'verify-email' && setupRequired && !passwordSet}
           <p>Your email address is verified. This account has no password yet, so choose one to sign in again. You can also <a href="/account/security">add a passkey</a> from your account security settings.</p>
@@ -128,9 +129,9 @@
           {:else if mode === 'reset-password'}
             <PasswordField id="flow-password" label="New password" bind:value={newPassword} bind:revealed={showPassword} autocomplete="new-password" minlength={12} describedby="flow-password-note" disabled={submitting} />
             <PasswordField id="flow-password-confirm" label="Confirm new password" bind:value={confirmPassword} revealed={showPassword} toggle={false} autocomplete="new-password" disabled={submitting} />
-            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Completing this signs out other website sessions.</p>
+            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Other browsers get signed out.</p>
           {:else if mode === 'verify-email'}
-            <p>Enter the password you chose when you signed up to finish verifying your email.</p>
+            <p>Enter your account password to finish.</p>
             <PasswordField id="flow-verify-password" label="Your password" bind:value={verifyPassword} bind:revealed={showPassword} autocomplete="current-password" required={false} disabled={submitting} />
           {:else}
             <p>Use this link to replace the email address on your account.</p>
