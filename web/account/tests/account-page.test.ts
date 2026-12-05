@@ -28,6 +28,7 @@ const auth = vi.hoisted(() => ({
 }))
 
 const passkey = vi.hoisted(() => ({
+  confirmWithPasskey: vi.fn(),
   deletePasskey: vi.fn(),
   listPasskeys: vi.fn(),
   passkeysSupported: vi.fn(() => false),
@@ -891,4 +892,54 @@ test('with billing on the Overview lists licences without a billing request', as
   expect(screen.getByText('None yet')).toBeTruthy()
   expect(screen.queryByText(/sales open/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
+})
+
+function passkeyOnlyBootstrap() {
+  return bootstrap({ security: { activeSessions: 1, connectedDesktops: 0, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false, passwordSet: false } })
+}
+
+test('an account with only a passkey confirms an email change with the passkey and sees no password field', async () => {
+  mockAccess(passkeyOnlyBootstrap())
+  auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: false, productAnnouncements: false })
+  passkey.confirmWithPasskey.mockResolvedValue(undefined)
+  auth.requestEmailChange.mockResolvedValue(undefined)
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await vi.waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
+  await fireEvent.click(screen.getByRole('button', { name: 'Change email' }))
+  await fireEvent.input(screen.getByLabelText('New email'), { target: { value: 'new@example.invalid' } })
+  const form = screen.getByRole('button', { name: 'Send confirmation to new email' }).closest('form') as HTMLElement
+  await vi.waitFor(() => expect(within(form).queryByLabelText('Account password')).toBeNull())
+  await fireEvent.submit(form)
+  await vi.waitFor(() => expect(auth.requestEmailChange).toHaveBeenCalledWith('new@example.invalid'))
+  expect(passkey.confirmWithPasskey).toHaveBeenCalledTimes(1)
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+  expect(passkey.confirmWithPasskey.mock.invocationCallOrder[0]).toBeLessThan(auth.requestEmailChange.mock.invocationCallOrder[0])
+})
+
+test('an account with only a passkey makes a desktop code after the passkey check', async () => {
+  mockAccess(passkeyOnlyBootstrap())
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  passkey.confirmWithPasskey.mockResolvedValue(undefined)
+  auth.createDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
+  await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
+  await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
+  await screen.findByText('Desktop code')
+  expect(passkey.confirmWithPasskey).toHaveBeenCalledTimes(1)
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+})
+
+test('a cancelled passkey check makes no desktop code and says why', async () => {
+  mockAccess(passkeyOnlyBootstrap())
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  passkey.confirmWithPasskey.mockRejectedValue(new Error('The passkey check was cancelled.'))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
+  await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
+  await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
+  expect(auth.createDesktopLink).not.toHaveBeenCalled()
 })

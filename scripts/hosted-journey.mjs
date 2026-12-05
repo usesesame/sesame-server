@@ -111,6 +111,8 @@ export async function provisionAccount(stack, { binaries, legal, report }) {
   context.devices = await check('two desktops link to the account with one-time codes', async () => {
     const linked = []
     for (const deviceName of ['Hosted laptop A', 'Hosted laptop B']) {
+      expectError(await context.website.call('POST', '/v1/account/desktop-link'), 403, 'confirmation_required', 'desktop link code without a confirmation')
+      expectStatus(await context.website.call('POST', '/v1/account/reauthenticate', { json: { password: context.accountPassword } }), 204, 'password confirmation')
       const created = expectStatus(await context.website.call('POST', '/v1/account/desktop-link'), 201, 'desktop link code')
       const redeemed = expectStatus(await request(stack.instance, 'POST', '/v1/desktop/link', { json: { code: created.json.code, deviceName } }), 201, 'desktop link')
       expectError(await request(stack.instance, 'POST', '/v1/desktop/link', { json: { code: created.json.code, deviceName } }), 401, 'invalid_desktop_link', 'desktop link code reuse')

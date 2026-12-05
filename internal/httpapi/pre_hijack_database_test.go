@@ -288,7 +288,12 @@ func (e *preHijackEnv) seedDesktopLinkCode(t *testing.T, accountID string) strin
 	return code
 }
 
-func (e *preHijackEnv) registerPasskey(t *testing.T, client *preHijackClient, accountID string) {
+type testPasskey struct {
+	id      []byte
+	private ed25519.PrivateKey
+}
+
+func (e *preHijackEnv) registerPasskey(t *testing.T, client *preHijackClient, accountID string) testPasskey {
 	t.Helper()
 	begin := client.request(http.MethodPost, "/v1/account/passkey/register/begin", nil)
 	if begin.Code != http.StatusOK {
@@ -314,7 +319,7 @@ func (e *preHijackEnv) registerPasskey(t *testing.T, client *preHijackClient, ac
 	if _, err := rand.Read(credentialID); err != nil {
 		t.Fatal(err)
 	}
-	public, _, err := ed25519.GenerateKey(rand.Reader)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +359,7 @@ func (e *preHijackEnv) registerPasskey(t *testing.T, client *preHijackClient, ac
 	if _, err := e.db.ExecContext(context.Background(), `DELETE FROM sesame_webauthn_sessions WHERE account_id = $1`, accountID); err != nil {
 		t.Error(err)
 	}
+	return testPasskey{id: credentialID, private: private}
 }
 
 func TestPreHijackVerificationRevokesUnverifiedCredentials(t *testing.T) {
@@ -509,6 +515,7 @@ func TestEmailChangeThenRecoveryKeepsPasskeyAndRevokesDesktop(t *testing.T) {
 	env.registerPasskey(t, client, accountID)
 	desktopToken := env.seedDesktopConnection(t, accountID)
 
+	env.seedConfirmation(t, client)
 	requested := client.request(http.MethodPost, "/v1/account/email/change/request", map[string]any{"newEmail": changedEmail})
 	if requested.Code != http.StatusAccepted {
 		t.Fatalf("email change request status = %d: %s", requested.Code, requested.Body.String())

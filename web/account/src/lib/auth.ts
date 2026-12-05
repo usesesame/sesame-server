@@ -100,7 +100,7 @@ export type AccountBootstrap = {
     billing?: boolean
   }
   notificationCounts: { security: number; support: number; product: number }
-  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean }
+  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean }
   verificationEmail?: VerificationEmail
 }
 

@@ -290,6 +290,8 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "POST /v1/auth/password/recovery/request", service.requestPasswordRecovery)
 	service.route(mux, web, "POST /v1/auth/password/recovery/confirm", service.confirmPasswordRecovery)
 	service.route(mux, web, "POST /v1/account/reauthenticate", service.reauthenticate)
+	service.route(mux, web, "POST /v1/account/reauthenticate/passkey/begin", service.passkeyConfirmBegin)
+	service.route(mux, web, "POST /v1/account/reauthenticate/passkey/finish", service.passkeyConfirmFinish)
 	service.route(mux, web, "POST /v1/account/email/change/request", service.requestEmailChange)
 	service.route(mux, web, "POST /v1/account/email/change/confirm", service.confirmEmailChange)
 	service.route(mux, privateWebRead, "GET /v1/account/sessions", service.listAccountSessions)

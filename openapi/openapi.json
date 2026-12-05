@@ -1138,6 +1138,78 @@
         "x-sesame-registration-pattern": "/v1/account/reauthenticate"
       }
     },
+    "/v1/account/reauthenticate/passkey/begin": {
+      "post": {
+        "operationId": "postV1AccountReauthenticatePasskeyBegin",
+        "summary": "POST passkey confirm begin",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-webauthn-only",
+        "x-sesame-handler": "passkeyConfirmBegin",
+        "x-sesame-registration-pattern": "/v1/account/reauthenticate/passkey/begin"
+      }
+    },
+    "/v1/account/reauthenticate/passkey/finish": {
+      "post": {
+        "operationId": "postV1AccountReauthenticatePasskeyFinish",
+        "summary": "POST passkey confirm finish",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-webauthn-only",
+        "x-sesame-handler": "passkeyConfirmFinish",
+        "x-sesame-registration-pattern": "/v1/account/reauthenticate/passkey/finish"
+      }
+    },
     "/v1/account/sessions": {
       "get": {
         "operationId": "getV1AccountSessions",
@@ -6278,5 +6350,5 @@
     "internal/httpapi/billing_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 155
+  "x-sesame-operation-count": 157
 }

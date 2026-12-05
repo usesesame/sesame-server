@@ -254,6 +254,9 @@ and email change completion mark a browser session as recently authenticated.
 The default recent-auth window is ten minutes.
 
 - `POST /v1/account/reauthenticate` with `{password}` returns `204`.
+- `POST /v1/account/reauthenticate/passkey/begin` and `.../finish` confirm the
+  session with one of the account's own passkeys and return `204`. Begin
+  answers `400 passkey_not_found` when the account has no passkey.
 - `GET /v1/account/sessions` returns `{sessions:[Session]}`.
 - `DELETE /v1/account/sessions` returns `204` and revokes every website session
   and every linked desktop token.
@@ -264,11 +267,19 @@ The default recent-auth window is ten minutes.
 labels are coarse browser/OS names; raw User-Agent strings and IP addresses are
 not stored.
 
-Recent authentication is required before password changes, passkey add/remove,
-desktop-link creation/cancellation, connected-device revocation, email changes,
-synced vault deletion, and browser-session revocation. A stale request receives
+Recent authentication is required before password changes, passkey removal,
+desktop-link cancellation, connected-device revocation, synced vault deletion,
+and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
+
+An email change, the start of a passkey registration and desktop-link creation
+need a confirmation instead, because a stolen cookie from a fresh sign-in would
+otherwise be enough. Either reauthenticate route sets the confirmation on that
+session. It lasts five minutes and covers one of these changes, and the change
+uses it only after its own input checks pass. Without one the request receives
+`403 confirmation_required`. An account with no password and no passkey can
+still start its first passkey registration with a recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and
@@ -277,8 +288,8 @@ creation of the replacement current session are one database transaction.
 ## Passkeys
 
 - `POST /v1/account/passkey/register/begin` and `.../finish` register a
-  WebAuthn passkey for the signed-in account. Registration requires recent
-  authentication.
+  WebAuthn passkey for the signed-in account. Registration requires a
+  confirmation, described above.
 - `POST /v1/auth/passkey/login/begin` and `.../finish` sign in with a
   discoverable passkey and mark the session recently authenticated.
 - `GET /v1/account/passkeys` lists them; `DELETE /v1/account/passkeys?id=<hex>`
@@ -295,7 +306,7 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns the signed-in account id and email only.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`, and
+  `security` object includes `credentialSetupRequired` and `passwordSet`, and
   `capabilities.billing` is true only when the billing routes below exist.
   While the account's
   email is not verified it also carries

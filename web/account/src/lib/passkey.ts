@@ -92,8 +92,8 @@ export async function registerPasskey(name: string): Promise<void> {
   if (!finish.ok) throw await responseError(finish)
 }
 
-export async function signInWithPasskey(mode: PasskeySignInOptions = {}): Promise<Account> {
-  const options = await beginCeremony('/v1/auth/passkey/login/begin')
+async function assertionFor(beginPath: string, mode: PasskeySignInOptions, cancelled: string): Promise<string> {
+  const options = await beginCeremony(beginPath)
   const publicKey = options.publicKey as unknown as Record<string, unknown> & {
     challenge: string
     allowCredentials?: CredentialRef[]
@@ -111,26 +111,37 @@ export async function signInWithPasskey(mode: PasskeySignInOptions = {}): Promis
     ...(mode.conditional ? { mediation: 'conditional' as const } : {}),
     ...(mode.signal ? { signal: mode.signal } : {}),
   }) as PublicKeyCredential | null
-  if (!credential) throw new Error('Passkey sign-in was cancelled.')
+  if (!credential) throw new Error(cancelled)
   const assertion = credential.response as AuthenticatorAssertionResponse
+  return JSON.stringify({
+    id: credential.id,
+    rawId: bufferToBase64url(credential.rawId),
+    type: credential.type,
+    response: {
+      authenticatorData: bufferToBase64url(assertion.authenticatorData),
+      clientDataJSON: bufferToBase64url(assertion.clientDataJSON),
+      signature: bufferToBase64url(assertion.signature),
+      userHandle: assertion.userHandle ? bufferToBase64url(assertion.userHandle) : undefined,
+    },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  })
+}
+
+export async function signInWithPasskey(mode: PasskeySignInOptions = {}): Promise<Account> {
+  const body = await assertionFor('/v1/auth/passkey/login/begin', mode, 'Passkey sign-in was cancelled.')
   const finish = await apiRequest('/v1/auth/passkey/login/finish', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      id: credential.id,
-      rawId: bufferToBase64url(credential.rawId),
-      type: credential.type,
-      response: {
-        authenticatorData: bufferToBase64url(assertion.authenticatorData),
-        clientDataJSON: bufferToBase64url(assertion.clientDataJSON),
-        signature: bufferToBase64url(assertion.signature),
-        userHandle: assertion.userHandle ? bufferToBase64url(assertion.userHandle) : undefined,
-      },
-      clientExtensionResults: credential.getClientExtensionResults(),
-    }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
   })
   if (!finish.ok) throw await responseError(finish)
   return (await finish.json() as { user: Account }).user
+}
+
+export async function confirmWithPasskey(): Promise<void> {
+  const body = await assertionFor('/v1/account/reauthenticate/passkey/begin', {}, 'The passkey check was cancelled.')
+  const finish = await apiRequest('/v1/account/reauthenticate/passkey/finish', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+  })
+  if (!finish.ok) throw await responseError(finish)
 }
 
 export async function listPasskeys(): Promise<PasskeyInfo[]> {

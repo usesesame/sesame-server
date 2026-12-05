@@ -86,6 +86,18 @@ func (s *passkeyTestStore) AddCredential(_ context.Context, _ string, _ []byte, 
 	return json.Unmarshal(data, &s.credential)
 }
 
+func (s *passkeyTestStore) ConfirmSession(context.Context, []byte, time.Time) error {
+	return nil
+}
+
+func (s *passkeyTestStore) ConsumeSessionConfirmation(context.Context, []byte, time.Time, time.Duration) (bool, error) {
+	return true, nil
+}
+
+func (s *passkeyTestStore) CredentialSetupRequired(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 func (s *passkeyTestStore) CreateSession(context.Context, string, []byte, time.Time) error {
 	s.sessions++
 	return nil

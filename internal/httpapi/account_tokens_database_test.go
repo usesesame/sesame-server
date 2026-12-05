@@ -74,6 +74,9 @@ func assertAccountEmail(t *testing.T, db *sql.DB, accountID, want string) {
 
 func requestEmailChangeToken(t *testing.T, handler http.Handler, env *supportTestEnv, session, newEmail string) string {
 	t.Helper()
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_sessions SET confirmed_at = NOW() WHERE token_hash = $1`, accounts.HashSessionToken(session)); err != nil {
+		t.Fatalf("seed session confirmation: %v", err)
+	}
 	response := requestOn(t, handler, env, http.MethodPost, "/v1/account/email/change/request",
 		map[string]any{"newEmail": newEmail}, supportSession(session), supportWebMutation())
 	if response.Code != http.StatusAccepted {
