@@ -35,7 +35,6 @@ export const steps = [
   { job: 'selfhost', directory: 'web/console', command: ['npm', 'run', 'release:check'] },
   { job: 'selfhost', directory: 'web/console', command: auditCommand },
   { job: 'selfhost', directory: '.', command: ['npm', 'run', 'backup:contract'], environment: { SESAME_REQUIRE_AGE: '1' } },
-  { job: 'selfhost', directory: '.', command: ['npm', 'run', 'compose:config'] },
   { job: 'selfhost', directory: '.', command: ['npm', 'run', 'selfhost:smoke', '--', '--skip-console-build'] },
   { job: 'selfhost', directory: '.', command: ['npm', 'run', 'backup:contract:age'] },
 ]

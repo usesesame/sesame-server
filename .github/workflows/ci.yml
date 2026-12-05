@@ -158,8 +158,6 @@ jobs:
         env:
           SESAME_REQUIRE_AGE: "1"
 
-      - run: npm run compose:config
-
       - run: npm run selfhost:smoke -- --skip-console-build
 
       - run: npm run backup:contract:age
@@ -179,6 +177,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+
+      - name: Check the Compose files the release deploys
+        run: npm run compose:config
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
