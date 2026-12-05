@@ -184,7 +184,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), user.ID, "sign_in", browserLabel(request), nil)
-	a.sendSecurityNotification(request.Context(), user, "security-sign-in", "New Sesame account sign-in", "A new sign-in to your Sesame website account was completed from: "+browserLabel(request)+".")
+	a.sendSecurityNotification(request.Context(), user, "security-sign-in", "New Sesame account sign-in", "Someone signed in to your Sesame website account from "+browserLabel(request)+".")
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})
 }
 

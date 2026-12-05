@@ -35,7 +35,7 @@
   const isLegal = (value: Page): value is LegalPageName => (LEGAL_PAGES as readonly string[]).includes(value)
 
   const focusedPage = page === 'login' || page === 'register' || isFlow(page)
-  const needsSessionCheck = page === 'account' || page === 'support' || page === 'support-request' || page === 'login'
+  const needsSessionCheck = page === 'account' || page === 'support' || page === 'support-request' || page === 'login' || page === 'register'
   let account: Account | null = null
   let authState: AuthState = needsSessionCheck ? { state: 'loading' } : { state: 'anonymous' }
   let supportUnread = 0
@@ -66,6 +66,10 @@
         const hasAccount = state.state === 'authenticated' || (state.state === 'offline' && Boolean(state.account))
         if (page === 'account' && !hasAccount) {
           window.location.replace(state.state === 'anonymous' && state.expired ? '/login?expired=1' : '/login')
+          return
+        }
+        if ((page === 'login' || page === 'register') && state.state === 'authenticated') {
+          window.location.replace('/account')
           return
         }
         authState = state
@@ -123,7 +127,7 @@
 
 <a class="skip-link" href="#top">Skip to content</a>
 
-<div class={shell ? 'layout portal' : 'layout public'}>
+<div class={shell ? 'layout portal' : focusedPage ? 'layout public focused' : 'layout public'}>
   {#if shell}
     <PortalSidebar
       current={currentDestination}

@@ -89,15 +89,15 @@ test('tells a guest that a receipt is emailed when mail is configured', async ()
 test('tells a signed-in requester that reply email is on and links to the setting', async () => {
   mockEmailExpectations(true, true)
   render(SupportPage, { account })
-  expect(await screen.findByText('We will email a receipt, and replies from support will be emailed to tester@example.invalid.', { exact: false })).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Change your reply email setting' }).getAttribute('href')).toBe('/account/security')
+  expect(await screen.findByText('We email a receipt and each reply.', { exact: false })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Change your reply email setting' }).getAttribute('href')).toBe('/account/notifications')
 })
 
 test('tells a signed-in requester when reply email is turned off', async () => {
   mockEmailExpectations(true, false)
   render(SupportPage, { account })
-  expect(await screen.findByText('We will email a receipt. Reply email is turned off for this account.', { exact: false })).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Change your reply email setting' }).getAttribute('href')).toBe('/account/security')
+  expect(await screen.findByText('We email a receipt. Reply emails are off.', { exact: false })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Change your reply email setting' }).getAttribute('href')).toBe('/account/notifications')
 })
 
 test('says email is unavailable when the deployment has no mail configured', async () => {
@@ -255,19 +255,22 @@ test('a person with requests sees them first with the unread one open, and New r
 
 test('a person without requests gets the form straight away', async () => {
   render(SupportPage, { account })
-  expect(await screen.findByText('No requests from this account yet. Use the form below when you need help.')).toBeTruthy()
+  expect(await screen.findByText('No requests yet.')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Send request' })).toBeTruthy()
+  expect(screen.queryByLabelText('Email')).toBeNull()
+  expect(document.querySelector('input[type="email"]')).toBeNull()
   expect(screen.queryByRole('button', { name: 'New request' })).toBeNull()
   expect(support.getSupportTicket).not.toHaveBeenCalled()
 })
 
-test('the support page uses the page header with the request count', async () => {
+test('the support page header holds only the title', async () => {
   support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
   support.getSupportTicket.mockResolvedValue(ticketDetail())
   render(SupportPage, { account })
   const header = screen.getByRole('heading', { level: 1, name: 'Support' }).closest('.page-header') as HTMLElement
-  await vi.waitFor(() => expect(header.textContent).toContain('1 request'))
-  expect(header.textContent).toContain('1 unread')
+  await vi.waitFor(() => expect(support.getSupportTickets).toHaveBeenCalled())
+  expect(header.textContent?.trim()).toBe('Support')
+  expect(document.body.textContent).not.toContain(account.email)
 })
 
 test('a half written request opens the form even when the person has requests', async () => {
@@ -282,13 +285,14 @@ test('View request on the receipt selects the request and moves focus to its con
   support.getSupportTickets.mockResolvedValue([])
   support.submitSupportRequest.mockResolvedValue({ requestId: 'ticket-new' })
   render(SupportPage, { account })
-  await screen.findByText('No requests from this account yet. Use the form below when you need help.')
+  await screen.findByText('No requests yet.')
   support.getSupportTickets.mockResolvedValue([ticketSummary({ id: 'ticket-new', subject: 'Import stops halfway' })])
   support.getSupportTicket.mockResolvedValue(ticketDetail({ id: 'ticket-new', subject: 'Import stops halfway' }))
   await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Import stops halfway' } })
   await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after the first hundred entries.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
   const view = await screen.findByRole('button', { name: 'View request' })
+  expect(support.submitSupportRequest).toHaveBeenCalledWith(expect.objectContaining({ email: account.email, subject: 'Import stops halfway' }))
   await screen.findByRole('heading', { level: 3, name: 'Import stops halfway' })
   expect(document.activeElement).not.toBe(screen.getByRole('heading', { level: 3, name: 'Import stops halfway' }))
   await fireEvent.click(view)

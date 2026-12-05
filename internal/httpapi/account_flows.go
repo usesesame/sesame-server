@@ -421,7 +421,7 @@ func (a *api) confirmEmailChange(response http.ResponseWriter, request *http.Req
 	a.recordAccountEvent(request.Context(), result.User.ID, "email_changed", "Sesame account", nil)
 	a.sendSecurityNotification(request.Context(), result.User, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were revoked.")
 	if result.PreviousEmail != "" && result.PreviousEmail != result.User.Email {
-		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were revoked. If you did not make this change, contact support.")
+		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were revoked.")
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"user": result.User, "otherSessionsRevoked": true})
 }

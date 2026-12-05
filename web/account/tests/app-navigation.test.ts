@@ -78,6 +78,29 @@ test('sends a signed-out visitor from the account address to the sign-in page', 
   vi.unstubAllGlobals()
 })
 
+test.each(['/login', '/register'])('%s sends a signed-in visitor straight to the account', async (path) => {
+  const replace = vi.fn()
+  vi.stubGlobal('location', { replace, assign: vi.fn(), search: '', pathname: path, hash: '', origin: 'http://localhost', href: `http://localhost${path}` })
+  auth.loadAuthState.mockResolvedValue({ state: 'authenticated', account })
+  render(App, { initialPath: path })
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/account'))
+  vi.unstubAllGlobals()
+})
+
+test.each(['/login', '/register'])('%s stays put for a signed-out visitor or when the service is down', async (path) => {
+  const replace = vi.fn()
+  vi.stubGlobal('location', { replace, assign: vi.fn(), search: '', pathname: path, hash: '', origin: 'http://localhost', href: `http://localhost${path}` })
+  for (const state of [{ state: 'anonymous', expired: false }, { state: 'offline' }]) {
+    auth.loadAuthState.mockResolvedValue(state)
+    render(App, { initialPath: path })
+    await screen.findByRole('heading', { level: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    cleanup()
+  }
+  expect(replace).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+})
+
 test('keeps the expired session notice when it sends the visitor to sign in', async () => {
   const replace = vi.fn()
   vi.stubGlobal('location', { replace, assign: vi.fn(), search: '', pathname: '/account', hash: '', origin: 'http://localhost', href: 'http://localhost/account' })

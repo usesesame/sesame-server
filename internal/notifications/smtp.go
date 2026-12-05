@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -71,20 +70,11 @@ func (s *SMTP) composeAccountEmail(message httpapi.AccountEmail) ([]byte, error)
 	if strings.ContainsAny(message.To, "\r\n") || strings.ContainsAny(message.ActionURL, "\r\n") || strings.ContainsAny(message.Subject, "\r\n") || strings.ContainsAny(message.Body, "\r\n") {
 		return nil, errors.New("account email contains an invalid header value")
 	}
-	subject, purpose := accountCopy(message.Kind)
-	if message.Subject != "" && message.Body != "" {
-		subject, purpose = message.Subject, message.Body
+	content, err := emailContentFor(message)
+	if err != nil {
+		return nil, err
 	}
-	if subject == "" {
-		return nil, errors.New("unsupported account email kind")
-	}
-	body := fmt.Sprintf("%s\r\n\r\n%s\r\n\r\nThis link expires at %s. If you did not request it, ignore this email.\r\n\r\nSesame never asks for your vault password, recovery kit, TOTP seeds, or backup codes.\r\n",
-		purpose, message.ActionURL, message.ExpiresAt.UTC().Format(time.RFC1123))
-	return []byte("From: " + s.from + "\r\n" +
-		"To: " + message.To + "\r\n" +
-		"Subject: " + subject + "\r\n" +
-		"MIME-Version: 1.0\r\n" +
-		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" + body), nil
+	return composeMIME(s.from, s.envelopeFrom, message.To, content, time.Now())
 }
 
 const smtpCommandTimeout = 10 * time.Second
@@ -187,18 +177,5 @@ func (batch *smtpBatch) drop() {
 	if batch.session != nil {
 		batch.session.close()
 		batch.session = nil
-	}
-}
-
-func accountCopy(kind string) (string, string) {
-	switch kind {
-	case "verify-email":
-		return "Verify your Sesame account email", "Open this link to verify your Sesame beta account:"
-	case "recover-password":
-		return "Reset your Sesame account password", "Open this link to choose a new website-account password:"
-	case "change-email":
-		return "Confirm your new Sesame account email", "Open this link to move your Sesame website account to this email address:"
-	default:
-		return "", ""
 	}
 }

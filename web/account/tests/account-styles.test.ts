@@ -41,12 +41,11 @@ test('fields are filled shapes with no visible edge, and show hover, focus, erro
   expect(css).toMatch(/:is\(:disabled, \[readonly\]\)\s*\{[^}]*background:\s*var\(--field-bg\)/)
 })
 
-test('cards, notices, tags, code cells and the question toggle are filled shapes without an outline', () => {
-  for (const selector of ['.card', '.notice', '.tag', '.code-card', '.code-group', '.empty-state', '.skip-link']) {
+test('notices, tags, code cells and the question toggle are filled shapes without an outline', () => {
+  for (const selector of ['.notice', '.tag', '.code-card', '.code-group', '.skip-link']) {
     expect(rule(selector), selector).toMatch(/border:\s*0;/)
   }
-  expect(rule('.card')).toMatch(/box-shadow:\s*var\(--shadow-raised\)/)
-  expect(rule('.code-card')).toMatch(/box-shadow:\s*var\(--shadow-raise\)/)
+  expect(rule('.code-card')).toMatch(/box-shadow:\s*var\(--shadow-raised\)/)
   expect(css).toMatch(/\.faq-block summary::after\s*\{[^}]*border:\s*0;[^}]*background:\s*var\(--field-bg\)/)
   expect(css).toMatch(/\.faq-block details\[open\] summary::after\s*\{[^}]*background:\s*var\(--tint\)/)
   expect(css).not.toMatch(/border:\s*1px dashed/)
@@ -69,11 +68,13 @@ test('the gold bar is kept for the warning notice only', () => {
   expect(gold).toEqual(['.notice-warn'])
 })
 
-test('the unread count is a gold tag, and section titles use the UI font at the fourth type step', () => {
+test('the unread count is a gold tag, and section titles are small muted labels above their card, as in the desktop app', () => {
   expect(rule('.nav-count')).toMatch(/color:\s*var\(--gold-text\)/)
   const title = rule('.section-title')
   expect(title).toMatch(/font-family:\s*var\(--font-ui\)/)
-  expect(title).toMatch(/font-size:\s*var\(--type-4\)/)
+  expect(title).toMatch(/font-size:\s*var\(--type-2\)/)
+  expect(title).toMatch(/color:\s*var\(--text-muted\)/)
+  expect(title).toMatch(/padding-left:\s*var\(--space-3\)/)
 })
 
 test('the stylesheet loads no data URLs, which the img-src policy would block, and uses only the token weights', () => {
@@ -99,7 +100,37 @@ test('the sidebar reaches the full height of the window', () => {
 test('the mono face is kept for what a person types, copies or compares', () => {
   const mono = [...css.matchAll(/([^{}]+)\{[^}]*font-family:\s*var\(--font-code\)/g)].map((match) => match[1].trim())
   expect(mono.sort()).toEqual(['.code-group', '.code-groups', '.version'])
-  expect(rule('.page-fact')).toMatch(/font-family:\s*var\(--font-ui\)/)
-  expect(rule('.page-fact-main')).toMatch(/font-size:\s*var\(--type-3\)[^}]*font-weight:\s*var\(--weight-medium\)/)
-  expect(rule('.page-fact-detail')).toMatch(/color:\s*var\(--text-muted\)/)
+  expect(css).not.toMatch(/\.page-fact/)
+})
+
+test('the page title has no rule under it, and row groups sit on one raised card like the desktop settings list', () => {
+  expect(rule('.page-header')).not.toMatch(/border/)
+  for (const selector of ['.rows', '.spec-rows', '.check-rows', '.rows-empty']) {
+    const body = rule(selector)
+    expect(body, selector).toMatch(/background:\s*var\(--surface\)/)
+    expect(body, selector).toMatch(/border-radius:\s*var\(--radius-xl\)/)
+    expect(body, selector).toMatch(/box-shadow:\s*var\(--shadow-raised\)/)
+    expect(body, selector).not.toMatch(/border-top/)
+  }
+  expect(rule('.rows > *')).toMatch(/border-bottom:\s*1px solid var\(--border-soft\)/)
+  expect(css).toMatch(/:is\(\.rows, \.spec-rows, \.check-rows\) > :last-child\s*\{\s*border-bottom:\s*0;/)
+})
+
+test('the sidebar matches the desktop: its own background, icon rows and an accent tint on the current page', () => {
+  expect(rule('.sidebar')).toMatch(/background:\s*var\(--portal-sidebar-bg\)/)
+  expect(css.slice(0, css.indexOf('}'))).toMatch(/--portal-sidebar-bg:\s*var\(--bg-2\)/)
+  expect(rule('.sidebar-nav a')).toMatch(/min-height:\s*var\(--portal-nav-h\)/)
+  expect(rule('.sidebar-nav a[aria-current="page"]')).toMatch(/background:\s*var\(--portal-nav-active\)[^}]*color:\s*var\(--accent-link\)/)
+  expect(rule('.nav-icon')).toMatch(/color:\s*var\(--text-muted\)/)
+})
+
+test('sign-in pages are one centred column with the mark above the title and the form on a raised card', () => {
+  expect(css).not.toMatch(/\.auth-aside/)
+  expect(rule('.auth-column')).toMatch(/text-align:\s*center/)
+  expect(rule('.auth-mark')).toMatch(/margin:\s*0 auto/)
+  const form = rule('.auth-form')
+  expect(form).toMatch(/background:\s*var\(--surface\)/)
+  expect(form).toMatch(/box-shadow:\s*var\(--shadow-raised\)/)
+  expect(form).toMatch(/text-align:\s*left/)
+  expect(rule('.focused .public-brand .brand-mark')).toMatch(/display:\s*none/)
 })

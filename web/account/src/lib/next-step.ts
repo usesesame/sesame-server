@@ -1,6 +1,6 @@
 import type { VerificationEmail } from './auth'
 
-export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'billing' | 'activity'
+export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'billing' | 'notifications' | 'activity'
 
 export interface NextStepInput {
   email: string
@@ -37,7 +37,7 @@ export function nextStep(input: NextStepInput): NextStep | null {
     return {
       id: 'request-access',
       title: 'Ask for beta access',
-      body: 'This account does not have beta access yet. Send a message from the support page if you expected it.',
+      body: 'This account has no beta access yet.',
       action: { kind: 'link', path: '/support/request', label: 'Ask for access' },
     }
   }
@@ -45,14 +45,14 @@ export function nextStep(input: NextStepInput): NextStep | null {
   if (!input.desktopLinkReady) {
     return {
       id: 'linking-unavailable',
-      title: 'Connecting a desktop is not available right now',
-      body: 'Linking is turned off or could not be checked. Reload in a moment, or ask support if it stays this way.',
+      title: 'Desktop linking is unavailable',
+      body: 'Reload in a moment, or ask support if it stays this way.',
     }
   }
   return {
     id: 'connect-desktop',
-    title: 'Connect Sesame on your computer',
-    body: 'Install Sesame, then create a one-time code here and enter it in Sesame Settings. Your vault stays on your computer.',
+    title: 'Connect your desktop',
+    body: 'Create a one-time code here and enter it in Sesame Settings.',
     action: { kind: 'tab', tab: 'devices', label: 'Create a link code' },
     secondary: { label: 'Download Sesame', path: '/releases' },
   }

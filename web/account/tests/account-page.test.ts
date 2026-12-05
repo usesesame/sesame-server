@@ -103,7 +103,7 @@ test('loads and saves the optional notification preferences', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: true, supportReplies: false, productAnnouncements: false })
   auth.updateNotificationPreferences.mockResolvedValue(undefined)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
   const betaReleases = await screen.findByRole('checkbox', { name: 'New beta releases' }) as HTMLInputElement
   await vi.waitFor(() => expect(betaReleases.checked).toBe(true))
   expect((screen.getByRole('checkbox', { name: 'Support replies' }) as HTMLInputElement).checked).toBe(false)
@@ -117,7 +117,7 @@ test('loads and saves the optional notification preferences', async () => {
 test('shows a preference loading failure', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockRejectedValue(new Error('The account service is temporarily unavailable.'))
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
   expect((await screen.findByRole('alert')).textContent).toContain('The account service is temporarily unavailable.')
 })
 
@@ -164,7 +164,7 @@ test('asks an account without credentials to set a password and then hides the p
 test('does not ask for a password when the account already has credentials', async () => {
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  expect(await screen.findByText('Signed in as')).toBeTruthy()
+  expect(await screen.findByText('Beta access')).toBeTruthy()
   expect(screen.queryByText('Set a password')).toBeNull()
 })
 
@@ -227,7 +227,7 @@ test('a verified account with no desktop is pointed at connecting one, and the b
   auth.getDesktopLink.mockResolvedValue(null)
   const onSelectTab = vi.fn()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), onSelectTab })
-  expect(await screen.findByRole('heading', { name: 'Connect Sesame on your computer' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: 'Connect your desktop' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
   expect(screen.getByText('None connected')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Create a link code' }))
@@ -238,7 +238,7 @@ test('an account that already has a desktop shows no next step and counts it', a
   mockAccess(bootstrap({ security: { activeSessions: 2, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
   expect(await screen.findByText('2 connected')).toBeTruthy()
-  expect(screen.queryByRole('heading', { name: 'Connect Sesame on your computer' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Connect your desktop' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Verify your email' })).toBeNull()
 })
 
@@ -254,7 +254,7 @@ test('no step is shown before the account details have loaded', () => {
   auth.getAccountBootstrap.mockReturnValue(new Promise(() => {}))
   capabilities.capabilities.mockReturnValue(new Promise(() => {}))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  expect(screen.queryByRole('heading', { name: 'Connect Sesame on your computer' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Connect your desktop' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Verify your email' })).toBeNull()
 })
 
@@ -276,7 +276,7 @@ async function openDesktops() {
 test('removing a desktop asks first, names it and the consequence, and sends nothing on the first click', async () => {
   const row = await openDesktops()
   await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
-  expect(row.textContent).toContain('Remove Studio desktop? It is disconnected from this account until you connect it again with a new code. The vault on that computer is not touched.')
+  expect(row.textContent).toContain('Remove Studio desktop? Its vault stays on that computer.')
   expect(within(row).getByRole('button', { name: 'Remove desktop' })).toBeTruthy()
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeDesktopDevice).not.toHaveBeenCalled()
@@ -340,7 +340,7 @@ test('revoking another session asks first and sends nothing until it is confirme
   await openSessions()
   const row = screen.getByText('Safari on macOS').closest('li') as HTMLElement
   await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
-  expect(row.textContent).toContain('Revoke Safari on macOS? That browser is signed out of this account.')
+  expect(row.textContent).toContain('Revoke Safari on macOS? That browser is signed out.')
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeSession).not.toHaveBeenCalled()
   await fireEvent.click(within(row).getByRole('button', { name: 'Revoke session' }))
@@ -357,7 +357,7 @@ test('revoking the current session says this browser is signed out, and confirmi
   await openSessions()
   const row = screen.getByText('Firefox on Linux').closest('li') as HTMLElement
   await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
-  expect(row.textContent).toContain('Revoke this session? This browser is signed out and goes back to the sign-in page.')
+  expect(row.textContent).toContain('Revoke this session? This browser is signed out.')
   await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   expect(auth.revokeSession).not.toHaveBeenCalled()
   await fireEvent.click(within(row).getByRole('button', { name: 'Revoke session' }))
@@ -412,25 +412,32 @@ test('a confirmed passkey removal checks the password first', async () => {
   expect(passkey.deletePasskey).toHaveBeenCalledWith('passkey-laptop')
 })
 
-test('security sections are headings and the notifications are plain checkboxes with the notice outside them', async () => {
+test('Security holds sign-in, and the optional emails live on their own Notifications page', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: true, productAnnouncements: false })
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  const security = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   expect(screen.queryByText('Recent confirmation required')).toBeNull()
-  for (const name of ['Sign-in', 'Email notifications']) expect(screen.getByRole('heading', { level: 2, name })).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 2, name: 'Sign-in' })).toBeTruthy()
   for (const name of ['Email address', 'Password']) expect(screen.getByRole('heading', { level: 3, name })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Optional email notifications' })).toBeNull()
+  expect(auth.getNotificationPreferences).not.toHaveBeenCalled()
+  security.unmount()
+
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
+  expect(screen.getByRole('heading', { level: 1, name: 'Notifications' })).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 2, name: 'Email' })).toBeTruthy()
   const group = screen.getByRole('group', { name: 'Optional email notifications' })
   expect(within(group).getAllByRole('checkbox')).toHaveLength(3)
   expect(within(group).queryByRole('button')).toBeNull()
-  await fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
-  expect(screen.queryByText('Reply email is now on for this account.')).toBeNull()
+  expect(screen.getByText('Sign-in and security emails are always sent.')).toBeTruthy()
+  await vi.waitFor(() => expect(auth.getNotificationPreferences).toHaveBeenCalled())
 })
 
 test('delete account opens the typed confirmation and keeps the password and DELETE gate', async () => {
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  await screen.findByText('Signed in as')
-  expect(screen.getByText('Deletes sessions, eligibility, licences, desktop links, and the synced vault with its linked devices. Local vaults are untouched.')).toBeTruthy()
+  await screen.findByText('Beta access')
+  expect(screen.getByText('Removes the account and its synced vault. Vaults on your devices stay.')).toBeTruthy()
   const open = screen.getByRole('button', { name: 'Delete account' })
   expect(open.className).toContain('button-danger-text')
   await fireEvent.click(open)
@@ -459,19 +466,22 @@ test('activity rows read as sentences with the time beside them', async () => {
   expect(time?.getAttribute('datetime')).toBe('2026-11-14T09:41:00Z')
 })
 
-test('each page header carries one fact from data the page already loaded', async () => {
+test('page headers hold only the title, and the account email is not repeated on the page', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: false, productAnnouncements: false })
-  const security = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
-  const header = within(screen.getByRole('heading', { level: 1, name: 'Security' }).closest('.page-header') as HTMLElement)
-  expect(header.getByText('tester@example.invalid')).toBeTruthy()
-  expect(header.getByText('email verified')).toBeTruthy()
-  security.unmount()
-
   auth.listSessions.mockResolvedValue(sessions)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'sessions' })
-  const sessionsHeader = screen.getByRole('heading', { level: 1, name: 'Sessions' }).closest('.page-header') as HTMLElement
-  await vi.waitFor(() => expect(sessionsHeader.textContent).toContain('2 sessions'))
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.getAccountActivity.mockResolvedValue([])
+  for (const [tab, title] of [['overview', 'Overview'], ['security', 'Security'], ['sessions', 'Sessions'], ['devices', 'Desktops'], ['notifications', 'Notifications'], ['activity', 'Activity']] as const) {
+    const view = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab })
+    const header = screen.getByRole('heading', { level: 1, name: title }).closest('.page-header') as HTMLElement
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(header.textContent?.trim()).toBe(title)
+    const occurrences = (document.body.textContent?.match(/tester@example\.invalid/g) ?? []).length
+    expect(occurrences).toBe(tab === 'security' ? 1 : 0)
+    view.unmount()
+  }
 })
 
 test('the email form opens from its row and still confirms the password before asking for the change', async () => {
@@ -515,7 +525,7 @@ test('a desktop code shows its characters in groups with the time left', async (
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.createDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  expect(await screen.findByRole('heading', { name: 'No desktops yet' })).toBeTruthy()
+  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
   await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
   await screen.findByText('Desktop code')
@@ -565,26 +575,16 @@ test('renaming a desktop asks for the password in the same row and checks it bef
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
 })
 
-test('an empty Desktops page says No desktops in the header with nothing under it', async () => {
+test('an empty Desktops page says so inside the list card', async () => {
   mockAccess()
   auth.listDesktopDevices.mockResolvedValue([])
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  await screen.findByRole('heading', { name: 'No desktops yet' })
-  const header = screen.getByRole('heading', { level: 1, name: 'Desktops' }).closest('.page-header') as HTMLElement
-  expect(header.querySelector('.page-fact')?.textContent?.trim()).toBe('No desktops')
+  const empty = await screen.findByText('No desktops yet.')
+  expect(empty.className).toContain('rows-empty')
+  expect(screen.queryByRole('heading', { name: 'No desktops yet' })).toBeNull()
 })
 
-test('the Desktops header says a code is waiting while one is showing', async () => {
-  mockAccess()
-  auth.listDesktopDevices.mockResolvedValue([])
-  auth.getDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  await screen.findByRole('heading', { name: 'No desktops yet' })
-  const header = screen.getByRole('heading', { level: 1, name: 'Desktops' }).closest('.page-header') as HTMLElement
-  await vi.waitFor(() => expect(header.querySelector('.page-fact-detail')?.textContent?.trim()).toBe('a code is waiting'))
-  expect(header.querySelector('.page-fact-main')?.textContent?.trim()).toBe('No desktops')
-})
 
 test('Sessions shows a password field only where a revoke needs it', async () => {
   await openSessions()
@@ -617,7 +617,7 @@ test('a password typed for one session does not skip the confirmation for revoki
   expect(assign).not.toHaveBeenCalled()
   expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy()
   const confirm = screen.getByRole('group', { name: 'Revoke every session?' })
-  expect(confirm.textContent).toContain('Every browser is signed out of this account, this one included, and this browser goes back to the sign-in page.')
+  expect(confirm.textContent).toContain('Every browser is signed out, this one included.')
   expect(screen.getAllByRole('button', { name: 'Revoke every session' })).toHaveLength(1)
   await fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('group', { name: 'Revoke every session?' })).toBeNull()
@@ -786,7 +786,7 @@ test('the synced vault row states its devices and last change and has one delete
 test('deleting the synced vault asks first, says what stays, and sends nothing on the first click', async () => {
   const row = await openSyncedVault()
   await fireEvent.click(within(row).getByRole('button', { name: 'Delete synced vault' }))
-  expect(row.textContent).toContain('Delete the synced vault? This removes the encrypted copy kept by Sesame. The vault on each of your devices stays, and a device can turn Sync on again afterwards.')
+  expect(row.textContent).toContain('Delete the synced vault? The vault on each device stays.')
   await fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }))
   expect(within(row).queryByLabelText('Account password')).toBeNull()
   expect(auth.reauthenticate).not.toHaveBeenCalled()
@@ -849,9 +849,9 @@ test('the synced vault section links to the plan page when billing is on and the
   for (const state of ['none', 'ended'] as const) {
     billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
     await openDesktopsWith(billingBootstrap(true))
-    const link = await screen.findByRole('link', { name: 'Start one on the Sync plan page' })
+    const link = await screen.findByRole('link', { name: 'Start one' })
     expect(link.getAttribute('href')).toBe('/account/billing')
-    expect(screen.getByText(/This account has no Sesame Sync plan\./)).toBeTruthy()
+    expect(screen.getByText(/No Sync plan yet\./)).toBeTruthy()
     cleanup()
     billing.getBillingState.mockReset()
   }
@@ -862,32 +862,33 @@ test('the synced vault section has no plan line when a plan exists or Sync is li
     billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
     await openDesktopsWith(billingBootstrap(true))
     await vi.waitFor(() => expect(billing.getBillingState).toHaveBeenCalled())
-    expect(screen.queryByText(/This account has no Sesame Sync plan/)).toBeNull()
+    expect(screen.queryByText(/No Sync plan yet/)).toBeNull()
     cleanup()
     billing.getBillingState.mockReset()
   }
   billing.getBillingState.mockResolvedValue({ state: 'none', cancelAtPeriodEnd: false })
   await openDesktopsWith(billingBootstrap(true, [{ id: 'licence-test', product: 'sync', status: 'active', issuedAt: '2026-11-01T00:00:00Z' }]))
-  expect(screen.queryByText(/This account has no Sesame Sync plan/)).toBeNull()
+  expect(screen.queryByText(/No Sync plan yet/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
 })
 
 test('with billing off the Desktops and Overview pages make no billing request and say nothing about a plan', async () => {
   await openDesktopsWith(billingBootstrap(false))
   await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalled())
-  expect(screen.queryByText(/Sesame Sync plan/)).toBeNull()
+  expect(screen.queryByText(/Sync plan/)).toBeNull()
   cleanup()
   mockAccess(billingBootstrap(false))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await screen.findByText('Purchases will show here when sales open.')).toBeTruthy()
+  expect(await screen.findByText('Beta access')).toBeTruthy()
+  expect(screen.queryByText(/Sync plan|sales open/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
 })
 
-test('with billing on the Overview drops the line about sales opening', async () => {
+test('with billing on the Overview lists licences without a billing request', async () => {
   mockAccess(billingBootstrap(true))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await screen.findByText('beta access')).toBeTruthy()
+  expect(await screen.findByText('Beta access')).toBeTruthy()
   expect(screen.getByText('None yet')).toBeTruthy()
-  expect(screen.queryByText('Purchases will show here when sales open.')).toBeNull()
+  expect(screen.queryByText(/sales open/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
 })

@@ -118,7 +118,7 @@ test('shows the service message when setting the password fails', async () => {
 test('asks for the password chosen at sign-up and finishes without asking for another when it is right', async () => {
   auth.confirmEmailVerification.mockResolvedValue({ account, credentialSetupRequired: false })
   render(AccountFlowPage, { mode: 'verify-email', onAuthenticated: vi.fn() })
-  expect(screen.getByText(/Enter the password you chose when you signed up/)).toBeTruthy()
+  expect(screen.getByText(/Enter your account password to finish/)).toBeTruthy()
   await verifyWith('fictional-signup-password')
   expect(auth.confirmEmailVerification).toHaveBeenCalledWith('t'.repeat(40), 'fictional-signup-password')
   expect(await screen.findByRole('heading', { name: 'Email verified' })).toBeTruthy()

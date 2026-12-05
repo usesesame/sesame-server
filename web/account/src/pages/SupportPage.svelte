@@ -67,7 +67,6 @@
   $: mailUnavailable = supportMetadata !== null && supportMetadata.receiptEmail === false
   $: showEmailSettingsLink = account !== null && supportMetadata?.receiptEmail === true
   $: showForm = !account || formOpen || formFromLink || Boolean(receipt) || (ticketsLoaded && tickets.length === 0) || (Boolean(portalError) && !ticketsLoaded)
-  $: unreadTotal = tickets.reduce((total, ticket) => total + ticket.unreadCount, 0)
   $: if (account && loadedAccountID !== account.id) {
     loadedAccountID = account.id
     email = account.email
@@ -82,8 +81,8 @@
     }
     if (!metadata) return 'Replies appear in this portal. Whether email is sent depends on this deployment\'s mail configuration.'
     if (!currentAccount) return 'We will email a receipt to this address. Guest requests do not receive reply email.'
-    if (replyEmail === false) return 'We will email a receipt. Reply email is turned off for this account.'
-    if (replyEmail === true) return `We will email a receipt, and replies from support will be emailed to ${currentAccount.email}.`
+    if (replyEmail === false) return 'We email a receipt. Reply emails are off.'
+    if (replyEmail === true) return 'We email a receipt and each reply.'
     return 'We will email a receipt. Reply email follows this account\'s notification setting.'
   }
 
@@ -209,10 +208,6 @@
     document.getElementById('support-requests-heading')?.scrollIntoView?.({ block: 'start' })
   }
 
-  function plural(count: number, word: string) {
-    return `${count} ${word}${count === 1 ? '' : 's'}`
-  }
-
   async function openForm() {
     formOpen = true
     await tick()
@@ -263,7 +258,7 @@
 </script>
 
 <div class="page">
-  <PageHeader title="Support" fact={account && ticketsLoaded ? plural(tickets.length, 'request') : ''} detail={account && unreadTotal > 0 ? `${unreadTotal} unread` : ''} />
+  <PageHeader title="Support" />
 
   {#if account}
     <section class="group" aria-labelledby="support-requests-heading">
@@ -278,7 +273,7 @@
       {#if ticketsLoading && tickets.length === 0}
         <p class="rows-empty" role="status">Loading your requests…</p>
       {:else if tickets.length === 0}
-        <p class="rows-empty">No requests from this account yet. Use the form below when you need help.</p>
+        <p class="rows-empty">No requests yet.</p>
       {:else}
         <div class="support-workspace">
           <div class="support-ticket-list" aria-label="Your support requests">
@@ -297,7 +292,7 @@
                 <div><h3 id="support-thread-title" tabindex="-1">{selectedTicket.subject}</h3><p class="row-meta row-facts"><span>{supportCategoryLabel(selectedTicket.category)}</span><span>Request {selectedTicket.id}</span><span>Opened {formatDate(selectedTicket.createdAt)}</span></p></div>
                 <span class={`status status-${statusKinds[selectedTicket.status]}`}>{statusLabels[selectedTicket.status]}</span>
               </header>
-              <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/security">Change your reply email setting</a>.{/if}</p>
+              <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/notifications">Change your reply email setting</a>.{/if}</p>
               {#if selectedTicket.appVersion || selectedTicket.diagnosticCode || selectedTicket.browserIntegration || selectedTicket.requestId}<p class="row-meta row-facts support-ticket-meta">{#if selectedTicket.appVersion}<span>Sesame <span class="version">{selectedTicket.appVersion}</span></span>{/if}{#if selectedTicket.diagnosticCode}<span>Diagnostic {selectedTicket.diagnosticCode}</span>{/if}{#if selectedTicket.browserIntegration}<span>Browser {selectedTicket.browserIntegration}</span>{/if}{#if selectedTicket.requestId}<span>Request {selectedTicket.requestId}</span>{/if}</p>{/if}
               <div class="support-messages">
                 {#each selectedTicket.messages as item (item.id)}
@@ -349,7 +344,7 @@
               </Notice>
             {/if}
             <form class="support-form" on:submit|preventDefault={submit}>
-              <label>Email<input type="email" bind:value={email} autocomplete="email" required maxlength="254" readonly={!!account} /></label>
+              {#if !account}<label>Email<input type="email" bind:value={email} autocomplete="email" required maxlength="254" /></label>{/if}
               <label class="select-field">Topic<select bind:value={category}>{#each SUPPORT_CATEGORIES as option (option.value)}<option value={option.value}>{option.label}</option>{/each}</select><span class="select-chevron" aria-hidden="true"><Icon name="chevron" /></span></label>
               <label>Short title<input type="text" bind:value={subject} required minlength="3" maxlength="120" /></label>
               <label>Message<textarea bind:value={message} required minlength="20" maxlength="4000" rows="7" placeholder={guidance.placeholder} aria-describedby="support-safety" aria-invalid={secretSignal ? 'true' : undefined}></textarea></label>
@@ -378,7 +373,7 @@
                   <label>Request ID<input type="text" bind:value={requestId} maxlength="64" pattern="[A-Za-z0-9._-]+" placeholder="req-1234" /></label>
                 </div>
               </details>
-              <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/security">Change your reply email setting</a>.{/if}</p>
+              <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/notifications">Change your reply email setting</a>.{/if}</p>
               {#if error}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{error}</p>{/if}
               <div class="button-row"><button class="button" type="submit" disabled={sending || !!secretSignal}>{sending ? 'Sending…' : 'Send request'}</button></div>
             </form>
