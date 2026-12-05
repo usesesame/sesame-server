@@ -119,8 +119,13 @@ func emailContentFor(message httpapi.AccountEmail) (emailContent, error) {
 }
 
 func securityClosing(kind string) string {
-	if kind == "security-email-changed" {
+	switch kind {
+	case "security-email-changed":
 		return "If you didn't make this change, contact Sesame support."
+	case "security-sync-device-added":
+		return "If you don't know this device, remove it from Sync on a device you trust and contact Sesame support."
+	case "security-sync-device-removed", "security-sync-vault-reset":
+		return "If this wasn't you, contact Sesame support."
 	}
 	return "If this wasn't you, reset your Sesame account password and contact support."
 }
