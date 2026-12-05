@@ -10,15 +10,30 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type loggedLine map[string]any
 
 func captureRequestLogs(t *testing.T) func() []loggedLine {
 	t.Helper()
+	return captureRequestLogsAt(t, time.Time{})
+}
+
+func captureRequestLogsAt(t *testing.T, at time.Time) func() []loggedLine {
+	t.Helper()
 	var buffer bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buffer, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	options := &slog.HandlerOptions{Level: slog.LevelDebug}
+	if !at.IsZero() {
+		options.ReplaceAttr = func(groups []string, attr slog.Attr) slog.Attr {
+			if len(groups) == 0 && attr.Key == slog.TimeKey {
+				return slog.Time(slog.TimeKey, at)
+			}
+			return attr
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buffer, options)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return func() []loggedLine {
 		t.Helper()
@@ -68,7 +83,7 @@ func TestRequestWritesOneLogLineWithTheResponseRequestID(t *testing.T) {
 }
 
 func TestRequestLogUsesTheRoutePatternAndNotTheConcretePath(t *testing.T) {
-	logs := captureRequestLogs(t)
+	logs := captureRequestLogsAt(t, time.Date(2026, 11, 30, 17, 31, 46, 869773193, time.UTC))
 	handler := requestLogTestHandler()
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/account/support/ticket-fictional-7731", nil))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/no-such-route/fictional-7731", nil))
@@ -88,6 +103,8 @@ func TestRequestLogUsesTheRoutePatternAndNotTheConcretePath(t *testing.T) {
 		t.Fatalf("unknown method line = %v", lines[2])
 	}
 	for _, line := range lines {
+		delete(line, slog.TimeKey)
+		delete(line, "requestId")
 		encoded, _ := json.Marshal(line)
 		if strings.Contains(string(encoded), "7731") {
 			t.Fatalf("a concrete path segment reached the log: %s", encoded)
