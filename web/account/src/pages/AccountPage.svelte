@@ -147,6 +147,9 @@
   let deleteError = ''
 
   $: sessionsBusy = Boolean(revokingSession) || sessionsLoading
+  $: removeDesktopNote = syncVault?.hasVault
+    ? 'Its vault stays on that computer. The desktop also stays in your synced vault until you remove it from Sync on another device.'
+    : 'Its vault stays on that computer.'
   $: deviceRowBusy = Boolean(revokingDeviceId || renamingDeviceId) || linking || syncVaultDeleting
   $: linkSeconds = link?.expiresAt ? Math.max(0, Math.ceil((new Date(link.expiresAt).getTime() - now) / 1000)) : 0
   $: linkCountdown = `${Math.floor(linkSeconds / 60)}:${String(linkSeconds % 60).padStart(2, '0')}`
@@ -822,7 +825,7 @@
             {#each devices as device (device.deviceId)}
               <li class="list-row" class:confirming={deviceConfirmId === device.deviceId}>
                 {#if deviceConfirmId === device.deviceId}
-                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">Its vault stays on that computer.</p></div>
+                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">{removeDesktopNote}</p></div>
                   <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={devicesPasswordInput} disabled={deviceRowBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeDevice(device)} disabled={deviceRowBusy}>{revokingDeviceId === device.deviceId ? 'Removing…' : 'Remove desktop'}</button><button class="button button-secondary" type="button" on:click={keepDevice} disabled={deviceRowBusy}>Cancel</button></div>
                   {#if deviceRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{deviceRowError}</p>{/if}
                 {:else}
