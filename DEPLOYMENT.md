@@ -656,7 +656,9 @@ registered pattern, so a support request logs as
 request that matched no route. The response `X-Request-ID` header carries the
 same id as the line, and any handler error line for that request carries it
 too. The line is INFO, except a response with status 500 or higher, which is
-ERROR, and the `/livez`, `/readyz`, and `/healthz` probes, which are DEBUG.
+ERROR, and the `/livez`, `/readyz`, and `/healthz` probes, which are DEBUG. A
+busy refusal is WARN and carries `refusal` `busy`, because the client is told
+to retry and nothing failed.
 
 
 ### Metrics
@@ -671,7 +673,10 @@ it and nothing outside can.
 The counters are:
 
 - `sesame_http_requests_total` and `sesame_http_request_seconds_total`, by
-  route pattern and status class
+  route pattern and status class. Three refusals the server marks as busy
+  count under `busy` instead of `5xx`: a Sync transfer over the memory
+  budget, `password_check_busy` and `webhook_busy`. Every other 503 counts
+  under `5xx`.
 - `sesame_db_open_connections`, `sesame_db_in_use_connections`,
   `sesame_db_max_open_connections`, `sesame_db_waits_total` and
   `sesame_db_wait_seconds_total`, for the `accounts` and `admin` pools. A

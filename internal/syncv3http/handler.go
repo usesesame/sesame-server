@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"usesesame.app/backend/internal/busyrefusal"
 	"usesesame.app/backend/internal/syncproto"
 	"usesesame.app/backend/internal/syncsvc"
 )
@@ -41,6 +42,7 @@ func New(service *syncsvc.Service, host Host, options ...Option) *Handler {
 
 func startTransfer(response http.ResponseWriter, release func(), admitted bool) (func(), bool) {
 	if !admitted {
+		busyrefusal.Mark(response)
 		response.Header().Set("Retry-After", transferRetryAfter)
 		response.Header().Set("Connection", "close")
 		writeError(response, codeUnavailable)

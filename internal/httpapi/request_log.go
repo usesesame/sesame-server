@@ -54,6 +54,15 @@ func requestLog(ctx context.Context) *slog.Logger {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	busy   bool
+}
+
+func (recorder *statusRecorder) MarkRefusedAsBusy() {
+	recorder.busy = true
+}
+
+func refusedAsBusy(recorder *statusRecorder, status int) bool {
+	return recorder.busy && status == http.StatusServiceUnavailable
 }
 
 func (recorder *statusRecorder) WriteHeader(status int) {
@@ -128,19 +137,25 @@ func isProbeRoute(pattern string) bool {
 	return false
 }
 
-func logRequest(request *http.Request, pattern string, audience routeAudience, status int, started time.Time) {
+func logRequest(request *http.Request, pattern string, audience routeAudience, status int, busy bool, started time.Time) {
 	level := slog.LevelInfo
 	switch {
+	case busy:
+		level = slog.LevelWarn
 	case status >= http.StatusInternalServerError:
 		level = slog.LevelError
 	case isProbeRoute(pattern):
 		level = slog.LevelDebug
 	}
-	requestLog(request.Context()).Log(request.Context(), level, "Sesame API request",
+	attributes := []any{
 		"method", methodLabel(request.Method),
 		"route", routeLabel(pattern),
 		"audience", audience.label(),
 		"status", status,
 		"durationMs", time.Since(started).Milliseconds(),
-	)
+	}
+	if busy {
+		attributes = append(attributes, "refusal", "busy")
+	}
+	requestLog(request.Context()).Log(request.Context(), level, "Sesame API request", attributes...)
 }
