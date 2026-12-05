@@ -653,8 +653,10 @@ func (s *Store) SetSuspended(ctx context.Context, actor Account, accountID strin
 			if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = $2, security_generation = security_generation + 1 WHERE id = $1`, accountID, reason)); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
-			return err
+			if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+				return err
+			}
+			return accounts.RevokeOIDCForAccountTx(ctx, tx, accountID)
 		}
 		return affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NULL, suspended_reason = NULL WHERE id = $1`, accountID))
 	})
@@ -665,8 +667,10 @@ func (s *Store) RevokeUserSessions(ctx context.Context, actor Account, accountID
 		if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`, accountID)); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+			return err
+		}
+		return accounts.RevokeOIDCForAccountTx(ctx, tx, accountID)
 	})
 }
 

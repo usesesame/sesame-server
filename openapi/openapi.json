@@ -48,9 +48,43 @@
     {
       "name": "sync",
       "description": "Ciphertext-only Sync. Off until the operator turns it on. Changing requests carry a device signature."
+    },
+    {
+      "name": "oidc",
+      "description": "Optional OpenID Connect provider for Sesame apps. Off until configured."
     }
   ],
   "paths": {
+    "/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "getWellKnownOpenidConfiguration",
+        "summary": "GET oidc discovery",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "public",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcDiscovery",
+        "x-sesame-registration-pattern": "/.well-known/openid-configuration"
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "getHealthz",
@@ -109,6 +143,248 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "livez",
         "x-sesame-registration-pattern": "/livez"
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "operationId": "getOauthAuthorize",
+        "summary": "GET oidc authorize",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "public",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcAuthorize",
+        "x-sesame-registration-pattern": "/oauth/authorize"
+      }
+    },
+    "/oauth/authorize/callback": {
+      "get": {
+        "operationId": "getOauthAuthorizeCallback",
+        "summary": "GET oidc callback",
+        "tags": [
+          "oidc"
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcCallback",
+        "x-sesame-registration-pattern": "/oauth/authorize/callback"
+      }
+    },
+    "/oauth/introspect": {
+      "post": {
+        "operationId": "postOauthIntrospect",
+        "summary": "POST oidc introspect",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-client-or-bearer",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcIntrospect",
+        "x-sesame-registration-pattern": "/oauth/introspect"
+      }
+    },
+    "/oauth/keys": {
+      "get": {
+        "operationId": "getOauthKeys",
+        "summary": "GET oidc keys",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "public",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcKeys",
+        "x-sesame-registration-pattern": "/oauth/keys"
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "operationId": "postOauthRevoke",
+        "summary": "POST oidc revoke",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-client-or-bearer",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcRevoke",
+        "x-sesame-registration-pattern": "/oauth/revoke"
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "operationId": "postOauthToken",
+        "summary": "POST oidc token",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-client-or-bearer",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcToken",
+        "x-sesame-registration-pattern": "/oauth/token"
+      }
+    },
+    "/oauth/userinfo": {
+      "get": {
+        "operationId": "getOauthUserinfo",
+        "summary": "GET oidc user info",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-client-or-bearer",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcUserInfo",
+        "x-sesame-registration-pattern": "/oauth/userinfo"
+      },
+      "post": {
+        "operationId": "postOauthUserinfo",
+        "summary": "POST oidc user info",
+        "tags": [
+          "oidc"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-client-or-bearer",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "oidcUserInfo",
+        "x-sesame-registration-pattern": "/oauth/userinfo"
       }
     },
     "/readyz": {
@@ -868,6 +1144,87 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "updateAccountNotificationPreferences",
         "x-sesame-registration-pattern": "/v1/account/notifications"
+      }
+    },
+    "/v1/account/oidc/approve": {
+      "post": {
+        "operationId": "postV1AccountOidcApprove",
+        "summary": "POST account oidcapprove",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "accountOIDCApprove",
+        "x-sesame-registration-pattern": "/v1/account/oidc/approve"
+      }
+    },
+    "/v1/account/oidc/requests/{requestID}": {
+      "get": {
+        "operationId": "getV1AccountOidcRequestsRequestID",
+        "summary": "GET account oidcrequest",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "requestID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque request id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session",
+        "x-sesame-availability": "configured-oidc-only",
+        "x-sesame-handler": "accountOIDCRequest",
+        "x-sesame-registration-pattern": "/v1/account/oidc/requests/{requestID}"
       }
     },
     "/v1/account/passkey/register/begin": {
@@ -6347,8 +6704,9 @@
     "internal/httpapi/server.go",
     "internal/httpapi/admin_auth.go",
     "internal/httpapi/sync_routes.go",
-    "internal/httpapi/billing_routes.go"
+    "internal/httpapi/billing_routes.go",
+    "internal/httpapi/oidc_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 157
+  "x-sesame-operation-count": 168
 }

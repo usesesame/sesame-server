@@ -108,6 +108,8 @@ func (audience routeAudience) label() string {
 		return "release"
 	case audienceBillingProvider:
 		return "billing"
+	case audienceOIDCProvider:
+		return "oidc"
 	default:
 		return "unknown"
 	}

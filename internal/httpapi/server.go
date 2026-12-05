@@ -17,6 +17,7 @@ import (
 	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
+	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncv3http"
 )
@@ -88,6 +89,7 @@ type Config struct {
 	Stripe               *stripe.Client
 	BillingWebhookBudget time.Duration
 	BillingProvider      billing.Provider
+	OIDC                 *oidcprovider.Provider
 }
 
 type ProjectActivitySource interface {
@@ -343,6 +345,7 @@ func New(config Config) http.Handler {
 	service.projectRoute(mux, pipeline, "POST /v1/release-candidates", service.releaseCandidateIngest)
 
 	service.registerBillingRoutes(mux)
+	service.registerOIDCRoutes(mux)
 	service.registerSyncRoutes(mux)
 	service.registerAdminRoutes(mux)
 

@@ -315,11 +315,21 @@ func affectedOrSecurityStateChanged(result sql.Result) error {
 }
 
 func (s *PostgresStore) DeleteAccountSessions(ctx context.Context, accountID string) error {
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 		WITH raised AS (UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1)
 		DELETE FROM sesame_sessions WHERE account_id = $1
-	`, accountID)
-	return err
+	`, accountID); err != nil {
+		return err
+	}
+	if err := RevokeOIDCForAccountTx(ctx, tx, accountID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PostgresStore) DeleteAccount(ctx context.Context, accountID string) error {
@@ -356,7 +366,68 @@ func (s *PostgresStore) UserBySession(ctx context.Context, tokenHash []byte) (Us
 }
 
 func (s *PostgresStore) DeleteSession(ctx context.Context, tokenHash []byte) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE token_hash = $1`, tokenHash)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var sessionID string
+	err = tx.QueryRowContext(ctx, `DELETE FROM sesame_sessions WHERE token_hash = $1 RETURNING id`, tokenHash).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := revokeOIDCForSessionTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func revokeOIDCForSessionTx(ctx context.Context, tx *sql.Tx, sessionID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_auth_requests
+		SET replay_detected = TRUE, redemption_token = NULL, expires_at = LEAST(expires_at, NOW())
+		WHERE session_id = $1
+	`, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_refresh_tokens
+		SET revoked_at = COALESCE(revoked_at, NOW())
+		WHERE session_id = $1
+	`, sessionID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_access_tokens
+		SET revoked_at = COALESCE(revoked_at, NOW())
+		WHERE session_id = $1
+	`, sessionID)
+	return err
+}
+
+func RevokeOIDCForAccountTx(ctx context.Context, tx *sql.Tx, accountID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_auth_requests
+		SET replay_detected = TRUE, redemption_token = NULL, expires_at = LEAST(expires_at, NOW())
+		WHERE account_id = $1
+	`, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_refresh_tokens
+		SET revoked_at = COALESCE(revoked_at, NOW())
+		WHERE account_id = $1
+	`, accountID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE sesame_oidc_access_tokens
+		SET revoked_at = COALESCE(revoked_at, NOW())
+		WHERE account_id = $1
+	`, accountID)
 	return err
 }
 
@@ -578,6 +649,9 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		WHERE expires_at <= NOW() OR used_at <= NOW() - INTERVAL '30 minutes'
 		   OR admin_id IN (SELECT id FROM sesame_admin_accounts WHERE totp_verified);
 		DELETE FROM sesame_support_access_links WHERE expires_at <= NOW() OR revoked_at IS NOT NULL;
+		DELETE FROM sesame_oidc_auth_requests WHERE expires_at <= NOW();
+		DELETE FROM sesame_oidc_refresh_tokens WHERE expires_at <= NOW() OR absolute_expires_at <= NOW();
+		DELETE FROM sesame_oidc_access_tokens WHERE expires_at <= NOW();
 	`); err != nil {
 		return err
 	}

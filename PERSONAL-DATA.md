@@ -18,6 +18,9 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
 | `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
+| `sesame_oidc_auth_requests` | Pending OpenID Connect sign-in requests, PKCE challenges and hashed single-use authorization codes for Sesame apps | Until they expire | Yes |
+| `sesame_oidc_refresh_tokens` | Hashed rotating OpenID Connect refresh tokens, token family ids and granted scopes for Sesame apps | 30 days, or until revoked and expired | Yes |
+| `sesame_oidc_access_tokens` | OpenID Connect access token ids, token family ids, granted scopes and revocation times for Sesame apps | Until they expire | Yes |
 
 ## Desktops and downloads
 

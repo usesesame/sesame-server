@@ -259,6 +259,15 @@ func main() {
 	}
 	billingStore := billing.NewStore(store.DB(), entitlingPrices...).WithRetiredPrices(retiredPrices...).WithLiveMode(stripeClient != nil && stripeClient.Live())
 	config.Billing = billingStore
+	oidcProvider, oidcErr := oidcProviderFromEnvironment(os.Getenv, store.DB(), webOrigin)
+	if oidcErr != nil {
+		slog.Error("Sesame API OIDC configuration is invalid", "error", oidcErr)
+		os.Exit(1)
+	}
+	if oidcProvider != nil {
+		config.OIDC = oidcProvider
+		slog.Info("Sesame OIDC provider is on", "issuer", oidcProvider.Issuer())
+	}
 	var billingProvider billing.Provider
 	if stripeClient != nil {
 		config.Stripe = stripeClient
