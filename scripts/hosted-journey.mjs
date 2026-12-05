@@ -31,7 +31,7 @@ function actionToken(message) {
   return decodeURIComponent(match[1])
 }
 
-export async function provisionAccount(stack, { binaries, legal, report }) {
+export async function provisionAccount(stack, { binaries, legal, report, confirmsAccountChanges = true }) {
   const { check } = report
   const context = { accountEmail, accountPassword, adminEmail, adminPassword, vaultId }
 
@@ -111,7 +111,7 @@ export async function provisionAccount(stack, { binaries, legal, report }) {
   context.devices = await check('two desktops link to the account with one-time codes', async () => {
     const linked = []
     for (const deviceName of ['Hosted laptop A', 'Hosted laptop B']) {
-      expectError(await context.website.call('POST', '/v1/account/desktop-link'), 403, 'confirmation_required', 'desktop link code without a confirmation')
+      if (confirmsAccountChanges) expectError(await context.website.call('POST', '/v1/account/desktop-link'), 403, 'confirmation_required', 'desktop link code without a confirmation')
       expectStatus(await context.website.call('POST', '/v1/account/reauthenticate', { json: { password: context.accountPassword } }), 204, 'password confirmation')
       const created = expectStatus(await context.website.call('POST', '/v1/account/desktop-link'), 201, 'desktop link code')
       const redeemed = expectStatus(await request(stack.instance, 'POST', '/v1/desktop/link', { json: { code: created.json.code, deviceName } }), 201, 'desktop link')
