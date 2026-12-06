@@ -561,6 +561,36 @@
         "x-sesame-registration-pattern": "/readyz"
       }
     },
+    "/v1/abuse/reports": {
+      "post": {
+        "operationId": "postV1AbuseReports",
+        "summary": "POST create abuse report",
+        "tags": [
+          "public"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "public",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "createAbuseReport",
+        "x-sesame-registration-pattern": "/v1/abuse/reports"
+      }
+    },
     "/v1/account/access": {
       "get": {
         "operationId": "getV1AccountAccess",
@@ -4472,6 +4502,100 @@
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/devices/{deviceID}"
       }
     },
+    "/v1/admin/users/{accountID}/mail-outbound": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDMailOutbound",
+        "summary": "POST admin user action",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminUserAction",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-outbound"
+      },
+      "delete": {
+        "operationId": "deleteV1AdminUsersAccountIDMailOutbound",
+        "summary": "DELETE admin user action",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminUserAction",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-outbound"
+      }
+    },
     "/v1/admin/users/{accountID}/owner-release": {
       "post": {
         "operationId": "postV1AdminUsersAccountIDOwnerRelease",
@@ -4800,6 +4924,54 @@
         "x-sesame-availability": "configured-admin-only",
         "x-sesame-handler": "adminEndSyncLicence",
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/sync-licence"
+      }
+    },
+    "/v1/admin/users/{accountID}/warn": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDWarn",
+        "summary": "POST admin user action",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminUserAction",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/warn"
       }
     },
     "/v1/auth/csrf": {
@@ -5211,6 +5383,41 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "registrationStatus",
         "x-sesame-registration-pattern": "/v1/auth/registration"
+      }
+    },
+    "/v1/auth/work-challenge": {
+      "post": {
+        "operationId": "postV1AuthWorkChallenge",
+        "summary": "POST issue work challenge",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "issueWorkChallenge",
+        "x-sesame-registration-pattern": "/v1/auth/work-challenge"
       }
     },
     "/v1/billing/stripe/webhook": {
@@ -7596,5 +7803,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 189
+  "x-sesame-operation-count": 194
 }

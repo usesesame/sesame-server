@@ -1,7 +1,8 @@
 export type Role = 'super' | 'support' | 'ops' | 'billing' | 'readonly'
 export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'support:manage' | 'support:read' | 'diagnostics:read'
 export type AdminAccount = { id: string; email: string; role: Role; mfaVerified: boolean; suspended: boolean; createdAt: string; lastLoginAt?: string; permissions: Permission[] }
-export type User = { id: string; email: string; emailVerified: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[] }
+export type User = { id: string; email: string; emailVerified: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
+export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string }
 export type SyncLicence = { id: string; product: string; source: 'manual' | 'billing' | 'refund'; status: 'pending' | 'active' | 'grace_period' | 'expired' | 'revoked'; issuedAt: string; expiresAt?: string; graceEndsAt?: string }
 export type Session = { id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string }
 export type Device = { id: string; name: string; connectedAt: string; expiresAt: string }
@@ -33,7 +34,7 @@ export type PublicExtension = { store: 'chrome' | 'edge' | 'firefox'; version?: 
 export type ChromeListingState = { listingUrl: string; visible: boolean; public: PublicExtension[] }
 export type TicketStatus = 'open' | 'in_progress' | 'waiting' | 'closed'
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
-export type TicketCategory = 'general' | 'account' | 'import' | 'sync' | 'browser_helper' | 'billing' | 'bug'
+export type TicketCategory = 'general' | 'account' | 'import' | 'sync' | 'browser_helper' | 'billing' | 'bug' | 'abuse'
 export type EmailDeliveryReason = 'delivered' | 'pending' | 'failed' | 'guest' | 'mail-off' | 'opted-out' | 'not-queued'
 
 export const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
@@ -44,6 +45,7 @@ export const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
   browser_helper: 'Browser helper',
   billing: 'Billing & licences',
   bug: 'Bug report',
+  abuse: 'Abuse report',
 }
 
 export const TICKET_DELIVERY_REASON_LABELS: Record<EmailDeliveryReason, string> = {

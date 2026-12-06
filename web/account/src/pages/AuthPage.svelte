@@ -97,7 +97,11 @@
     })
   })
 
-  onDestroy(() => quietPasskey?.abort())
+  const work = new AbortController()
+  onDestroy(() => {
+    quietPasskey?.abort()
+    work.abort()
+  })
 
   async function showError(message: string) {
     error = message
@@ -154,7 +158,7 @@
           termsVersion: LEGAL_VERSION,
           privacyAcknowledged: true,
           privacyVersion: LEGAL_VERSION,
-        })
+        }, work.signal)
         registeredEmail = email
         registered = true
         return

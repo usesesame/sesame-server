@@ -19,13 +19,14 @@ const (
 )
 
 type authRequest struct {
-	Email               string `json:"email"`
-	Password            string `json:"password"`
-	InviteCode          string `json:"inviteCode,omitempty"`
-	TermsAccepted       bool   `json:"termsAccepted,omitempty"`
-	TermsVersion        string `json:"termsVersion,omitempty"`
-	PrivacyAcknowledged bool   `json:"privacyAcknowledged,omitempty"`
-	PrivacyVersion      string `json:"privacyVersion,omitempty"`
+	Email               string          `json:"email"`
+	Password            string          `json:"password"`
+	InviteCode          string          `json:"inviteCode,omitempty"`
+	TermsAccepted       bool            `json:"termsAccepted,omitempty"`
+	TermsVersion        string          `json:"termsVersion,omitempty"`
+	PrivacyAcknowledged bool            `json:"privacyAcknowledged,omitempty"`
+	PrivacyVersion      string          `json:"privacyVersion,omitempty"`
+	Work                *workProofInput `json:"work,omitempty"`
 }
 
 type passwordChangeRequest struct {
@@ -80,6 +81,9 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 	email, valid := normalizedEmail(input.Email)
 	if !valid || !validPassword(input.Password) || len(input.InviteCode) > 256 {
 		writeError(response, http.StatusBadRequest, "invalid_registration", "Use a valid email address and a password of 12 to 1024 characters.")
+		return
+	}
+	if !a.spendWorkProof(response, request, "register", input.Work) {
 		return
 	}
 	if !a.allowIdentity(response, request, "register", email, identityMailLimit, identityMailWindow) {

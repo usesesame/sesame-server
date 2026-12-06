@@ -232,6 +232,10 @@ These settings are optional or have a default:
   request.
 - `SESAME_REGISTRATION_MODE` is `closed`, `invite`, or `public`, and
   `SESAME_RP_NAME` is the name a passkey prompt shows.
+- `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set how hard
+  the browser check is before sign-up and before an abuse report. Empty keeps
+  18 and 16, `0` turns a check off, and each extra bit doubles the work. The
+  API refuses to start on a value outside 0 to 28.
 - The production file sets `SESAME_SESSION_SECURE` and
   `SESAME_ADMIN_SESSION_SECURE` to `true`, and no variable turns them off.
   `deploy/compose/compose.yaml` reads both from `deploy/compose/.env`.

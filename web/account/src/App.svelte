@@ -8,6 +8,7 @@
   import LegalPage from './pages/LegalPage.svelte'
   import SupportPage from './pages/SupportPage.svelte'
   import SupportRequestPage from './pages/SupportRequestPage.svelte'
+  import ReportAbusePage from './pages/ReportAbusePage.svelte'
   import PortalSidebar from './lib/PortalSidebar.svelte'
   import PageHeader from './lib/PageHeader.svelte'
   import { loadAuthState, getAccountBootstrap, signOut, type Account, type AuthState } from './lib/auth'
@@ -20,7 +21,7 @@
   const LEGAL_PAGES = ['terms', 'privacy', 'security'] as const
   type FlowPage = (typeof FLOW_PAGES)[number]
   type LegalPageName = (typeof LEGAL_PAGES)[number]
-  type Page = 'account' | 'login' | 'register' | 'oauth-login' | 'support' | 'support-request' | FlowPage | LegalPageName | 'not-found'
+  type Page = 'account' | 'login' | 'register' | 'oauth-login' | 'support' | 'support-request' | 'report' | FlowPage | LegalPageName | 'not-found'
 
   export let initialPath = typeof window === 'undefined' ? '/account' : window.location.pathname
 
@@ -33,7 +34,7 @@
       ? 'oauth-login'
       : route === '/support/request'
         ? 'support-request'
-        : (['login', 'register', 'support', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
+        : (['login', 'register', 'support', 'report', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
           ? (route.slice(1) as Page)
           : 'not-found'
   const isFlow = (value: Page): value is FlowPage => (FLOW_PAGES as readonly string[]).includes(value)
@@ -215,6 +216,8 @@
       <SupportPage {account} />
     {:else if page === 'support-request'}
       <SupportRequestPage {account} authLoading={authState.state === 'loading'} />
+    {:else if page === 'report'}
+      <ReportAbusePage {account} />
     {:else if isLegal(page)}
       <LegalPage document={page} />
     {:else}
@@ -232,6 +235,7 @@
       <a href={`${siteOrigin}/terms`}>Terms</a>
       <a href={`${siteOrigin}/security`}>Security</a>
       <a href="/support">Support</a>
+      <a href="/report">Report abuse</a>
     </footer>
   {/if}
 </div>

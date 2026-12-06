@@ -20,6 +20,7 @@ const knownRoutes = new Set([
   '/oauth/login',
   '/support',
   '/support/request',
+  '/report',
   '/forgot-password',
   '/reset-password',
   '/verify-email',

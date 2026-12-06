@@ -516,6 +516,17 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	if err != nil {
 		return UserDetail{}, err
 	}
+	var mailbox UserMailbox
+	err = s.db.QueryRowContext(ctx, `
+		SELECT primary_address, outbound_enabled, COALESCE(outbound_paused_reason, '')
+		FROM sesame_mail_mailboxes WHERE account_id = $1
+	`, id).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason)
+	switch {
+	case err == nil:
+		user.Mailbox = &mailbox
+	case !errors.Is(err, sql.ErrNoRows):
+		return UserDetail{}, err
+	}
 	user.Sessions = []Session{}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, label, created_at, last_seen_at, expires_at FROM sesame_sessions WHERE account_id = $1 AND expires_at > NOW() ORDER BY last_seen_at DESC`, id)
 	if err != nil {

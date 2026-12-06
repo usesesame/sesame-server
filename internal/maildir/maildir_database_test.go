@@ -802,3 +802,75 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 		t.Fatalf("resurrecting expired pending domain past MaxCustomDomains must fail with ErrLimitReached, got %v", err)
 	}
 }
+
+func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	resume := func(mailboxID string) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(ctx, `
+			UPDATE sesame_mail_mailboxes
+			SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL, outbound_resumed_at = $2
+			WHERE id = $1
+		`, mailboxID, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(mb maildir.Mailbox, count int) maildir.MTAHookResponse {
+		t.Helper()
+		recipients := make([]maildir.MTAHookAddress, count)
+		for i := range recipients {
+			recipients[i] = maildir.MTAHookAddress{Address: fmt.Sprintf("resume%d@partner.test", i)}
+		}
+		response, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+			Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+			Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: recipients},
+			Message:  &maildir.MTAHookMessage{Size: 1024},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	complainerID := seedAccount(t, store, "resumecomplaint", true, true)
+	complainer, _, err := svc.ActivateMailbox(ctx, complainerID, "resume-complaint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: complainer.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err != nil || !res.OutboundPaused {
+		t.Fatalf("complaints did not pause: %+v %v", res, err)
+	}
+	clock.Advance(time.Minute)
+	resume(complainer.ID)
+	clock.Advance(time.Minute)
+	if res, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: complainer.ID, EventType: maildir.EventBounceSoft, RecipientCount: 1}); err != nil || res.OutboundPaused {
+		t.Fatalf("complaints from before the resume paused the mailbox again: %+v %v", res, err)
+	}
+	if res, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: complainer.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err != nil || !res.OutboundPaused || res.PauseReason != "complaint_threshold_exceeded" {
+		t.Fatalf("new complaints after the resume did not pause: %+v %v", res, err)
+	}
+
+	senderID := seedAccount(t, store, "resumeburst", true, true)
+	sender, _, err := svc.ActivateMailbox(ctx, senderID, "resume-burst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := send(sender, 20); response.Action == "reject" {
+		t.Fatalf("20 recipients on a new mailbox were refused: %+v", response)
+	}
+	if response := send(sender, 1); response.Action != "reject" {
+		t.Fatalf("the 21st recipient in an hour was accepted: %+v", response)
+	}
+	clock.Advance(time.Minute)
+	resume(sender.ID)
+	clock.Advance(time.Minute)
+	if response := send(sender, 1); response.Action == "reject" {
+		t.Fatalf("sends from before the resume refused the next one: %+v", response)
+	}
+	if response := send(sender, 20); response.Action != "reject" {
+		t.Fatalf("the hourly limit no longer applies after a resume: %+v", response)
+	}
+}

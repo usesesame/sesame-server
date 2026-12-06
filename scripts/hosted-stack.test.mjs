@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -7,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { accountChangesNeedAConfirmation, adminStepUpTakesTheCode, exportSource, legalVersions, migrationNames, newestReleaseTag, redact, repositoryRoot, startMailbox, webBrowser } from './hosted-stack.mjs'
+import { solveWork } from './work-proof.mjs'
 
 const scratch = []
 const scratchDirectory = () => {
@@ -202,6 +204,20 @@ describe('browser with a cookie jar', () => {
     } finally {
       server.closeAllConnections()
       await new Promise((resolveClose) => server.close(resolveClose))
+    }
+  })
+})
+
+describe('the hosted proof of work helper', () => {
+  it('returns the first counter whose hash has the required zero bits', () => {
+    const challenge = 'v1.register.1800000000.10.fixture.signature'
+    const counter = solveWork(challenge, 10)
+    const digest = createHash('sha256').update(`${challenge}.${counter}`).digest()
+    assert.equal(digest[0], 0)
+    assert.ok(digest[1] < 64)
+    for (let earlier = 0; earlier < Number(counter); earlier += 1) {
+      const other = createHash('sha256').update(`${challenge}.${earlier}`).digest()
+      assert.ok(other[0] !== 0 || other[1] >= 64)
     }
   })
 })

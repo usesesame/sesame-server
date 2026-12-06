@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -138,6 +139,16 @@ func main() {
 		slog.Error("Sesame API configuration is invalid", "error", err)
 		os.Exit(1)
 	}
+	registerWorkBits, workErr := workBitsSetting("SESAME_SIGNUP_WORK_BITS", os.Getenv("SESAME_SIGNUP_WORK_BITS"))
+	if workErr != nil {
+		slog.Error("Sesame API configuration is invalid", "error", workErr)
+		os.Exit(1)
+	}
+	abuseReportWorkBits, workErr := workBitsSetting("SESAME_ABUSE_REPORT_WORK_BITS", os.Getenv("SESAME_ABUSE_REPORT_WORK_BITS"))
+	if workErr != nil {
+		slog.Error("Sesame API configuration is invalid", "error", workErr)
+		os.Exit(1)
+	}
 	minimumDesktopVersion, latestDesktopVersion, versionErr := desktopVersionBounds(os.Getenv("SESAME_MINIMUM_DESKTOP_VERSION"), os.Getenv("SESAME_LATEST_DESKTOP_VERSION"))
 	if versionErr != nil {
 		slog.Error("Sesame API configuration is invalid", "error", versionErr)
@@ -217,6 +228,8 @@ func main() {
 		AdminSessionDomain:        strings.TrimSpace(os.Getenv("SESAME_ADMIN_SESSION_DOMAIN")),
 		AdminSessionTTL:           8 * time.Hour,
 		AdminIPPepper:             adminIPPepper,
+		RegisterWorkBits:          registerWorkBits,
+		AbuseReportWorkBits:       abuseReportWorkBits,
 		SyncOwnerPepper:           strings.TrimSpace(os.Getenv("SESAME_SYNC_OWNER_PEPPER")),
 		ChromeExtensionID:         strings.TrimSpace(os.Getenv("SESAME_CHROME_EXTENSION_ID")),
 		CapabilitySigningKey:      capabilityKey,
@@ -764,6 +777,21 @@ func envBool(name string, fallback bool) bool {
 }
 
 const minimumAdminIPPepperLength = 32
+
+func workBitsSetting(name, raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	bits, err := strconv.Atoi(raw)
+	if err != nil || bits < 0 || bits > 28 {
+		return 0, fmt.Errorf("%s must be a whole number from 0 to 28", name)
+	}
+	if bits == 0 {
+		return httpapi.WorkProofOff, nil
+	}
+	return bits, nil
+}
 
 func checkAdminIPPepper(pepper string) error {
 	if pepper == "" {

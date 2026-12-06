@@ -132,6 +132,13 @@ type UserDetail struct {
 	Sessions        []Session     `json:"sessions"`
 	Devices         []Device      `json:"devices"`
 	Licences        []UserLicence `json:"licences"`
+	Mailbox         *UserMailbox  `json:"mailbox,omitempty"`
+}
+
+type UserMailbox struct {
+	Address              string `json:"address"`
+	OutboundEnabled      bool   `json:"outboundEnabled"`
+	OutboundPausedReason string `json:"outboundPausedReason,omitempty"`
 }
 
 type FeatureFlag struct {
@@ -361,13 +368,18 @@ const (
 	CategoryBrowserHelper TicketCategory = "browser_helper"
 	CategoryBilling       TicketCategory = "billing"
 	CategoryBug           TicketCategory = "bug"
+	CategoryAbuse         TicketCategory = "abuse"
 )
 
 var TicketCategories = []TicketCategory{
-	CategoryGeneral, CategoryAccount, CategoryImport, CategorySync, CategoryBrowserHelper, CategoryBilling, CategoryBug,
+	CategoryGeneral, CategoryAccount, CategoryImport, CategorySync, CategoryBrowserHelper, CategoryBilling, CategoryBug, CategoryAbuse,
 }
 
 func ValidTicketCategory(c string) bool {
+	return ValidSupportIntakeCategory(c) || TicketCategory(c) == CategoryAbuse
+}
+
+func ValidSupportIntakeCategory(c string) bool {
 	switch TicketCategory(c) {
 	case CategoryGeneral, CategoryAccount, CategoryImport, CategorySync, CategoryBrowserHelper, CategoryBilling, CategoryBug:
 		return true

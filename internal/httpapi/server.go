@@ -94,6 +94,8 @@ type Config struct {
 	MailDir              *maildir.Service
 	MailInternalSecret   string
 	MailOrigin           string
+	RegisterWorkBits     int
+	AbuseReportWorkBits  int
 }
 
 type ProjectActivitySource interface {
@@ -283,10 +285,12 @@ func New(config Config) http.Handler {
 	service.route(mux, metadata, "GET /v1/auth/registration", service.registrationStatus)
 
 	service.route(mux, web, "POST /v1/support/requests", service.createSupportRequest)
+	service.route(mux, web, "POST /v1/abuse/reports", service.createAbuseReport)
 	service.route(mux, webOrDesktop, "POST /v1/support/diagnostics", service.createDiagnosticsReport)
 	service.route(mux, web, "POST /v1/support/access", service.redeemSupportAccess)
 	service.route(mux, web, "POST /v1/support/access/reply", service.replyToSupportAccess)
 	service.route(mux, web, "POST /v1/auth/register", service.register)
+	service.route(mux, web, "POST /v1/auth/work-challenge", service.issueWorkChallenge)
 	service.route(mux, privateWebRead, "GET /v1/auth/csrf", service.csrf)
 	service.route(mux, web, "POST /v1/auth/login", service.login)
 	service.route(mux, web, "POST /v1/auth/logout", service.logout)

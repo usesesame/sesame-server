@@ -18,6 +18,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
 | `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
+| `sesame_spent_work_challenges` | A SHA-256 digest of each sign-up or abuse report check that was used, so it works once. It holds no address or account | Until the hourly clean-up after the check expires, about 1 hour and 12 minutes at most | No, it expires |
 | `sesame_oidc_auth_requests` | Pending OpenID Connect sign-in requests, PKCE challenges and hashed single-use authorization codes for Sesame apps | Until they expire | Yes |
 | `sesame_oidc_refresh_tokens` | Hashed rotating OpenID Connect refresh tokens, token family ids and granted scopes for Sesame apps | 30 days, or until revoked and expired | Yes |
 | `sesame_oidc_access_tokens` | OpenID Connect access token ids, token family ids, granted scopes and revocation times for Sesame apps | Until they expire | Yes |
@@ -85,7 +86,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
+| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse and any message headers the reporter pasted | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
 | `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
