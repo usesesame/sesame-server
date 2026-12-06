@@ -10,18 +10,43 @@ import (
 const (
 	RemoteImagesAsk   = "ask"
 	RemoteImagesNever = "never"
+
+	ComposeModeDocked   = "docked"
+	ComposeModeExpanded = "expanded"
+
+	DefaultUndoSendSeconds = 10
 )
+
+var undoSendChoices = map[int]bool{0: true, 5: true, 10: true, 20: true, 30: true}
 
 var ErrPreferencesChanged = errors.New("mail preferences changed since they were read")
 
 type Preferences struct {
-	RemoteImages string `json:"remoteImages"`
-	SummaryCards bool   `json:"summaryCards"`
-	Version      int64  `json:"version"`
+	RemoteImages    string `json:"remoteImages"`
+	SummaryCards    bool   `json:"summaryCards"`
+	ComposeMode     string `json:"composeMode"`
+	UndoSendSeconds int    `json:"undoSendSeconds"`
+	Version         int64  `json:"version"`
 }
 
 func DefaultPreferences() Preferences {
-	return Preferences{RemoteImages: RemoteImagesAsk, SummaryCards: true, Version: 0}
+	return Preferences{
+		RemoteImages:    RemoteImagesAsk,
+		SummaryCards:    true,
+		ComposeMode:     ComposeModeDocked,
+		UndoSendSeconds: DefaultUndoSendSeconds,
+		Version:         0,
+	}
+}
+
+func validPreferences(next Preferences) bool {
+	if next.RemoteImages != RemoteImagesAsk && next.RemoteImages != RemoteImagesNever {
+		return false
+	}
+	if next.ComposeMode != ComposeModeDocked && next.ComposeMode != ComposeModeExpanded {
+		return false
+	}
+	return undoSendChoices[next.UndoSendSeconds] && next.Version >= 0
 }
 
 func (s *Service) mailboxIDForActiveAccount(ctx context.Context, accountID string) (string, error) {
@@ -50,10 +75,10 @@ func (s *Service) GetPreferences(ctx context.Context, accountID string) (Prefere
 	}
 	prefs := DefaultPreferences()
 	err = s.db.QueryRowContext(ctx, `
-		SELECT remote_images, summary_cards, version
+		SELECT remote_images, summary_cards, compose_mode, undo_send_seconds, version
 		FROM sesame_mail_preferences
 		WHERE mailbox_id = $1
-	`, mailboxID).Scan(&prefs.RemoteImages, &prefs.SummaryCards, &prefs.Version)
+	`, mailboxID).Scan(&prefs.RemoteImages, &prefs.SummaryCards, &prefs.ComposeMode, &prefs.UndoSendSeconds, &prefs.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DefaultPreferences(), nil
 	}
@@ -64,31 +89,33 @@ func (s *Service) GetPreferences(ctx context.Context, accountID string) (Prefere
 }
 
 func (s *Service) UpdatePreferences(ctx context.Context, accountID string, next Preferences) (Preferences, error) {
-	if next.RemoteImages != RemoteImagesAsk && next.RemoteImages != RemoteImagesNever {
-		return Preferences{}, ErrInvalidInput
-	}
-	if next.Version < 0 {
+	if !validPreferences(next) {
 		return Preferences{}, ErrInvalidInput
 	}
 	mailboxID, err := s.mailboxIDForActiveAccount(ctx, accountID)
 	if err != nil {
 		return Preferences{}, err
 	}
-	saved := Preferences{RemoteImages: next.RemoteImages, SummaryCards: next.SummaryCards}
+	saved := Preferences{
+		RemoteImages:    next.RemoteImages,
+		SummaryCards:    next.SummaryCards,
+		ComposeMode:     next.ComposeMode,
+		UndoSendSeconds: next.UndoSendSeconds,
+	}
 	if next.Version == 0 {
 		err = s.db.QueryRowContext(ctx, `
-			INSERT INTO sesame_mail_preferences (mailbox_id, remote_images, summary_cards, version, updated_at)
-			VALUES ($1, $2, $3, 1, $4)
+			INSERT INTO sesame_mail_preferences (mailbox_id, remote_images, summary_cards, compose_mode, undo_send_seconds, version, updated_at)
+			VALUES ($1, $2, $3, $4, $5, 1, $6)
 			ON CONFLICT (mailbox_id) DO NOTHING
 			RETURNING version
-		`, mailboxID, next.RemoteImages, next.SummaryCards, s.now()).Scan(&saved.Version)
+		`, mailboxID, next.RemoteImages, next.SummaryCards, next.ComposeMode, next.UndoSendSeconds, s.now()).Scan(&saved.Version)
 	} else {
 		err = s.db.QueryRowContext(ctx, `
 			UPDATE sesame_mail_preferences
-			SET remote_images = $2, summary_cards = $3, version = version + 1, updated_at = $5
-			WHERE mailbox_id = $1 AND version = $4
+			SET remote_images = $2, summary_cards = $3, compose_mode = $4, undo_send_seconds = $5, version = version + 1, updated_at = $7
+			WHERE mailbox_id = $1 AND version = $6
 			RETURNING version
-		`, mailboxID, next.RemoteImages, next.SummaryCards, next.Version, s.now()).Scan(&saved.Version)
+		`, mailboxID, next.RemoteImages, next.SummaryCards, next.ComposeMode, next.UndoSendSeconds, next.Version, s.now()).Scan(&saved.Version)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return Preferences{}, ErrPreferencesChanged

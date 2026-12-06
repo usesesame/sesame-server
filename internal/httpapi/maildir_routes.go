@@ -26,9 +26,33 @@ const (
 )
 
 type mailPreferencesRequest struct {
-	RemoteImages *string `json:"remoteImages"`
-	SummaryCards *bool   `json:"summaryCards"`
-	Version      *int64  `json:"version"`
+	RemoteImages    *string                   `json:"remoteImages"`
+	SummaryCards    *bool                     `json:"summaryCards"`
+	ComposeMode     optionalJSONField[string] `json:"composeMode"`
+	UndoSendSeconds optionalJSONField[int]    `json:"undoSendSeconds"`
+	Version         *int64                    `json:"version"`
+}
+
+type optionalJSONField[T any] struct {
+	present bool
+	value   *T
+}
+
+func (field *optionalJSONField[T]) UnmarshalJSON(data []byte) error {
+	field.present = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var value T
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	field.value = &value
+	return nil
+}
+
+func (field optionalJSONField[T]) nullWhenPresent() bool {
+	return field.present && field.value == nil
 }
 
 type mailActivateRequest struct {
@@ -262,15 +286,31 @@ func (a *api) mailUpdatePreferences(response http.ResponseWriter, request *http.
 	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "Mail settings could not be read.", maxMailPreferencesBytes) {
 		return
 	}
-	if input.RemoteImages == nil || input.SummaryCards == nil || input.Version == nil {
+	if input.RemoteImages == nil || input.SummaryCards == nil || input.Version == nil || input.ComposeMode.nullWhenPresent() || input.UndoSendSeconds.nullWhenPresent() {
 		writeError(response, http.StatusBadRequest, "invalid_mail_request", "Mail settings could not be read.")
 		return
 	}
-	prefs, err := a.config.MailDir.UpdatePreferences(request.Context(), accountID, maildir.Preferences{
+	next := maildir.Preferences{
 		RemoteImages: *input.RemoteImages,
 		SummaryCards: *input.SummaryCards,
 		Version:      *input.Version,
-	})
+	}
+	if input.ComposeMode.value == nil || input.UndoSendSeconds.value == nil {
+		stored, err := a.config.MailDir.GetPreferences(request.Context(), accountID)
+		if err != nil {
+			writeMailDirError(response, err)
+			return
+		}
+		next.ComposeMode = stored.ComposeMode
+		next.UndoSendSeconds = stored.UndoSendSeconds
+	}
+	if input.ComposeMode.value != nil {
+		next.ComposeMode = *input.ComposeMode.value
+	}
+	if input.UndoSendSeconds.value != nil {
+		next.UndoSendSeconds = *input.UndoSendSeconds.value
+	}
+	prefs, err := a.config.MailDir.UpdatePreferences(request.Context(), accountID, next)
 	if err != nil {
 		writeMailDirError(response, err)
 		return
