@@ -19,6 +19,7 @@ type SupportRequest struct {
 	DiagnosticCode     string
 	BrowserIntegration string
 	RequestID          string
+	Priority           string
 }
 
 type SupportTicketSummary struct {
@@ -74,11 +75,15 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 	if category == "" {
 		category = "general"
 	}
+	priority := input.Priority
+	if priority == "" {
+		priority = "normal"
+	}
 	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id)
+		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id, priority)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open',
-			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()))
-	`, id, owner, input.Email, input.Subject, input.Message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID); err != nil {
+			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()), $11)
+	`, id, owner, input.Email, input.Subject, input.Message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, `

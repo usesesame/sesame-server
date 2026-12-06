@@ -32,7 +32,7 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 	t.Cleanup(cleanup)
 	const origin = "https://account.example.invalid"
 	handler := httpapi.New(httpapi.Config{
-		Accounts: store, AllowedOrigin: origin, WebBaseURL: origin, RegistrationMode: "public",
+		Accounts: store, AllowedOrigin: origin, WebBaseURL: origin, RegistrationMode: "public", RegisterWorkBits: httpapi.WorkProofOff,
 		EmailSender:     NewOutboxEmailSender(NewPostgresOutbox(db, testActionURLSealer(t))),
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})

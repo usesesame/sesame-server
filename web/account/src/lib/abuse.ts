@@ -1,0 +1,40 @@
+import { API_ROUTES, apiRequest, responseError } from './api'
+import { proveWork } from './workproof'
+
+export type AbuseKind = 'spam' | 'phishing' | 'malware' | 'harassment' | 'child_abuse' | 'other'
+
+export const ABUSE_KINDS: Array<{ value: AbuseKind; label: string }> = [
+  { value: 'spam', label: 'Spam' },
+  { value: 'phishing', label: 'Phishing' },
+  { value: 'malware', label: 'Malware' },
+  { value: 'harassment', label: 'Harassment' },
+  { value: 'child_abuse', label: 'Child sexual abuse material' },
+  { value: 'other', label: 'Something else' },
+]
+
+export type AbuseReport = {
+  email: string
+  reportedAddress: string
+  kind: AbuseKind
+  details: string
+  headers: string
+}
+
+export async function sendAbuseReport(report: AbuseReport, signal?: AbortSignal): Promise<string> {
+  const work = await proveWork('abuse-report', signal)
+  const response = await apiRequest(API_ROUTES.abuseReports, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: report.email.trim(),
+      reportedAddress: report.reportedAddress.trim(),
+      kind: report.kind,
+      details: report.details.trim(),
+      ...(report.headers.trim() ? { headers: report.headers.trim() } : {}),
+      ...(work ? { work } : {}),
+    }),
+  })
+  if (!response.ok) throw await responseError(response)
+  const body = await response.json() as { reference?: unknown }
+  return typeof body.reference === 'string' ? body.reference : ''
+}

@@ -39,6 +39,8 @@ services:
       # origin, anonymously and with no unsafe method.
       SESAME_PUBLIC_SITE_ORIGIN: ${SESAME_PUBLIC_SITE_ORIGIN}
       SESAME_REGISTRATION_MODE: ${SESAME_REGISTRATION_MODE}
+      SESAME_SIGNUP_WORK_BITS: ${SESAME_SIGNUP_WORK_BITS:-}
+      SESAME_ABUSE_REPORT_WORK_BITS: ${SESAME_ABUSE_REPORT_WORK_BITS:-}
       # HTTP is allowed here because every origin above is loopback. A
       # deployment behind TLS sets both of these to true in the .env file.
       SESAME_SESSION_SECURE: ${SESAME_SESSION_SECURE:-false}

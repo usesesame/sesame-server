@@ -115,7 +115,7 @@ test('creates an invited account without a session and asks for email verificati
     termsVersion: LEGAL_VERSION,
     privacyAcknowledged: true,
     privacyVersion: LEGAL_VERSION,
-  })
+  }, expect.any(AbortSignal))
 })
 
 test('a missing agreement is explained next to the box and sends nothing, instead of leaving a dead button', async () => {

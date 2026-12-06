@@ -294,3 +294,10 @@ func TestTheMarkTravelsInsideTheMessage(t *testing.T) {
 		t.Fatal("the HTML part does not show the inline mark")
 	}
 }
+
+func TestAbuseWarningButtonSaysContactSupport(t *testing.T) {
+	email := composeForTest(t, httpapi.AccountEmail{Kind: "abuse-warning", To: "river@example.invalid", Subject: "A warning about your Sesame account", Body: "We received reports that your Sesame account sent spam.", ActionURL: "https://account.example.invalid/support", ExpiresAt: time.Now().Add(time.Hour)})
+	if !strings.Contains(email.html, "Contact support") || !strings.Contains(email.text, "Contact support") || strings.Contains(email.text, "Open Sesame") {
+		t.Fatalf("warning email button:\n%s", email.text)
+	}
+}

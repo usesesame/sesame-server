@@ -70,6 +70,7 @@ var linkKinds = map[string]linkCopy{
 }
 
 var actionLabels = map[string]string{
+	"abuse-warning":        "Contact support",
 	"support-receipt":      "Open support",
 	"support-reply":        "Read the reply",
 	"support-staff-notify": "Open the admin console",

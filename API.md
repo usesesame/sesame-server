@@ -162,8 +162,20 @@ body.
 
 - `GET /v1/auth/registration` returns
   `{mode:"closed"|"invite"|"public",enabled,requiresInvite,emailDeliveryAvailable}`.
-- `POST /v1/auth/register` with `{email,password,inviteCode?}` returns `202`
-  with an empty body. The server enforces the registration mode and consumes
+- `POST /v1/auth/work-challenge` with `{purpose}`, where `purpose` is
+  `register` or `abuse-report`, returns `{required:false}` when the check is
+  off, or `{required:true,challenge,bits,expiresAt}`. The client finds a
+  decimal `counter` with no leading zero so that SHA-256 of
+  `challenge + "." + counter` starts with `bits` zero bits, then sends
+  `work:{challenge,counter}` with the request. A challenge lasts 10 minutes and
+  is spent on first use, even when the request then fails. A missing, wrong,
+  reused or expired proof answers `400 work_required`. Issuing is limited to 30
+  a minute per client and writes nothing to the database.
+  `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set the
+  difficulty, 18 and 16 by default, and `0` turns the check off.
+- `POST /v1/auth/register` with
+  `{email,password,inviteCode?,work?}` returns `202`
+  with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
   eligibility/invites transactionally. An address that already has an account,
   an invitation that was already used, and an eligible new address all receive
   the same response. Only a new account receives a verification email, and the
@@ -512,6 +524,16 @@ normal authorization failure and must link again.
   ticket list and detail responses, all include the stored `category`. The
   admin ticket list additionally accepts a `category` query filter using the
   same allowlist.
+- `POST /v1/abuse/reports` takes
+  `{email,reportedAddress,kind,details,headers?,work?}` and returns
+  `202 {reference}`. `kind` is `spam`, `phishing`, `malware`, `harassment`,
+  `child_abuse` or `other`. `details` is 10 to 4,000 characters and `headers`
+  up to 3,500. The report becomes a support ticket in the `abuse` category,
+  with `urgent` priority for `child_abuse`, `high` for phishing, malware and
+  harassment, and `normal` otherwise. One client can send 5 reports an hour,
+  and 5 a day for one reporter email from one client. One email gets at most 5
+  receipts a day.
+  The support form cannot file `abuse` tickets.
 - `GET /v1/account/support` lists requests owned by the signed-in account,
   including unread staff-reply counts and close/reopen eligibility.
 - `GET /v1/account/support/{id}` returns that account's user/staff conversation
@@ -911,6 +933,20 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `person_asked`. Any other reason answers `400 invalid_suspend_reason`, so
   no free text reaches the audit log. `DELETE` on the same path unsuspends
   and takes no reason.
+- `POST /v1/admin/users/{accountID}/mail-outbound` takes `{reason}`, one of
+  `abuse`, `account_takeover`, `legal_order` or `person_asked`, and pauses the
+  mailbox's outgoing mail. Incoming mail still arrives. `DELETE` on the same
+  path resumes it, including after an automatic pause, and the sending,
+  bounce and complaint limits then count only mail after the resume. The audit
+  entry keeps the reason it replaced or cleared. An account without a mailbox answers
+  `404`. Both need step-up and `users:manage`.
+- `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
+  `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
+  in the same transaction as its audit entry. It answers `503` when the email
+  outbox cannot take part in that transaction. It needs step-up and
+  `users:manage`.
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
+  when the account has a mailbox.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is

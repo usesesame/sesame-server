@@ -583,12 +583,13 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 
 	var outboundEnabled bool
 	var createdAt time.Time
+	var resumedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT outbound_enabled, created_at
+		SELECT outbound_enabled, created_at, outbound_resumed_at
 		FROM sesame_mail_mailboxes
 		WHERE id = $1
 		FOR UPDATE
-	`, sender.MailboxID).Scan(&outboundEnabled, &createdAt)
+	`, sender.MailboxID).Scan(&outboundEnabled, &createdAt, &resumedAt)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("lock mailbox for outbound check: %w", err)
 	}
@@ -603,7 +604,7 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $3), 0)::BIGINT
 		FROM sesame_mail_outbound_events
 		WHERE mailbox_id = $1 AND event_type = 'sent'
-	`, sender.MailboxID, now.Add(-time.Hour), now.Add(-24*time.Hour)).Scan(&sentHour, &sentDay); err != nil {
+	`, sender.MailboxID, windowStart(now, time.Hour, resumedAt), windowStart(now, 24*time.Hour, resumedAt)).Scan(&sentHour, &sentDay); err != nil {
 		return MTAHookResponse{}, fmt.Errorf("sum outbound recipients: %w", err)
 	}
 
@@ -674,12 +675,13 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 
 	var currentlyEnabled bool
 	var existingReason sql.NullString
+	var resumedAt sql.NullTime
 	if err := tx.QueryRowContext(ctx, `
-		SELECT outbound_enabled, outbound_paused_reason
+		SELECT outbound_enabled, outbound_paused_reason, outbound_resumed_at
 		FROM sesame_mail_mailboxes
 		WHERE id = $1
 		FOR UPDATE
-	`, mailboxID).Scan(&currentlyEnabled, &existingReason); err != nil {
+	`, mailboxID).Scan(&currentlyEnabled, &existingReason, &resumedAt); err != nil {
 		return FeedbackResult{}, fmt.Errorf("lock mailbox for feedback: %w", err)
 	}
 
@@ -702,7 +704,7 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 			COALESCE(SUM(recipient_count) FILTER (WHERE event_type = 'complaint'), 0)::BIGINT
 		FROM sesame_mail_outbound_events
 		WHERE mailbox_id = $1 AND occurred_at > $2
-	`, mailboxID, now.Add(-outboundFeedbackWindow)).Scan(&sent24h, &hardBounces24h, &complaints24h); err != nil {
+	`, mailboxID, windowStart(now, outboundFeedbackWindow, resumedAt)).Scan(&sent24h, &hardBounces24h, &complaints24h); err != nil {
 		return FeedbackResult{}, fmt.Errorf("sum feedback window: %w", err)
 	}
 
@@ -738,6 +740,14 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 		return FeedbackResult{}, fmt.Errorf("commit delivery feedback: %w", err)
 	}
 	return result, nil
+}
+
+func windowStart(now time.Time, window time.Duration, resumedAt sql.NullTime) time.Time {
+	start := now.Add(-window)
+	if resumedAt.Valid && resumedAt.Time.After(start) {
+		return resumedAt.Time
+	}
+	return start
 }
 
 func hardBounceRatioExceeded(sent24h, hardBounces24h int64) bool {

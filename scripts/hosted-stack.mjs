@@ -230,6 +230,7 @@ export async function startStack({ label, apiSettings = {} }) {
     SESAME_SMTP_ADDR: mailbox.address,
     SESAME_SMTP_FROM: 'Sesame <accounts@example.com>',
     SESAME_SMTP_ALLOW_INSECURE_LOCAL: 'true',
+    SESAME_SIGNUP_WORK_BITS: '8',
     ...apiSettings,
   })
 

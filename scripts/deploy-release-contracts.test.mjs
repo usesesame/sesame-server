@@ -1282,3 +1282,17 @@ test('the API template lists every variable cmd/api reads', () => {
   assert.ok(!/^SESAME_API_VERSION=/m.test(template), 'SESAME_API_VERSION is read by nothing')
   assert.match(template, /^SESAME_WEB_ORIGIN=http:\/\/localhost:4175$/m, 'the account portal listens on 4175')
 })
+
+test('both compose stacks pass the proof of work settings to the API', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const read = (file) => readFileSync(join(root, 'deploy', 'compose', file), 'utf8')
+  for (const file of ['compose.prod.yaml', 'compose.yaml']) {
+    const compose = read(file)
+    for (const name of ['SESAME_SIGNUP_WORK_BITS', 'SESAME_ABUSE_REPORT_WORK_BITS']) {
+      assert.ok(compose.includes(`${name}: \${${name}:-}`), `${file} does not pass ${name} to the API`)
+    }
+  }
+  const example = read('.env.production.example')
+  assert.match(example, /^SESAME_SIGNUP_WORK_BITS=$/m)
+  assert.match(example, /^SESAME_ABUSE_REPORT_WORK_BITS=$/m)
+})

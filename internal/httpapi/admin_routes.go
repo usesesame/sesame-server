@@ -180,6 +180,51 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				adminStoreError(response, err)
 				return
 			}
+		case "mail-outbound":
+			actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
+			if !ok {
+				return
+			}
+			reason := ""
+			if enable {
+				var input suspendUserRequest
+				if !decodeAdminJSON(response, request, &input) {
+					return
+				}
+				if !adminstore.MailOutboundPauseReasons[input.Reason] {
+					writeError(response, http.StatusBadRequest, "invalid_pause_reason", "Choose a reason from the list.")
+					return
+				}
+				reason = input.Reason
+			}
+			if err := a.config.Admin.SetMailOutboundPaused(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request)); err != nil {
+				adminStoreError(response, err)
+				return
+			}
+		case "warn":
+			actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
+			if !ok {
+				return
+			}
+			var input suspendUserRequest
+			if !decodeAdminJSON(response, request, &input) {
+				return
+			}
+			if !adminstore.WarningReasons[input.Reason] {
+				writeError(response, http.StatusBadRequest, "invalid_warning_reason", "Choose a reason from the list.")
+				return
+			}
+			sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+			if !transactional {
+				writeError(response, http.StatusServiceUnavailable, "email_unavailable", "Email is not configured.")
+				return
+			}
+			if err := a.config.Admin.WarnUser(request.Context(), actor, accountID, input.Reason, a.adminIPHash(request), func(tx *sql.Tx, email string) error {
+				return sender.SendAccountEmailTx(request.Context(), tx, abuseWarningEmail(email, input.Reason, a.config.WebBaseURL))
+			}); err != nil {
+				adminStoreError(response, err)
+				return
+			}
 		case "sessions":
 			actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
 			if !ok {

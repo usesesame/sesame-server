@@ -66,7 +66,7 @@ func (a *api) createSupportRequest(response http.ResponseWriter, request *http.R
 		writeError(response, http.StatusBadRequest, "invalid_support_request", "Add a valid email, short subject, and a message under 4,000 characters.")
 		return
 	}
-	if !adminstore.ValidTicketCategory(input.Category) {
+	if !adminstore.ValidSupportIntakeCategory(input.Category) {
 		writeError(response, http.StatusBadRequest, "invalid_ticket_category", "That category is not recognized.")
 		return
 	}

@@ -4,6 +4,7 @@ import { authenticator, expectError, expectStatus, request } from './selfhost-cl
 import { headerFor, randomBase64url, signDeviceListEntry, signHeader, signKeyPackage, signedCall, syncDevice, tokenHeaders } from './sync-client.mjs'
 import { deviceListDigest, headerDigest, keyPackageDigest, publicKeyFromSeed, receiptSigningPayload } from './sync-wire.mjs'
 import { webBrowser } from './hosted-stack.mjs'
+import { proveWork } from './work-proof.mjs'
 
 const adminEmail = 'operator.hosted@example.com'
 const adminPassword = 'correct horse battery staple operator'
@@ -64,15 +65,18 @@ export async function provisionAccount(stack, { binaries, legal, report, confirm
   })
 
   const website = websiteBrowser(stack)
-  await check('registration needs the current legal acceptance and an invitation that matches the address', async () => {
+  await check('registration needs a proof of work, the current legal acceptance and an invitation that matches the address', async () => {
     await website.protect()
     const body = {
       email: accountEmail, password: accountPassword, inviteCode,
       termsAccepted: true, termsVersion: legal.terms, privacyAcknowledged: true, privacyVersion: legal.privacy,
     }
-    expectError(await website.call('POST', '/v1/auth/register', { json: { ...body, termsAccepted: false } }), 400, 'legal_documents_not_accepted', 'registration without acceptance')
-    expectError(await website.call('POST', '/v1/auth/register', { json: { ...body, email: 'someone.else@example.com' } }), 403, 'registration_not_eligible', 'registration with another address')
-    expectStatus(await website.call('POST', '/v1/auth/register', { json: body }), 202, 'registration')
+    const reused = await proveWork(website)
+    if (reused) expectError(await website.call('POST', '/v1/auth/register', { json: body }), 400, 'work_required', 'registration without a proof of work')
+    expectError(await website.call('POST', '/v1/auth/register', { json: { ...body, termsAccepted: false, work: reused } }), 400, 'legal_documents_not_accepted', 'registration without acceptance')
+    if (reused) expectError(await website.call('POST', '/v1/auth/register', { json: { ...body, work: reused } }), 400, 'work_required', 'registration with a spent proof of work')
+    expectError(await website.call('POST', '/v1/auth/register', { json: { ...body, email: 'someone.else@example.com', work: await proveWork(website) } }), 403, 'registration_not_eligible', 'registration with another address')
+    expectStatus(await website.call('POST', '/v1/auth/register', { json: { ...body, work: await proveWork(website) } }), 202, 'registration')
   })
 
   const codes = await check('the administrator finishes setup with a password and a one-time code', async () => {

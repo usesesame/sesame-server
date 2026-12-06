@@ -52,7 +52,7 @@ func newEnumerationAPI(store accounts.Store, sender EmailSender, mode string) *a
 	return &api{
 		config: Config{
 			Accounts: store, EmailSender: sender, AdminIPPepper: "test-pepper",
-			RegistrationMode: mode, WebBaseURL: "https://account.example.invalid",
+			RegistrationMode: mode, RegisterWorkBits: WorkProofOff, WebBaseURL: "https://account.example.invalid",
 		},
 		limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()},
 	}
