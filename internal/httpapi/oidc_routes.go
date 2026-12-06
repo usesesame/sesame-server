@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/oidcprovider"
 )
 
@@ -36,6 +38,7 @@ func (a *api) registerOIDCRoutes(mux *http.ServeMux) {
 	a.oidcRoute(mux, oidcPolicy, "POST /oauth/userinfo", a.oidcUserInfo)
 	a.oidcRoute(mux, oidcPolicy, "POST /oauth/introspect", a.oidcIntrospect)
 	a.oidcRoute(mux, oidcPolicy, "POST /oauth/revoke", a.oidcRevoke)
+	a.oidcRoute(mux, oidcPolicy, "GET "+oidcprovider.PathEndSession, a.oidcEndSession)
 
 	a.oidcRoute(mux, privateWebRead, "GET /v1/account/oidc/requests/{requestID}", a.accountOIDCRequest)
 	a.oidcRoute(mux, web, "POST /v1/account/oidc/approve", a.accountOIDCApprove)
@@ -77,6 +80,60 @@ func (a *api) oidcIntrospect(response http.ResponseWriter, request *http.Request
 
 func (a *api) oidcRevoke(response http.ResponseWriter, request *http.Request) {
 	a.serveOIDCBounded(response, request, "oidc-revoke", 120)
+}
+
+type endSessionWriter struct {
+	http.ResponseWriter
+	beforeHeader func(http.ResponseWriter)
+	wrote        bool
+}
+
+func (w *endSessionWriter) WriteHeader(status int) {
+	if !w.wrote {
+		w.wrote = true
+		w.beforeHeader(w.ResponseWriter)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *endSessionWriter) Write(body []byte) (int, error) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (a *api) oidcEndSession(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "oidc-end-session", 60, time.Minute) {
+		return
+	}
+	ctx := request.Context()
+	ended := false
+	if a.config.Accounts != nil {
+		if cookie, err := request.Cookie(a.sessionCookieName()); err == nil && cookie.Value != "" {
+			tokenHash := accounts.HashSessionToken(cookie.Value)
+			user, err := a.config.Accounts.UserBySession(ctx, tokenHash)
+			switch {
+			case err == nil:
+				ctx = oidcprovider.WithBrowserSession(ctx, user.ID, func(endCtx context.Context) error {
+					if err := a.config.Accounts.DeleteSession(endCtx, tokenHash); err != nil {
+						return err
+					}
+					ended = true
+					return nil
+				})
+			case !errors.Is(err, accounts.ErrNotFound):
+				writeLookupUnavailable(response, request, err)
+				return
+			}
+		}
+	}
+	writer := &endSessionWriter{ResponseWriter: response, beforeHeader: func(w http.ResponseWriter) {
+		if ended {
+			a.clearSessionCookie(w)
+		}
+	}}
+	a.config.OIDC.Handler().ServeHTTP(writer, request.WithContext(ctx))
 }
 
 func (a *api) oidcCallback(response http.ResponseWriter, request *http.Request) {

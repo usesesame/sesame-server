@@ -7,6 +7,7 @@ export type ActivityDescription = {
 
 const titles: Record<string, string> = {
   sign_in: 'Signed in with your password',
+  oidc_sign_in: 'Signed in to a Sesame app',
   password_changed: 'Changed the account password',
   password_set: 'Set an account password',
   password_recovered: 'Reset the password from an email link',

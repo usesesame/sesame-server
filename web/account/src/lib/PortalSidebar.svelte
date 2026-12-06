@@ -1,6 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import AccountMenu from './AccountMenu.svelte'
   import Icon from './Icon.svelte'
+  import type { MailLink } from './mail-link'
+  import { loadPortalTheme, savePortalTheme, type PortalTheme } from './portal-theme'
   import NavIcon from './NavIcon.svelte'
   import { accountDestinations } from './account-routes'
   import { siteOrigin } from './runtime-config'
@@ -11,11 +14,19 @@
   export let billingAvailable = false
   export let signingOut = false
   export let signOutError = ''
+  export let mail: MailLink | null = null
   export let onNavigate: (event: MouseEvent, path: string, fromMenu: boolean) => void
   export let onSignOut: () => void
 
   const siteHost = new URL(siteOrigin).host
   $: destinations = [...accountDestinations(billingAvailable).map((item) => ({ id: item.id as string, label: item.label, path: item.path })), { id: 'support', label: 'Support', path: '/support' }]
+
+  let theme: PortalTheme = loadPortalTheme()
+
+  function changeTheme(next: PortalTheme) {
+    theme = next
+    savePortalTheme(next)
+  }
 
   let menuOpen = false
   let menuButton: HTMLButtonElement | undefined
@@ -35,7 +46,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && menuOpen) {
+    if (event.key === 'Escape' && menuOpen && !event.defaultPrevented) {
       event.preventDefault()
       void closeMenu()
     }
@@ -65,11 +76,8 @@
         {/each}
       </nav>
       <div class="sidebar-foot">
-        {#if email}<p class="sidebar-email">{email}</p>{/if}
-        <div class="sidebar-foot-actions">
-          <button class="button button-text button-sm sidebar-signout" type="button" on:click={onSignOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
-          <a class="sidebar-origin" href={siteOrigin}>{siteHost}</a>
-        </div>
+        <AccountMenu {email} {mail} {theme} {signingOut} onThemeChange={changeTheme} {onSignOut} />
+        <a class="sidebar-origin" href={siteOrigin}>{siteHost}</a>
         {#if signOutError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{signOutError}</p>{/if}
       </div>
     </div>

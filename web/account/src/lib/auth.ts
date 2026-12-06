@@ -102,6 +102,7 @@ export type AccountBootstrap = {
   notificationCounts: { security: number; support: number; product: number }
   security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean }
   verificationEmail?: VerificationEmail
+  mail?: unknown
 }
 
 export type VerificationEmailState = 'none' | 'waiting' | 'sent' | 'delayed' | 'failed'

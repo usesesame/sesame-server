@@ -4,6 +4,7 @@
   import AccountFlowPage from './pages/AccountFlowPage.svelte'
   import BillingPage from './pages/BillingPage.svelte'
   import AuthPage from './pages/AuthPage.svelte'
+  import OAuthLoginPage from './pages/OAuthLoginPage.svelte'
   import LegalPage from './pages/LegalPage.svelte'
   import SupportPage from './pages/SupportPage.svelte'
   import SupportRequestPage from './pages/SupportRequestPage.svelte'
@@ -11,13 +12,15 @@
   import PageHeader from './lib/PageHeader.svelte'
   import { loadAuthState, getAccountBootstrap, signOut, type Account, type AuthState } from './lib/auth'
   import { accountPath, accountTabFromPath, accountTabLabel, normalizePath, type AccountTab } from './lib/account-routes'
+  import { parseSafeOAuthNext } from './lib/oidc'
   import { siteOrigin } from './lib/runtime-config'
+  import { safeMailLink, type MailLink } from './lib/mail-link'
 
   const FLOW_PAGES = ['forgot-password', 'reset-password', 'verify-email', 'confirm-email-change'] as const
   const LEGAL_PAGES = ['terms', 'privacy', 'security'] as const
   type FlowPage = (typeof FLOW_PAGES)[number]
   type LegalPageName = (typeof LEGAL_PAGES)[number]
-  type Page = 'account' | 'login' | 'register' | 'support' | 'support-request' | FlowPage | LegalPageName | 'not-found'
+  type Page = 'account' | 'login' | 'register' | 'oauth-login' | 'support' | 'support-request' | FlowPage | LegalPageName | 'not-found'
 
   export let initialPath = typeof window === 'undefined' ? '/account' : window.location.pathname
 
@@ -26,20 +29,26 @@
   const initialTab = accountTabFromPath(route, initialHash)
   const page: Page = initialTab
     ? 'account'
-    : route === '/support/request'
-      ? 'support-request'
-      : (['login', 'register', 'support', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
-        ? (route.slice(1) as Page)
-        : 'not-found'
+    : route === '/oauth/login'
+      ? 'oauth-login'
+      : route === '/support/request'
+        ? 'support-request'
+        : (['login', 'register', 'support', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
+          ? (route.slice(1) as Page)
+          : 'not-found'
   const isFlow = (value: Page): value is FlowPage => (FLOW_PAGES as readonly string[]).includes(value)
   const isLegal = (value: Page): value is LegalPageName => (LEGAL_PAGES as readonly string[]).includes(value)
 
-  const focusedPage = page === 'login' || page === 'register' || isFlow(page)
-  const needsSessionCheck = page === 'account' || page === 'support' || page === 'support-request' || page === 'login' || page === 'register'
+  const focusedPage = page === 'login' || page === 'register' || page === 'oauth-login' || isFlow(page)
+  const needsSessionCheck = page === 'account' || page === 'oauth-login' || page === 'support' || page === 'support-request' || page === 'login' || page === 'register'
+  const oauthRequestId = page === 'oauth-login' && typeof window !== 'undefined'
+    ? (new URLSearchParams(window.location.search).get('id') ?? '').trim()
+    : ''
   let account: Account | null = null
   let authState: AuthState = needsSessionCheck ? { state: 'loading' } : { state: 'anonymous' }
   let supportUnread = 0
   let billingAvailable: boolean | null = null
+  let mail: MailLink | null = null
   let billingCheckFailed = false
   let sessionExpired = false
   let accountTab: AccountTab = initialTab ?? 'overview'
@@ -69,7 +78,8 @@
           return
         }
         if ((page === 'login' || page === 'register') && state.state === 'authenticated') {
-          window.location.replace('/account')
+          const next = parseSafeOAuthNext(new URLSearchParams(window.location.search).get('next'))
+          window.location.replace(next ?? '/account')
           return
         }
         authState = state
@@ -84,6 +94,7 @@
             .then((bootstrap) => {
               supportUnread = bootstrap.notificationCounts.support
               billingAvailable = bootstrap.capabilities?.billing === true
+              mail = safeMailLink(bootstrap.mail)
             })
             .catch(() => { supportUnread = 0; billingCheckFailed = true })
         }
@@ -136,6 +147,7 @@
       billingAvailable={billingAvailable === true}
       {signingOut}
       {signOutError}
+      {mail}
       onNavigate={navigate}
       onSignOut={leave}
     />
@@ -180,6 +192,16 @@
         sessionExpired={page === 'login' && sessionExpired}
         unavailable={page === 'login' ? serviceNotice : ''}
         onAuthenticated={(nextAccount) => { account = nextAccount; sessionExpired = false }}
+      />
+    {:else if page === 'oauth-login'}
+      <OAuthLoginPage
+        {account}
+        {authState}
+        requestId={oauthRequestId}
+        onSignedOut={() => {
+          account = null
+          authState = { state: 'anonymous' }
+        }}
       />
     {:else if isFlow(page)}
       <AccountFlowPage

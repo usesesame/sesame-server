@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import { getRegistrationStatus, register, signIn, type Account, type RegistrationStatus } from '../lib/auth'
   import { LEGAL_VERSION } from '../lib/legal'
+  import { parseSafeOAuthNext } from '../lib/oauth-next'
   import { conditionalPasskeysAvailable, passkeysSupported, signInWithPasskey } from '../lib/passkey'
   import PasswordField from '../lib/PasswordField.svelte'
   import { siteOrigin } from '../lib/runtime-config'
@@ -36,6 +37,10 @@
   const linkedInvite = mode === 'register' && typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('invite') ?? '').trim()
     : ''
+  const oauthNext = typeof window !== 'undefined'
+    ? parseSafeOAuthNext(new URLSearchParams(window.location.search).get('next'))
+    : null
+  const nextQuery = oauthNext ? `?next=${encodeURIComponent(oauthNext)}` : ''
   let inviteCode = linkedInvite
   let inviteFromLink = linkedInvite !== ''
 
@@ -66,7 +71,7 @@
 
   function finishSignIn(account: Account) {
     onAuthenticated(account)
-    window.location.assign('/account')
+    window.location.assign(oauthNext ?? '/account')
   }
 
   async function startQuietPasskey() {
@@ -183,7 +188,7 @@
       <div class="auth-form">
         <p>If <strong>{registeredEmail}</strong> can be registered, a verification link is on its way.</p>
         <p>Nothing after a few minutes? Check spam, or <a href="/support/request">ask support</a>.</p>
-        <a class="button button-secondary" href="/login">Back to sign in</a>
+        <a class="button button-secondary" href={`/login${nextQuery}`}>Back to sign in</a>
       </div>
     {:else}
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
@@ -255,9 +260,9 @@
       {#if !registrationLoading}
         <p class="auth-switch">
           {#if isRegistering}
-            Already have an account? <a href="/login">Sign in</a>
+            Already have an account? <a href={`/login${nextQuery}`}>Sign in</a>
           {:else}
-            Have an invitation? <a href="/register">Create an account</a>
+            New to Sesame? <a href={`/register${nextQuery}`}>Create an account</a>
           {/if}
         </p>
       {/if}

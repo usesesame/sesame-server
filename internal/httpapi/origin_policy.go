@@ -122,6 +122,17 @@ func (a *api) preflightFor(policy routePolicy) http.HandlerFunc {
 			response.Header().Set("Access-Control-Max-Age", "600")
 			response.WriteHeader(http.StatusNoContent)
 			return
+		case policy.audience == audienceOIDCProvider:
+			if !isBrowserOIDCCORSPath(request.URL.Path) || (origin != "" && (a.config.MailOrigin == "" || origin != a.config.MailOrigin)) {
+				writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
+				return
+			}
+			a.writeCORSHeaders(response, request, policy.audience)
+			response.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			response.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			response.Header().Set("Access-Control-Max-Age", "600")
+			response.WriteHeader(http.StatusNoContent)
+			return
 		case origin != "" && origin != expected:
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
@@ -191,6 +202,15 @@ func isUnsafeMethod(method string) bool {
 	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 }
 
+func isBrowserOIDCCORSPath(path string) bool {
+	switch path {
+	case "/.well-known/openid-configuration", "/oauth/keys", "/oauth/token", "/oauth/userinfo", "/oauth/revoke":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *api) writeCORSHeaders(response http.ResponseWriter, request *http.Request, audience routeAudience) {
 	origin := request.Header.Get("Origin")
 	expected := a.expectedOrigin(audience)
@@ -202,6 +222,10 @@ func (a *api) writeCORSHeaders(response http.ResponseWriter, request *http.Reque
 		response.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
 		response.Header().Set("Vary", "Origin")
 	} else if audience == audienceMailAPI && origin != "" && a.config.MailOrigin != "" && origin == a.config.MailOrigin {
+		response.Header().Set("Access-Control-Allow-Origin", origin)
+		response.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
+		response.Header().Set("Vary", "Origin")
+	} else if audience == audienceOIDCProvider && isBrowserOIDCCORSPath(request.URL.Path) && origin != "" && a.config.MailOrigin != "" && origin == a.config.MailOrigin {
 		response.Header().Set("Access-Control-Allow-Origin", origin)
 		response.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
 		response.Header().Set("Vary", "Origin")

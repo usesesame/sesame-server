@@ -35,6 +35,7 @@
   import { getBillingState, type BillingState } from '../lib/billing'
   import { confirmWithPasskey, deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
+  import { safeMailLink, type MailLink } from '../lib/mail-link'
   import { capabilities, capabilityEnabled, type CapabilityConfig } from '../lib/capabilities'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import { nextStep, verificationEmailSentence } from '../lib/next-step'
@@ -67,6 +68,7 @@
   let connectedDesktops = 0
   let verificationEmail: VerificationEmail | undefined
   let billingAvailable = false
+  let mail: MailLink | null = null
   let billingState: BillingState['state'] | null = null
   let billingRequested = false
 
@@ -206,6 +208,7 @@
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
       billingAvailable = bootstrap.capabilities?.billing === true
+      mail = safeMailLink(bootstrap.mail)
     } catch { /* Account can still manage security if entitlement data is unavailable. */ }
     accessLoaded = true
   }
@@ -657,6 +660,7 @@
           {#if !account.emailVerified}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
           <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
+          {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
           <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
           <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
         </dl>
