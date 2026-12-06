@@ -48,6 +48,19 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_sync3_pairings` | Short pairing state between two devices | Until it expires | Yes |
 | `sesame_sync3_owner_key_check` | One check value for the server's owner key, with nothing about a person | Always | Not applicable |
 
+## Sesame Mail
+
+The server stores only mail directory metadata, verified OpenPGP public keys and abuse counters. It never stores decrypted email bodies or private keys.
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state | While the mailbox exists | Yes |
+| `sesame_mail_aliases` | Email aliases, domains, Web Key Directory hashes and active flags | While the mailbox exists | Yes |
+| `sesame_mail_custom_domains` | Claimed custom domains, DNS verification tokens, DKIM selector and public key, verification status and pending expiry | Pending claims for 7 days; verified domains while configured | Yes |
+| `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
+| `sesame_mail_outbound_events` | Counts and timestamps of outbound sends, bounces and complaints used for abuse tripwires, with no recipient addresses or email contents | 30 days | Yes |
+| `sesame_mail_operator_alerts` | Abuse tripwire alert codes, severity and messages tied to a mailbox | While the mailbox exists | Yes |
+
 ## Billing
 
 Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates, states and the amount of each refund made from the console.

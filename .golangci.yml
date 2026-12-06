@@ -104,6 +104,10 @@ linters:
         linters:
           - gosec
         text: G703
+      - path: internal/pgpcheck/pgpcheck\.go
+        linters:
+          - gosec
+        text: G401
 
 formatters:
   enable:

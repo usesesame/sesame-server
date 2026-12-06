@@ -1,0 +1,71 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"net/url"
+	"strings"
+
+	"usesesame.app/backend/internal/maildir"
+)
+
+func mailDirFromEnvironment(getenv func(string) string, db *sql.DB) (*maildir.Service, string, string, error) {
+	primaryDomain := strings.TrimSpace(getenv("SESAME_MAIL_PRIMARY_DOMAIN"))
+	internalSecret := strings.TrimSpace(getenv("SESAME_MAIL_INTERNAL_SECRET"))
+	mailOriginRaw := strings.TrimSpace(getenv("SESAME_MAIL_ORIGIN"))
+	if primaryDomain == "" && internalSecret == "" && mailOriginRaw == "" {
+		return nil, "", "", nil
+	}
+	if len(internalSecret) < 32 {
+		return nil, "", "", errors.New("SESAME_MAIL_INTERNAL_SECRET must be at least 32 characters when mail is enabled")
+	}
+	if db == nil {
+		return nil, "", "", errors.New("database connection is required for mail directory")
+	}
+	subjectPepper := strings.TrimSpace(getenv("SESAME_OIDC_SUBJECT_PEPPER"))
+	if subjectPepper == "" {
+		subjectPepper = strings.TrimSpace(getenv("SESAME_MAIL_SUBJECT_PEPPER"))
+	}
+	if len(subjectPepper) < 16 {
+		return nil, "", "", errors.New("SESAME_OIDC_SUBJECT_PEPPER or SESAME_MAIL_SUBJECT_PEPPER must be at least 16 bytes when mail is enabled")
+	}
+	var allowedDomains []string
+	if rawAllowed := strings.TrimSpace(getenv("SESAME_MAIL_ALLOWED_DOMAINS")); rawAllowed != "" {
+		for _, item := range strings.Split(rawAllowed, ",") {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				allowedDomains = append(allowedDomains, trimmed)
+			}
+		}
+	}
+	mailOrigin := ""
+	if mailOriginRaw != "" {
+		parsed, err := parseMailOrigin(mailOriginRaw)
+		if err != nil {
+			return nil, "", "", err
+		}
+		mailOrigin = parsed
+	}
+	svc, err := maildir.New(db, maildir.Config{
+		PrimaryDomain:           primaryDomain,
+		AllowedDomains:          allowedDomains,
+		OIDCClientID:            strings.TrimSpace(getenv("SESAME_MAIL_OIDC_CLIENT_ID")),
+		SubjectPepper:           []byte(subjectPepper),
+		InboundMissingKeyAction: strings.TrimSpace(getenv("SESAME_MAIL_INBOUND_MISSING_KEY_ACTION")),
+	})
+	if err != nil {
+		return nil, "", "", err
+	}
+	return svc, internalSecret, mailOrigin, nil
+}
+
+func parseMailOrigin(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return "", errors.New("SESAME_MAIL_ORIGIN must be an absolute origin without credentials, a path, query, or fragment")
+	}
+	loopbackHTTP := parsed.Scheme == "http" && (parsed.Hostname() == "localhost" || parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "::1")
+	if parsed.Scheme != "https" && !loopbackHTTP {
+		return "", errors.New("SESAME_MAIL_ORIGIN must use HTTPS (HTTP is allowed only for loopback development)")
+	}
+	return strings.TrimSuffix(parsed.String(), "/"), nil
+}

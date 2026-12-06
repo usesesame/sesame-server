@@ -17,6 +17,7 @@ import (
 	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
+	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncv3http"
@@ -90,6 +91,9 @@ type Config struct {
 	BillingWebhookBudget time.Duration
 	BillingProvider      billing.Provider
 	OIDC                 *oidcprovider.Provider
+	MailDir              *maildir.Service
+	MailInternalSecret   string
+	MailOrigin           string
 }
 
 type ProjectActivitySource interface {
@@ -346,6 +350,7 @@ func New(config Config) http.Handler {
 
 	service.registerBillingRoutes(mux)
 	service.registerOIDCRoutes(mux)
+	service.registerMailRoutes(mux)
 	service.registerSyncRoutes(mux)
 	service.registerAdminRoutes(mux)
 
