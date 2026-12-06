@@ -101,7 +101,7 @@ func TestMailPreferencesRequireAValidMailToken(t *testing.T) {
 	otherToken := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-other", "fictional-other-client-secret-12345", "https://other.example.invalid/auth/callback")
 	activateMailboxForPrefs(t, handler, mailToken, "prefs-auth")
 
-	body := `{"remoteImages":"never","summaryCards":false,"version":0}`
+	body := `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`
 	for name, token := range map[string]string{
 		"no token":     "",
 		"garbage":      "not-a-real-token",
@@ -148,7 +148,7 @@ func TestMailPreferencesNeedAMailboxAndAnActiveAccount(t *testing.T) {
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
 
-	body := `{"remoteImages":"never","summaryCards":false,"version":0}`
+	body := `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`
 	if rec := prefsRequest(t, handler, http.MethodGet, token, "", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("GET without mailbox status=%d, want 404", rec.Code)
 	}
@@ -170,7 +170,7 @@ func TestMailPreferencesNeedAMailboxAndAnActiveAccount(t *testing.T) {
 	if _, err := mailSvc.GetPreferences(ctx, aliceID); !errors.Is(err, maildir.ErrAccountSuspended) {
 		t.Fatalf("suspended GetPreferences err=%v", err)
 	}
-	if _, err := mailSvc.UpdatePreferences(ctx, aliceID, maildir.Preferences{RemoteImages: "never", Version: 0}); !errors.Is(err, maildir.ErrAccountSuspended) {
+	if _, err := mailSvc.UpdatePreferences(ctx, aliceID, maildir.Preferences{RemoteImages: "never", ComposeMode: "docked", UndoSendSeconds: 10, Version: 0}); !errors.Is(err, maildir.ErrAccountSuspended) {
 		t.Fatalf("suspended UpdatePreferences err=%v", err)
 	}
 	rec := httptest.NewRecorder()
@@ -198,41 +198,61 @@ func TestMailPreferencesSaveWithVersionChecks(t *testing.T) {
 		t.Fatalf("defaults = %+v", got)
 	}
 
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":false,"version":0}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("first save status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	first := decodePrefs(t, rec)
-	if first != (maildir.Preferences{RemoteImages: "never", SummaryCards: false, Version: 1}) {
+	if first != (maildir.Preferences{RemoteImages: "never", SummaryCards: false, ComposeMode: "docked", UndoSendSeconds: 10, Version: 1}) {
 		t.Fatalf("first save = %+v", first)
 	}
 
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"ask","summaryCards":true,"version":0}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"ask","summaryCards":true,"composeMode":"docked","undoSendSeconds":10,"version":0}`)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "mail_preferences_changed") {
 		t.Fatalf("second first-save status=%d body=%s, want 409", rec.Code, rec.Body.String())
 	}
 
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"ask","summaryCards":false,"version":1}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"ask","summaryCards":false,"composeMode":"expanded","undoSendSeconds":30,"version":1}`)
 	if rec.Code != http.StatusOK || decodePrefs(t, rec).Version != 2 {
 		t.Fatalf("tab one save status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"version":1}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"composeMode":"docked","undoSendSeconds":10,"version":1}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale tab save status=%d, want 409", rec.Code)
 	}
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"version":99}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"composeMode":"docked","undoSendSeconds":10,"version":99}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("future version status=%d, want 409", rec.Code)
 	}
-	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"version":-1}`)
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"composeMode":"docked","undoSendSeconds":10,"version":-1}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("negative version status=%d, want 400", rec.Code)
 	}
 
-	want := maildir.Preferences{RemoteImages: "ask", SummaryCards: false, Version: 2}
+	want := maildir.Preferences{RemoteImages: "ask", SummaryCards: false, ComposeMode: "expanded", UndoSendSeconds: 30, Version: 2}
 	if got := decodePrefs(t, prefsRequest(t, handler, http.MethodGet, alice, "", "")); got != want {
 		t.Fatalf("after refused saves = %+v, want %+v", got, want)
 	}
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"version":2}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save without compose fields status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	older := maildir.Preferences{RemoteImages: "never", SummaryCards: true, ComposeMode: "expanded", UndoSendSeconds: 30, Version: 3}
+	if got := decodePrefs(t, rec); got != older {
+		t.Fatalf("save without compose fields = %+v, want %+v", got, older)
+	}
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"undoSendSeconds":0,"version":3}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save with one compose field status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := decodePrefs(t, rec); got.ComposeMode != "expanded" || got.UndoSendSeconds != 0 || got.Version != 4 {
+		t.Fatalf("save with one compose field = %+v", got)
+	}
+	rec = prefsRequest(t, handler, http.MethodPut, alice, "application/json", `{"remoteImages":"never","summaryCards":true,"version":3}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale save without compose fields status=%d, want 409", rec.Code)
+	}
+
 	if got := decodePrefs(t, prefsRequest(t, handler, http.MethodGet, bob, "", "")); got != maildir.DefaultPreferences() {
 		t.Fatalf("bob sees %+v, want his own defaults", got)
 	}
@@ -261,17 +281,25 @@ func TestMailPreferencesRefuseMalformedBodies(t *testing.T) {
 		body        string
 		status      int
 	}{
-		"unknown field":     {"application/json", `{"remoteImages":"never","summaryCards":false,"version":0,"theme":"dark"}`, http.StatusBadRequest},
-		"value not allowed": {"application/json", `{"remoteImages":"always","summaryCards":false,"version":0}`, http.StatusBadRequest},
-		"wrong type":        {"application/json", `{"remoteImages":"never","summaryCards":"no","version":0}`, http.StatusBadRequest},
-		"version as string": {"application/json", `{"remoteImages":"never","summaryCards":false,"version":"0"}`, http.StatusBadRequest},
-		"missing field":     {"application/json", `{"remoteImages":"never","version":0}`, http.StatusBadRequest},
-		"null field":        {"application/json", `{"remoteImages":null,"summaryCards":false,"version":0}`, http.StatusBadRequest},
-		"two documents":     {"application/json", `{"remoteImages":"never","summaryCards":false,"version":0}{}`, http.StatusBadRequest},
-		"not an object":     {"application/json", `["never"]`, http.StatusBadRequest},
-		"over the limit":    {"application/json", `{"remoteImages":"never",` + strings.Repeat(" ", 2048) + `"summaryCards":false,"version":0}`, http.StatusBadRequest},
-		"not json":          {"text/plain", `{"remoteImages":"never","summaryCards":false,"version":0}`, http.StatusUnsupportedMediaType},
-		"empty":             {"application/json", ``, http.StatusBadRequest},
+		"unknown field":            {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0,"theme":"dark"}`, http.StatusBadRequest},
+		"value not allowed":        {"application/json", `{"remoteImages":"always","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"wrong type":               {"application/json", `{"remoteImages":"never","summaryCards":"no","composeMode":"docked","undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"version as string":        {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":"0"}`, http.StatusBadRequest},
+		"missing field":            {"application/json", `{"remoteImages":"never","version":0}`, http.StatusBadRequest},
+		"null field":               {"application/json", `{"remoteImages":null,"summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"two documents":            {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}{}`, http.StatusBadRequest},
+		"not an object":            {"application/json", `["never"]`, http.StatusBadRequest},
+		"over the limit":           {"application/json", `{"remoteImages":"never",` + strings.Repeat(" ", 2048) + `"summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"not json":                 {"text/plain", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`, http.StatusUnsupportedMediaType},
+		"empty":                    {"application/json", ``, http.StatusBadRequest},
+		"compose mode not allowed": {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"floating","undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"undo not allowed":         {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":7,"version":0}`, http.StatusBadRequest},
+		"undo negative":            {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":-5,"version":0}`, http.StatusBadRequest},
+		"undo as string":           {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":"10","version":0}`, http.StatusBadRequest},
+		"undo fraction":            {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10.5,"version":0}`, http.StatusBadRequest},
+		"compose mode null":        {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":null,"undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"compose mode as number":   {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":1,"undoSendSeconds":10,"version":0}`, http.StatusBadRequest},
+		"undo null":                {"application/json", `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":null,"version":0}`, http.StatusBadRequest},
 	}
 	for name, tc := range cases {
 		rec := prefsRequest(t, handler, http.MethodPut, token, tc.contentType, tc.body)
@@ -292,7 +320,7 @@ func TestMailPreferencesOverABrowserSessionNeedTheCSRFHeader(t *testing.T) {
 	activateMailboxForPrefs(t, handler, token, "prefs-cookie")
 
 	put := func(csrf string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPut, "/v1/mail/preferences", strings.NewReader(`{"remoteImages":"never","summaryCards":false,"version":0}`))
+		req := httptest.NewRequest(http.MethodPut, "/v1/mail/preferences", strings.NewReader(`{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`))
 		req.RemoteAddr = prefsClientAddr(t)
 		req.Header.Set("Origin", "https://account.example.invalid")
 		req.Header.Set("Content-Type", "application/json")
