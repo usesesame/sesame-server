@@ -154,6 +154,7 @@ func (p *Provider) PendingAuthRequest(ctx context.Context, id string) (AuthReque
 
 type VerifiedAccessToken struct {
 	TokenID      string
+	AccountID    string
 	Subject      string
 	ClientID     string
 	Audience     []string
@@ -196,6 +197,7 @@ func (p *Provider) VerifyAccessToken(ctx context.Context, rawToken, expectedAudi
 	}
 	result := VerifiedAccessToken{
 		TokenID:   claims.JWTID,
+		AccountID: snapshot.ID,
 		Subject:   claims.Subject,
 		ClientID:  token.ClientID,
 		Audience:  claims.Audience,

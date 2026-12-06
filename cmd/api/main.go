@@ -269,6 +269,17 @@ func main() {
 		config.OIDC = oidcProvider
 		slog.Info("Sesame OIDC provider is on", "issuer", oidcProvider.Issuer())
 	}
+	mailDirService, mailInternalSecret, mailOrigin, mailDirErr := mailDirFromEnvironment(os.Getenv, store.DB())
+	if mailDirErr != nil {
+		slog.Error("Sesame API mail directory configuration is invalid", "error", mailDirErr)
+		os.Exit(1)
+	}
+	if mailDirService != nil {
+		config.MailDir = mailDirService
+		config.MailInternalSecret = mailInternalSecret
+		config.MailOrigin = mailOrigin
+		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
+	}
 	var billingProvider billing.Provider
 	if stripeClient != nil {
 		config.Stripe = stripeClient

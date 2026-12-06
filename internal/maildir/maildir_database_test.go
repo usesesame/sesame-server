@@ -1,0 +1,804 @@
+package maildir_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"math/bits"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/pgpcheck"
+	"usesesame.app/backend/internal/testdb"
+)
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type fakeDNS struct {
+	mu      sync.RWMutex
+	records map[string][]string
+}
+
+func newFakeDNS() *fakeDNS {
+	return &fakeDNS{records: make(map[string][]string)}
+}
+
+func (d *fakeDNS) Set(host string, values ...string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.records[strings.ToLower(host)] = append([]string(nil), values...)
+}
+
+func (d *fakeDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	values, ok := d.records[strings.ToLower(name)]
+	if !ok {
+		return nil, errors.New("nxdomain")
+	}
+	return append([]string(nil), values...), nil
+}
+
+func seedAccount(t *testing.T, store *accounts.PostgresStore, label string, verified, paidMail bool) string {
+	t.Helper()
+	ctx := context.Background()
+	raw := make([]byte, 6)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	email := fmt.Sprintf("%s-%s@example.test", label, base64.RawURLEncoding.EncodeToString(raw))
+	hash, err := accounts.HashPassword("fictional-maildir-pw-123456")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	_, tokenHash, err := accounts.NewSessionToken()
+	if err != nil {
+		t.Fatalf("session token: %v", err)
+	}
+	user, err := store.Register(ctx, email, hash, tokenHash, time.Now().UTC().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
+	})
+	if verified {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
+			t.Fatalf("verify account: %v", err)
+		}
+	}
+	if paidMail {
+		licID := "lic-" + base64.RawURLEncoding.EncodeToString(raw)
+		if _, err := store.DB().ExecContext(ctx, `
+			INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at)
+			VALUES ($1, $2, 'mail', 'active', 'manual', NOW())
+		`, licID, user.ID); err != nil {
+			t.Fatalf("grant mail licence: %v", err)
+		}
+	}
+	return user.ID
+}
+
+func newTestPGPKey(t *testing.T, created time.Time, expireAfter time.Duration) string {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519: %v", err)
+	}
+	createdSec := uint32(created.Unix())
+	oidEd25519 := []byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x0f, 0x01}
+	oidCv25519 := []byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01}
+
+	wrapPkt := func(tag byte, body []byte) []byte {
+		var out bytes.Buffer
+		out.WriteByte(0xC0 | tag)
+		n := len(body)
+		switch {
+		case n < 192:
+			out.WriteByte(byte(n))
+		case n <= 8383:
+			adj := n - 192
+			out.WriteByte(byte((adj >> 8) + 192))
+			out.WriteByte(byte(adj & 0xFF))
+		default:
+			out.WriteByte(255)
+			var b [4]byte
+			binary.BigEndian.PutUint32(b[:], uint32(n))
+			out.Write(b[:])
+		}
+		out.Write(body)
+		return out.Bytes()
+	}
+	encodeMPI := func(raw []byte) []byte {
+		for len(raw) > 0 && raw[0] == 0 {
+			raw = raw[1:]
+		}
+		if len(raw) == 0 {
+			return []byte{0, 0}
+		}
+		bitLen := (len(raw)-1)*8 + bits.Len8(raw[0])
+		out := make([]byte, 2+len(raw))
+		binary.BigEndian.PutUint16(out[:2], uint16(bitLen))
+		copy(out[2:], raw)
+		return out
+	}
+	subpkt := func(typ byte, payload []byte) []byte {
+		out := make([]byte, 2+len(payload))
+		out[0] = byte(1 + len(payload))
+		out[1] = typ
+		copy(out[2:], payload)
+		return out
+	}
+	u32Sub := func(typ byte, v uint32) []byte {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], v)
+		return subpkt(typ, b[:])
+	}
+	sign := func(sigType byte, hashedSubs []byte, prefixes ...[]byte) []byte {
+		var hdr bytes.Buffer
+		hdr.WriteByte(4)
+		hdr.WriteByte(sigType)
+		hdr.WriteByte(22)
+		hdr.WriteByte(8)
+		var l [2]byte
+		binary.BigEndian.PutUint16(l[:], uint16(len(hashedSubs)))
+		hdr.Write(l[:])
+		hdr.Write(hashedSubs)
+		var tr [6]byte
+		tr[0] = 4
+		tr[1] = 0xFF
+		binary.BigEndian.PutUint32(tr[2:6], uint32(hdr.Len()))
+		h := sha256.New()
+		for _, p := range prefixes {
+			h.Write(p)
+		}
+		h.Write(hdr.Bytes())
+		h.Write(tr[:])
+		digest := h.Sum(nil)
+		sig := ed25519.Sign(priv, digest)
+		var pkt bytes.Buffer
+		pkt.Write(hdr.Bytes())
+		pkt.Write([]byte{0, 0})
+		pkt.Write(digest[:2])
+		pkt.Write(encodeMPI(sig[:32]))
+		pkt.Write(encodeMPI(sig[32:]))
+		return pkt.Bytes()
+	}
+	v4Prefix := func(body []byte) []byte {
+		out := make([]byte, 3+len(body))
+		out[0] = 0x99
+		binary.BigEndian.PutUint16(out[1:3], uint16(len(body)))
+		copy(out[3:], body)
+		return out
+	}
+	uidPrefix := func(uid []byte) []byte {
+		out := make([]byte, 5+len(uid))
+		out[0] = 0xB4
+		binary.BigEndian.PutUint32(out[1:5], uint32(len(uid)))
+		copy(out[5:], uid)
+		return out
+	}
+	crc24 := func(data []byte) uint32 {
+		crc := uint32(0xB704CE)
+		for _, b := range data {
+			crc ^= uint32(b) << 16
+			for i := 0; i < 8; i++ {
+				crc <<= 1
+				if crc&0x1000000 != 0 {
+					crc ^= 0x1864CFB
+				}
+			}
+		}
+		return crc & 0xFFFFFF
+	}
+
+	var primaryBody bytes.Buffer
+	primaryBody.WriteByte(4)
+	var ts [4]byte
+	binary.BigEndian.PutUint32(ts[:], createdSec)
+	primaryBody.Write(ts[:])
+	primaryBody.WriteByte(22)
+	primaryBody.WriteByte(byte(len(oidEd25519)))
+	primaryBody.Write(oidEd25519)
+	primaryBody.Write(encodeMPI(append([]byte{0x40}, pub...)))
+
+	uid := []byte("Mail User <user@example.test>")
+	var selfSubs bytes.Buffer
+	selfSubs.Write(u32Sub(2, createdSec))
+	selfSubs.Write(subpkt(27, []byte{0x03}))
+	if expireAfter > 0 {
+		selfSubs.Write(u32Sub(9, uint32(expireAfter.Seconds())))
+	}
+	selfSig := sign(0x13, selfSubs.Bytes(), v4Prefix(primaryBody.Bytes()), uidPrefix(uid))
+
+	var subBody bytes.Buffer
+	subBody.WriteByte(4)
+	subBody.Write(ts[:])
+	subBody.WriteByte(18)
+	subBody.WriteByte(byte(len(oidCv25519)))
+	subBody.Write(oidCv25519)
+	pt := make([]byte, 33)
+	pt[0] = 0x40
+	for i := 1; i < len(pt); i++ {
+		pt[i] = byte(i + 5)
+	}
+	subBody.Write(encodeMPI(pt))
+	subBody.Write([]byte{3, 1, 8, 9})
+
+	var bindSubs bytes.Buffer
+	bindSubs.Write(u32Sub(2, createdSec))
+	bindSubs.Write(subpkt(27, []byte{0x0C}))
+	if expireAfter > 0 {
+		bindSubs.Write(u32Sub(9, uint32(expireAfter.Seconds())))
+	}
+	bindSig := sign(0x18, bindSubs.Bytes(), v4Prefix(primaryBody.Bytes()), v4Prefix(subBody.Bytes()))
+
+	var raw bytes.Buffer
+	raw.Write(wrapPkt(6, primaryBody.Bytes()))
+	raw.Write(wrapPkt(13, uid))
+	raw.Write(wrapPkt(2, selfSig))
+	raw.Write(wrapPkt(14, subBody.Bytes()))
+	raw.Write(wrapPkt(2, bindSig))
+
+	b64 := base64.StdEncoding.EncodeToString(raw.Bytes())
+	crc := crc24(raw.Bytes())
+	crcB64 := base64.StdEncoding.EncodeToString([]byte{byte(crc >> 16), byte(crc >> 8), byte(crc)})
+	return "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + b64 + "\n=" + crcB64 + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
+}
+
+func newTestService(t *testing.T, store *accounts.PostgresStore, clock *fakeClock, dns *fakeDNS) *maildir.Service {
+	t.Helper()
+	pepper := []byte("fictional-maildir-subject-pepper-32bytes!")
+	svc, err := maildir.New(store.DB(), maildir.Config{
+		PrimaryDomain:           "mail.example.test",
+		AllowedDomains:          []string{"alias.example.test"},
+		OIDCClientID:            "sesame-mail",
+		SubjectPepper:           pepper,
+		FreeQuotaBytes:          1024 * 1024,
+		PaidQuotaBytes:          10 * 1024 * 1024,
+		InboundMissingKeyAction: maildir.InboundActionTempFail,
+		DNSResolver:             dns,
+		Now:                     clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("new maildir service: %v", err)
+	}
+	return svc
+}
+
+func TestSuspensionBlocksEveryPathWithNoSelfReactivation(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	accountID := seedAccount(t, store, "susp", true, true)
+	mb, created, err := svc.ActivateMailbox(ctx, accountID, "alice")
+	if err != nil || !created {
+		t.Fatalf("activate mailbox: %v created=%v", err, created)
+	}
+	keyArmor := newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)
+	if _, err := svc.RegisterPublicKey(ctx, accountID, keyArmor); err != nil {
+		t.Fatalf("register pgp key: %v", err)
+	}
+	ap, err := svc.CreateAppPassword(ctx, accountID, "Thunderbird")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("suspend account: %v", err)
+	}
+
+	if _, _, err := svc.ActivateMailbox(ctx, accountID, "alice"); !errors.Is(err, maildir.ErrAccountSuspended) {
+		t.Fatalf("suspended ActivateMailbox got %v, want ErrAccountSuspended", err)
+	}
+	freshSuspID := seedAccount(t, store, "freshsusp", true, false)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() WHERE id = $1`, freshSuspID); err != nil {
+		t.Fatalf("suspend fresh account: %v", err)
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, freshSuspID, "fresh-susp"); !errors.Is(err, maildir.ErrAccountSuspended) {
+		t.Fatalf("fresh suspended ActivateMailbox got %v, want ErrAccountSuspended", err)
+	}
+	if _, err := svc.GetMailbox(ctx, accountID); !errors.Is(err, maildir.ErrAccountSuspended) {
+		t.Fatalf("suspended GetMailbox got %v, want ErrAccountSuspended", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, mb.OIDCSub); !errors.Is(err, maildir.ErrAccountSuspended) {
+		t.Fatalf("suspended LookupDirectoryBySubject got %v, want ErrAccountSuspended", err)
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, mb.PrimaryAddress); !errors.Is(err, maildir.ErrAccountSuspended) {
+		t.Fatalf("suspended LookupDirectoryByRecipient got %v, want ErrAccountSuspended", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("suspended VerifyAppPassword got %v, want ErrAppPasswordInvalid", err)
+	}
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("alice")); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("suspended LookupWKDKey got %v, want ErrNotFound", err)
+	}
+	hookOut, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: []maildir.MTAHookAddress{{Address: "outside@partner.test"}}},
+	})
+	if err != nil || hookOut.Action != "reject" {
+		t.Fatalf("suspended outbound hook = %+v err=%v, want reject", hookOut, err)
+	}
+	hookIn, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: "outside@partner.test"}, To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+	})
+	if err != nil || hookIn.Action != "reject" {
+		t.Fatalf("suspended inbound hook = %+v err=%v, want reject", hookIn, err)
+	}
+}
+
+func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	aliceID := seedAccount(t, store, "alice", true, false)
+	bobID := seedAccount(t, store, "bob", true, false)
+	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "alice-gate")
+	if err != nil {
+		t.Fatalf("activate alice: %v", err)
+	}
+	bob, _, err := svc.ActivateMailbox(ctx, bobID, "bob-gate")
+	if err != nil {
+		t.Fatalf("activate bob: %v", err)
+	}
+
+	inResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}}},
+	})
+	if err != nil || inResp.Action != "reject" || inResp.Response == nil || inResp.Response.Status != 451 || inResp.Response.Enhanced != "4.7.1" {
+		t.Fatalf("external inbound without key got %+v err=%v, want 451 4.7.1 reject", inResp, err)
+	}
+
+	localResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context: maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{
+			From: &maildir.MTAHookAddress{Address: alice.PrimaryAddress},
+			To:   []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}},
+		},
+	})
+	if err != nil || localResp.Action != "reject" || localResp.Response == nil || localResp.Response.Status != 451 {
+		t.Fatalf("authenticated local-to-local without recipient key got %+v err=%v, want 451 reject", localResp, err)
+	}
+
+	shortKey := newTestPGPKey(t, clock.Now().Add(-time.Minute), 2*time.Hour)
+	if _, err := svc.RegisterPublicKey(ctx, bobID, shortKey); err != nil {
+		t.Fatalf("register bob key: %v", err)
+	}
+
+	okLocal, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context: maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{
+			From: &maildir.MTAHookAddress{Address: alice.PrimaryAddress},
+			To:   []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}},
+		},
+		Message: &maildir.MTAHookMessage{Size: 4096},
+	})
+	if err != nil || okLocal.Action != "accept" {
+		t.Fatalf("free local-to-local with active key got %+v err=%v, want accept", okLocal, err)
+	}
+
+	freeExt, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context: maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{
+			From: &maildir.MTAHookAddress{Address: alice.PrimaryAddress},
+			To:   []maildir.MTAHookAddress{{Address: "outside@partner.test"}},
+		},
+	})
+	if err != nil || freeExt.Action != "reject" {
+		t.Fatalf("free external outbound got %+v err=%v, want reject", freeExt, err)
+	}
+
+	spoofResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context: maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{
+			From: &maildir.MTAHookAddress{Address: bob.PrimaryAddress},
+			To:   []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}},
+		},
+	})
+	if err != nil || spoofResp.Action != "reject" {
+		t.Fatalf("spoofed envelope.from got %+v err=%v, want reject", spoofResp, err)
+	}
+
+	clock.Advance(3 * time.Hour)
+	expiredResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}}},
+	})
+	if err != nil || expiredResp.Action != "reject" || expiredResp.Response == nil || expiredResp.Response.Status != 451 {
+		t.Fatalf("expired recipient key got %+v err=%v, want 451 reject", expiredResp, err)
+	}
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("bob-gate")); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("expired key WKD got %v, want ErrNotFound", err)
+	}
+}
+
+func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	paidID := seedAccount(t, store, "paidburst", true, true)
+	mb, _, err := svc.ActivateMailbox(ctx, paidID, "burst-sender")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+
+	recipients := make([]maildir.MTAHookAddress, 21)
+	for i := range recipients {
+		recipients[i] = maildir.MTAHookAddress{Address: fmt.Sprintf("ext%d@partner.test", i)}
+	}
+	resp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: recipients},
+		Message:  &maildir.MTAHookMessage{Size: 1024},
+	})
+	if err != nil || resp.Action != "reject" {
+		t.Fatalf("21-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
+	}
+
+	subsequent, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: []maildir.MTAHookAddress{{Address: "one@partner.test"}}},
+	})
+	if err != nil || subsequent.Action != "reject" {
+		t.Fatalf("subsequent send after burst pause got %+v err=%v, want reject", subsequent, err)
+	}
+	alerts, err := svc.ListOperatorAlerts(ctx, mb.ID)
+	if err != nil || len(alerts) != 1 || alerts[0].Code != "burst_rate_exceeded" {
+		t.Fatalf("operator alerts = %+v err=%v, want 1 burst_rate_exceeded alert", alerts, err)
+	}
+
+	delayedID := seedAccount(t, store, "delayedbounce", true, true)
+	mb2, _, err := svc.ActivateMailbox(ctx, delayedID, "delayed-sender")
+	if err != nil {
+		t.Fatalf("activate mb2: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		res, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{
+			MailboxID:      mb2.ID,
+			EventType:      maildir.EventBounceHard,
+			RecipientCount: 1,
+		})
+		if err != nil || res.OutboundPaused {
+			t.Fatalf("bounce %d should not pause yet: %+v err=%v", i+1, res, err)
+		}
+	}
+	res5, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{
+		MailboxID:      mb2.ID,
+		EventType:      maildir.EventBounceHard,
+		RecipientCount: 1,
+	})
+	if err != nil || !res5.OutboundPaused || res5.PauseReason != "hard_bounce_threshold_exceeded" {
+		t.Fatalf("5th delayed hard bounce should trigger absolute ceiling pause: %+v err=%v", res5, err)
+	}
+
+	compID := seedAccount(t, store, "complaint", true, true)
+	mb3, _, err := svc.ActivateMailbox(ctx, compID, "complaint-sender")
+	if err != nil {
+		t.Fatalf("activate mb3: %v", err)
+	}
+	resComp, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{
+		Subject:        mb3.OIDCSub,
+		EventType:      maildir.EventComplaint,
+		RecipientCount: 2,
+	})
+	if err != nil || !resComp.OutboundPaused || resComp.PauseReason != "complaint_threshold_exceeded" {
+		t.Fatalf("2 complaints should pause: %+v err=%v", resComp, err)
+	}
+}
+
+func TestOverflowSafeQuotaAndFeedbackValidation(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	accountID := seedAccount(t, store, "overflow", true, false)
+	mb, _, err := svc.ActivateMailbox(ctx, accountID, "overflow-box")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_mail_mailboxes SET used_bytes = $2 WHERE id = $1`, mb.ID, int64(512*1024)); err != nil {
+		t.Fatalf("set used_bytes: %v", err)
+	}
+
+	maxResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+		Message:  &maildir.MTAHookMessage{Size: math.MaxInt64},
+	})
+	if err != nil || maxResp.Action != "reject" || maxResp.Response == nil || maxResp.Response.Status != 552 {
+		t.Fatalf("MaxInt64 message size got %+v err=%v, want 552 reject", maxResp, err)
+	}
+
+	negResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+		Message:  &maildir.MTAHookMessage{Size: -5},
+	})
+	if err != nil || negResp.Action != "reject" {
+		t.Fatalf("negative message size got %+v err=%v, want reject", negResp, err)
+	}
+
+	if _, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{
+		MailboxID:      mb.ID,
+		EventType:      maildir.EventBounceHard,
+		RecipientCount: math.MaxInt32 + 1,
+	}); !errors.Is(err, maildir.ErrInvalidInput) {
+		t.Fatalf("oversized recipientCount got %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestConcurrencyRacesAntiSquattingIDORAndAppPasswordLifecycle(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+
+	aliceID := seedAccount(t, store, "race-a", true, true)
+	bobID := seedAccount(t, store, "race-b", true, true)
+	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "race-alice")
+	if err != nil {
+		t.Fatalf("activate alice: %v", err)
+	}
+	_, _, err = svc.ActivateMailbox(ctx, bobID, "race-bob")
+	if err != nil {
+		t.Fatalf("activate bob: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, aliceID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register alice key: %v", err)
+	}
+
+	var winners atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		owner := aliceID
+		if i%2 == 1 {
+			owner = bobID
+		}
+		go func(id string) {
+			defer wg.Done()
+			if _, err := svc.ClaimAlias(ctx, id, "contested-alias", "mail.example.test"); err == nil {
+				winners.Add(1)
+			}
+		}(owner)
+	}
+	wg.Wait()
+	if winners.Load() != 1 {
+		t.Fatalf("alias race winners = %d, want 1", winners.Load())
+	}
+
+	squatterClaim, err := svc.ClaimCustomDomain(ctx, bobID, "brand.example.test")
+	if err != nil {
+		t.Fatalf("bob pending claim: %v", err)
+	}
+	realOwnerClaim, err := svc.ClaimCustomDomain(ctx, aliceID, "brand.example.test")
+	if err != nil {
+		t.Fatalf("alice pending claim should not be blocked by bob's pending claim: %v", err)
+	}
+	dns.Set("_sesame-verify.brand.example.test", realOwnerClaim.TXTValue)
+	verifiedDomain, err := svc.VerifyCustomDomain(ctx, aliceID, realOwnerClaim.ID)
+	if err != nil || verifiedDomain.Status != maildir.DomainStatusVerified {
+		t.Fatalf("alice verify custom domain: %+v err=%v", verifiedDomain, err)
+	}
+	if _, err := svc.ClaimCustomDomain(ctx, bobID, "brand.example.test"); !errors.Is(err, maildir.ErrConflict) {
+		t.Fatalf("bob claiming verified domain got %v, want ErrConflict", err)
+	}
+	if _, err := svc.VerifyCustomDomain(ctx, bobID, squatterClaim.ID); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("bob's stale pending claim should be removed after alice verified, got %v", err)
+	}
+
+	customAlias, err := svc.ClaimAlias(ctx, aliceID, "hello", "brand.example.test")
+	if err != nil {
+		t.Fatalf("claim custom domain alias: %v", err)
+	}
+
+	if err := svc.DisableAlias(ctx, bobID, customAlias.ID); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("bob disabling alice alias got %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteCustomDomain(ctx, bobID, verifiedDomain.ID); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("bob deleting alice domain got %v, want ErrNotFound", err)
+	}
+
+	ap, err := svc.CreateAppPassword(ctx, aliceID, "Apple Mail")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+	if err := svc.RevokeAppPassword(ctx, bobID, ap.ID); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("bob revoking alice app password got %v, want ErrNotFound", err)
+	}
+	rec, err := svc.VerifyAppPassword(ctx, alice.PrimaryAddress, ap.Secret)
+	if err != nil || rec.Subject != alice.OIDCSub {
+		t.Fatalf("verify valid app password: %+v err=%v", rec, err)
+	}
+	if err := svc.DisableAlias(ctx, aliceID, customAlias.ID); err != nil {
+		t.Fatalf("alice disable alias: %v", err)
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, customAlias.Address); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("disabled alias recipient lookup got %v, want ErrNotFound", err)
+	}
+	if _, err := svc.LookupWKDKey(ctx, "brand.example.test", customAlias.WKDHash); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("disabled alias WKD got %v, want ErrNotFound", err)
+	}
+
+	if err := svc.RevokeAppPassword(ctx, aliceID, ap.ID); err != nil {
+		t.Fatalf("revoke app password: %v", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, alice.PrimaryAddress, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("revoked app password should fail, got %v", err)
+	}
+
+	ap2, err := svc.CreateAppPassword(ctx, aliceID, "FairEmail")
+	if err != nil {
+		t.Fatalf("create ap2: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("bump security_generation: %v", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, alice.PrimaryAddress, ap2.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("app password after password change (security_generation bump) must fail, got %v", err)
+	}
+}
+
+func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+
+	aliceID := seedAccount(t, store, "hard-a", true, true)
+	bobID := seedAccount(t, store, "hard-b", true, true)
+	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "hard-alice")
+	if err != nil {
+		t.Fatalf("activate alice: %v", err)
+	}
+	_, _, err = svc.ActivateMailbox(ctx, bobID, "hard-bob")
+	if err != nil {
+		t.Fatalf("activate bob: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, aliceID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	ap, err := svc.CreateAppPassword(ctx, aliceID, "IMAP")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+
+	claim, err := svc.ClaimCustomDomain(ctx, aliceID, "corp.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.corp.example.test", claim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, aliceID, claim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	corpAlias, err := svc.ClaimAlias(ctx, aliceID, "ceo", "corp.example.test")
+	if err != nil {
+		t.Fatalf("claim corp alias: %v", err)
+	}
+
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_mail_custom_domains SET status = 'suspended' WHERE id = $1`, claim.ID); err != nil {
+		t.Fatalf("suspend custom domain: %v", err)
+	}
+
+	if err := svc.DeleteCustomDomain(ctx, aliceID, claim.ID); !errors.Is(err, maildir.ErrConflict) {
+		t.Fatalf("deleting suspended custom domain must fail with ErrConflict, got %v", err)
+	}
+	if _, err := svc.ClaimCustomDomain(ctx, bobID, "corp.example.test"); !errors.Is(err, maildir.ErrConflict) {
+		t.Fatalf("bob claiming suspended custom domain must fail with ErrConflict, got %v", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, corpAlias.Address); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("subject lookup via suspended custom domain alias got %v, want ErrNotFound", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, corpAlias.Address, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("app password login via suspended custom domain alias got %v, want ErrAppPasswordInvalid", err)
+	}
+	suspFromResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "MAIL", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: corpAlias.Address}},
+	})
+	if err != nil || suspFromResp.Action != "reject" {
+		t.Fatalf("MAIL FROM on suspended custom domain got %+v err=%v, want reject", suspFromResp, err)
+	}
+
+	nullFromResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: ""}, To: []maildir.MTAHookAddress{{Address: "outside@partner.test"}}},
+	})
+	if err != nil || nullFromResp.Action != "reject" {
+		t.Fatalf("authenticated null MAIL FROM:<> got %+v err=%v, want reject", nullFromResp, err)
+	}
+
+	unknownStageResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context: maildir.MTAHookContext{Stage: ""},
+	})
+	if err != nil || unknownStageResp.Action != "reject" {
+		t.Fatalf("empty stage must fail closed, got %+v err=%v", unknownStageResp, err)
+	}
+
+	ghostLocalResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: alice.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: alice.PrimaryAddress}, To: []maildir.MTAHookAddress{{Address: "nobody@mail.example.test"}}},
+	})
+	if err != nil || ghostLocalResp.Action != "reject" || ghostLocalResp.Response == nil || ghostLocalResp.Response.Enhanced != "5.1.1" {
+		t.Fatalf("non-existent local hosted domain recipient got %+v err=%v, want 5.1.1 reject", ghostLocalResp, err)
+	}
+
+	if _, err := svc.ClaimCustomDomain(ctx, aliceID, "sub.mail.example.test"); !errors.Is(err, maildir.ErrInvalidDomain) {
+		t.Fatalf("subdomain of system domain must be rejected, got %v", err)
+	}
+
+	limitSvc, err := maildir.New(store.DB(), maildir.Config{
+		PrimaryDomain:    "mail.example.test",
+		OIDCClientID:     "sesame-mail",
+		SubjectPepper:    []byte("fictional-maildir-subject-pepper-32bytes!"),
+		MaxCustomDomains: 2,
+		PendingDomainTTL: time.Hour,
+		DNSResolver:      dns,
+		Now:              clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("new limitSvc: %v", err)
+	}
+	limUserID := seedAccount(t, store, "domlim", true, true)
+	if _, _, err := limitSvc.ActivateMailbox(ctx, limUserID, "domlim-box"); err != nil {
+		t.Fatalf("activate domlim: %v", err)
+	}
+	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "first-lim.example.test"); err != nil {
+		t.Fatalf("claim first: %v", err)
+	}
+	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "second-lim.example.test"); err != nil {
+		t.Fatalf("claim second: %v", err)
+	}
+	clock.Advance(2 * time.Hour)
+	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "third-lim.example.test"); err != nil {
+		t.Fatalf("claim third after expiry: %v", err)
+	}
+	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "fourth-lim.example.test"); err != nil {
+		t.Fatalf("claim fourth after expiry: %v", err)
+	}
+	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "first-lim.example.test"); !errors.Is(err, maildir.ErrLimitReached) {
+		t.Fatalf("resurrecting expired pending domain past MaxCustomDomains must fail with ErrLimitReached, got %v", err)
+	}
+}

@@ -626,6 +626,8 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		DELETE FROM sesame_oidc_auth_requests WHERE expires_at <= NOW();
 		DELETE FROM sesame_oidc_refresh_tokens WHERE expires_at <= NOW() OR absolute_expires_at <= NOW();
 		DELETE FROM sesame_oidc_access_tokens WHERE expires_at <= NOW();
+		DELETE FROM sesame_mail_custom_domains WHERE status = 'pending_dns' AND expires_at <= NOW();
+		DELETE FROM sesame_mail_outbound_events WHERE occurred_at <= NOW() - INTERVAL '30 days';
 	`); err != nil {
 		return err
 	}

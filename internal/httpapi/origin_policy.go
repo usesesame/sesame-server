@@ -23,6 +23,8 @@ const (
 	audienceReleasePipeline
 	audienceBillingProvider
 	audienceOIDCProvider
+	audienceMailAPI
+	audienceMailInternal
 )
 
 type routePolicy struct {
@@ -49,7 +51,7 @@ func newRouteRegistry() *routeRegistry {
 }
 
 var audienceSeverity = []routeAudience{
-	audienceAdminConsole, audienceDesktopClient, audienceBillingProvider, audienceWebsiteSession, audienceReleasePipeline, audienceOIDCProvider, audiencePublicMetadata,
+	audienceAdminConsole, audienceMailInternal, audienceDesktopClient, audienceBillingProvider, audienceMailAPI, audienceWebsiteSession, audienceReleasePipeline, audienceOIDCProvider, audiencePublicMetadata,
 }
 
 func strictestAudience(policies []routePolicy) routeAudience {
@@ -106,8 +108,19 @@ func (a *api) preflightFor(policy routePolicy) http.HandlerFunc {
 		case policy.audience == audienceAdminConsole && (expected == "" || origin != expected):
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
 			return
-		case (policy.audience == audienceDesktopClient || policy.audience == audienceBillingProvider) && origin != "":
+		case (policy.audience == audienceDesktopClient || policy.audience == audienceBillingProvider || policy.audience == audienceMailInternal) && origin != "":
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
+			return
+		case policy.audience == audienceMailAPI:
+			if origin != "" && origin != expected && (a.config.MailOrigin == "" || origin != a.config.MailOrigin) {
+				writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
+				return
+			}
+			a.writeCORSHeaders(response, request, policy.audience)
+			response.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			response.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Sesame-CSRF")
+			response.Header().Set("Access-Control-Max-Age", "600")
+			response.WriteHeader(http.StatusNoContent)
 			return
 		case origin != "" && origin != expected:
 			writeError(response, http.StatusForbidden, "origin_not_allowed", "This origin is not allowed.")
@@ -168,7 +181,7 @@ func (a *api) expectedOrigin(audience routeAudience) string {
 	switch audience {
 	case audienceAdminConsole:
 		return a.config.AdminOrigin
-	case audienceBillingProvider, audienceOIDCProvider:
+	case audienceBillingProvider, audienceOIDCProvider, audienceMailInternal:
 		return ""
 	}
 	return a.config.AllowedOrigin
@@ -188,6 +201,10 @@ func (a *api) writeCORSHeaders(response http.ResponseWriter, request *http.Reque
 		response.Header().Set("Access-Control-Allow-Credentials", "true")
 		response.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
 		response.Header().Set("Vary", "Origin")
+	} else if audience == audienceMailAPI && origin != "" && a.config.MailOrigin != "" && origin == a.config.MailOrigin {
+		response.Header().Set("Access-Control-Allow-Origin", origin)
+		response.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
+		response.Header().Set("Vary", "Origin")
 	} else if publicSiteRead {
 		// Deliberately without Access-Control-Allow-Credentials: public-site reads are anonymous.
 		response.Header().Set("Access-Control-Allow-Origin", origin)
@@ -201,6 +218,34 @@ func (a *api) enforce(response http.ResponseWriter, request *http.Request, polic
 	origin := request.Header.Get("Origin")
 	expected := a.expectedOrigin(audience)
 	a.writeCORSHeaders(response, request, audience)
+
+	if audience == audienceMailInternal {
+		if origin != "" {
+			writeError(response, http.StatusForbidden, "origin_not_allowed", "This endpoint is not available from a browser.")
+			return false
+		}
+		return true
+	}
+	if audience == audienceMailAPI {
+		hasAuthHeader := strings.TrimSpace(request.Header.Get("Authorization")) != ""
+		if hasAuthHeader {
+			allowedMailOrigin := origin == "" || origin == expected || (a.config.MailOrigin != "" && origin == a.config.MailOrigin)
+			if !allowedMailOrigin {
+				writeError(response, http.StatusForbidden, "origin_not_allowed", "This request origin is not allowed.")
+				return false
+			}
+			return true
+		}
+		if expected == "" || origin != expected {
+			writeError(response, http.StatusForbidden, "origin_not_allowed", "This request origin is not allowed.")
+			return false
+		}
+		if isUnsafeMethod(request.Method) && !a.validCSRF(request) {
+			writeError(response, http.StatusForbidden, "invalid_csrf", "Refresh the Sesame website and try again.")
+			return false
+		}
+		return true
+	}
 
 	if isUnsafeMethod(request.Method) {
 		switch audience {
