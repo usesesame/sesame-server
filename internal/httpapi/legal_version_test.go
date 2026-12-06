@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const publishedLegalVersion = "2026-12-03"
+const publishedLegalVersion = "2026-12-06"
 
 func TestTheServerRecordsThePublishedPolicyVersion(t *testing.T) {
 	if termsVersion != publishedLegalVersion || privacyVersion != publishedLegalVersion {
@@ -17,7 +17,7 @@ func TestTheServerRecordsThePublishedPolicyVersion(t *testing.T) {
 func TestRegistrationRecordsOnlyThePublishedPolicyVersion(t *testing.T) {
 	store := &enumerationStoreStub{}
 	handler := newEnumerationAPI(store, &recordingEmailSender{}, "public")
-	for index, version := range []string{"2026-08-18", "2026-09-14", ""} {
+	for index, version := range []string{"2026-08-18", "2026-09-14", "2026-12-03", ""} {
 		body := fmt.Sprintf(`{"email":"legal-old-%d@example.invalid","password":%q,"termsAccepted":true,"termsVersion":%q,"privacyAcknowledged":true,"privacyVersion":%q}`,
 			index, enumerationPassword, version, version)
 		response := registerRequest(handler, fmt.Sprintf("10.250.9.%d:40000", index+1), body)
