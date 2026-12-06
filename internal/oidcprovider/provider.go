@@ -29,6 +29,7 @@ const (
 	PathIntrospect = "/oauth/introspect"
 	PathRevoke     = "/oauth/revoke"
 	PathKeys       = "/oauth/keys"
+	PathEndSession = "/oauth/end_session"
 )
 
 type Provider struct {
@@ -51,13 +52,14 @@ func New(cfg Config) (*Provider, error) {
 		clients: clients,
 	}
 	opConfig := &op.Config{
-		CryptoKey:               cfg.CryptoKey,
-		CodeMethodS256:          true,
-		AuthMethodPost:          false,
-		AuthMethodPrivateKeyJWT: false,
-		GrantTypeRefreshToken:   true,
-		SupportedScopes:         []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts},
-		SupportedClaims:         []string{"sub", "email", "email_verified", "entitlements"},
+		CryptoKey:                cfg.CryptoKey,
+		DefaultLogoutRedirectURI: cfg.DefaultLogoutRedirectURL,
+		CodeMethodS256:           true,
+		AuthMethodPost:           false,
+		AuthMethodPrivateKeyJWT:  false,
+		GrantTypeRefreshToken:    true,
+		SupportedScopes:          []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts},
+		SupportedClaims:          []string{"sub", "email", "email_verified", "entitlements"},
 	}
 	opts := []op.Option{
 		op.WithCORSOptions(nil),
@@ -67,11 +69,12 @@ func New(cfg Config) (*Provider, error) {
 			op.NewEndpoint(strings.TrimPrefix(PathGrant, "/")),
 			op.NewEndpoint(strings.TrimPrefix(PathUserInfo, "/")),
 			op.NewEndpoint(strings.TrimPrefix(PathRevoke, "/")),
-			op.NewEndpoint("oauth/end_session"),
+			op.NewEndpoint(strings.TrimPrefix(PathEndSession, "/")),
 			op.NewEndpoint(strings.TrimPrefix(PathKeys, "/")),
 		),
 		op.WithCustomIntrospectionEndpoint(op.NewEndpoint(strings.TrimPrefix(PathIntrospect, "/"))),
 		op.WithAccessTokenVerifierOpts(op.WithSupportedAccessTokenSigningAlgorithms(string(jose.EdDSA))),
+		op.WithIDTokenHintVerifierOpts(op.WithSupportedIDTokenHintSigningAlgorithms(string(jose.EdDSA))),
 	}
 	if cfg.AllowInsecureLoopback {
 		opts = append(opts, op.WithAllowInsecure())
@@ -106,6 +109,7 @@ func (p *Provider) serveDiscovery(w http.ResponseWriter) {
 		"userinfo_endpoint":                     p.config.Issuer + PathUserInfo,
 		"introspection_endpoint":                p.config.Issuer + PathIntrospect,
 		"revocation_endpoint":                   p.config.Issuer + PathRevoke,
+		"end_session_endpoint":                  p.config.Issuer + PathEndSession,
 		"jwks_uri":                              p.config.Issuer + PathKeys,
 		"scopes_supported":                      []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts},
 		"response_types_supported":              []string{string(oidc.ResponseTypeCode)},
@@ -587,6 +591,44 @@ func (s *storageAdapter) TokenRequestByRefreshToken(ctx context.Context, refresh
 
 func (s *storageAdapter) TerminateSession(_ context.Context, _ string, _ string) error {
 	return nil
+}
+
+type browserSessionKey struct{}
+
+type browserSession struct {
+	accountID string
+	end       func(context.Context) error
+}
+
+func WithBrowserSession(ctx context.Context, accountID string, end func(context.Context) error) context.Context {
+	if accountID == "" || end == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, browserSessionKey{}, browserSession{accountID: accountID, end: end})
+}
+
+func (s *storageAdapter) TerminateSessionFromRequest(ctx context.Context, request *op.EndSessionRequest) (string, error) {
+	if request == nil {
+		return "", oidc.ErrInvalidRequest()
+	}
+	if request.UserID == "" || request.ClientID == "" || request.IDTokenHintClaims == nil {
+		return request.RedirectURI, nil
+	}
+	if _, known := s.clients[request.ClientID]; !known {
+		return request.RedirectURI, nil
+	}
+	session, ok := ctx.Value(browserSessionKey{}).(browserSession)
+	if !ok {
+		return request.RedirectURI, nil
+	}
+	expected := PairwiseSubject(s.config.SubjectPepper, request.ClientID, session.accountID)
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(request.UserID)) != 1 {
+		return request.RedirectURI, nil
+	}
+	if err := session.end(ctx); err != nil {
+		return "", err
+	}
+	return request.RedirectURI, nil
 }
 
 func (s *storageAdapter) RevokeToken(ctx context.Context, tokenOrTokenID string, userID string, clientID string) *oidc.Error {

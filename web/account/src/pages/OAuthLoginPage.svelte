@@ -1,0 +1,185 @@
+<script lang="ts">
+  import { requestEmailVerification, signOut, type Account, type AuthState } from '../lib/auth'
+  import {
+    approveOIDCRequest,
+    describeOIDCScope,
+    formatOIDCClientName,
+    getOIDCRequest,
+    isValidOIDCRequestId,
+    type OIDCAuthRequest,
+  } from '../lib/oidc'
+  import Icon from '../lib/Icon.svelte'
+  import Notice from '../lib/Notice.svelte'
+
+  export let account: Account | null = null
+  export let authState: AuthState = { state: 'loading' }
+  export let requestId = ''
+  export let onSignedOut: () => void = () => {}
+
+  let loadingRequest = false
+  let loadedForId = ''
+  let oidcRequest: OIDCAuthRequest | null = null
+  let error = ''
+  let approving = false
+  let resending = false
+  let verificationSent = false
+  let switching = false
+
+  $: validId = isValidOIDCRequestId(requestId)
+  $: nextPath = validId ? `/oauth/login?id=${encodeURIComponent(requestId)}` : ''
+  $: loginHref = nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'
+  $: registerHref = nextPath ? `/register?next=${encodeURIComponent(nextPath)}` : '/register'
+  $: appName = oidcRequest ? formatOIDCClientName(oidcRequest.clientId) : 'Sesame'
+
+  $: if (validId && authState.state === 'authenticated' && account?.emailVerified && loadedForId !== requestId) {
+    loadedForId = requestId
+    void loadRequest(requestId)
+  }
+
+  async function loadRequest(id: string) {
+    loadingRequest = true
+    error = ''
+    try {
+      oidcRequest = await getOIDCRequest(id)
+    } catch (reason) {
+      oidcRequest = null
+      error = reason instanceof Error ? reason.message : 'This sign-in request is invalid or expired.'
+    } finally {
+      loadingRequest = false
+    }
+  }
+
+  async function approve() {
+    if (!oidcRequest) return
+    approving = true
+    error = ''
+    try {
+      const redirectUrl = await approveOIDCRequest(oidcRequest.requestId)
+      window.location.assign(redirectUrl)
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : 'Could not complete sign-in.'
+      approving = false
+    }
+  }
+
+  async function resendVerification() {
+    resending = true
+    error = ''
+    try {
+      await requestEmailVerification()
+      verificationSent = true
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : 'Could not send a verification email right now.'
+    } finally {
+      resending = false
+    }
+  }
+
+  async function switchAccount() {
+    switching = true
+    error = ''
+    try {
+      await signOut()
+      onSignedOut()
+      window.location.assign(loginHref)
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : 'Sign out is temporarily unavailable.'
+      switching = false
+    }
+  }
+</script>
+
+<section class="auth-page">
+  <div class="auth-column">
+    <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+
+    {#if !validId}
+      <h1>Sign-in link expired</h1>
+      <div class="auth-form">
+        <p>This app sign-in request is missing or invalid. Start sign-in again from the Sesame app.</p>
+        <a class="button" href="/account">Open account</a>
+      </div>
+    {:else if authState.state === 'loading'}
+      <h1>Continue with Sesame</h1>
+      <div class="auth-form">
+        <p class="auth-loading"><span class="auth-spinner" aria-hidden="true"></span>Checking your Sesame session…</p>
+      </div>
+    {:else if !account}
+      <h1>Continue with Sesame</h1>
+      <p class="auth-lede">Sign in or create a Sesame account to finish signing in.</p>
+      <div class="auth-form">
+        <a class="button auth-submit" href={loginHref}>Sign in</a>
+        <a class="button button-secondary" href={registerHref}>Create account</a>
+      </div>
+    {:else if !account.emailVerified}
+      <h1>Verify your email first</h1>
+      <p class="auth-lede">Signed in as {account.email}.</p>
+      <div class="auth-form">
+        <p>Verify your email address before signing in to Sesame apps.</p>
+        {#if verificationSent}
+          <Notice title="A fresh verification link is on its way to your email." role="status" />
+        {/if}
+        {#if error}
+          <p class="inline-notice inline-danger form-error" role="alert"><Icon name="error" size={15} />{error}</p>
+        {/if}
+        <button class="button auth-submit" type="button" disabled={resending} on:click={() => void resendVerification()}>
+          {resending ? 'Sending link…' : 'Resend verification email'}
+        </button>
+        <button class="button button-soft" type="button" disabled={switching} on:click={() => void switchAccount()}>
+          Use a different account
+        </button>
+      </div>
+    {:else if loadingRequest}
+      <h1>Continue with Sesame</h1>
+      <div class="auth-form">
+        <p class="auth-loading"><span class="auth-spinner" aria-hidden="true"></span>Loading sign-in details…</p>
+      </div>
+    {:else if oidcRequest}
+      <h1>Continue to {appName}</h1>
+      <p class="auth-lede">Signed in as {account.email}.</p>
+      <div class="auth-form">
+        <p>{appName} will be allowed to:</p>
+        <ul class="oauth-scope-list">
+          {#each oidcRequest.scopes as scope (scope)}
+            <li><Icon name="check" size={14} /><span>{describeOIDCScope(scope)}</span></li>
+          {/each}
+        </ul>
+        {#if error}
+          <p class="inline-notice inline-danger form-error" role="alert"><Icon name="error" size={15} />{error}</p>
+        {/if}
+        <button class="button auth-submit" type="button" disabled={approving} aria-busy={approving} on:click={() => void approve()}>
+          {#if approving}<span class="spin" aria-hidden="true"><Icon name="spin" /></span>{/if}
+          {approving ? `Opening ${appName}…` : `Continue to ${appName}`}
+        </button>
+        <button class="button button-soft" type="button" disabled={approving || switching} on:click={() => void switchAccount()}>
+          Use a different account
+        </button>
+      </div>
+    {:else}
+      <h1>Sign-in request expired</h1>
+      <div class="auth-form">
+        <p class="inline-notice inline-danger form-error" role="alert"><Icon name="error" size={15} />{error || 'This sign-in request is invalid or expired.'}</p>
+        <a class="button button-secondary" href="/account">Open account</a>
+      </div>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .oauth-scope-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .oauth-scope-list li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.92rem;
+    color: var(--text-2);
+  }
+</style>

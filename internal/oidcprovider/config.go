@@ -60,17 +60,18 @@ type ClientConfig struct {
 }
 
 type Config struct {
-	Issuer                string
-	LoginBaseURL          string
-	SigningKey            ed25519.PrivateKey
-	SigningKeyID          string
-	SubjectPepper         []byte
-	CryptoKey             [32]byte
-	AllowInsecureLoopback bool
-	Clients               []ClientConfig
-	Backend               Backend
-	AuthRequestTTL        time.Duration
-	Now                   func() time.Time
+	Issuer                   string
+	LoginBaseURL             string
+	DefaultLogoutRedirectURL string
+	SigningKey               ed25519.PrivateKey
+	SigningKeyID             string
+	SubjectPepper            []byte
+	CryptoKey                [32]byte
+	AllowInsecureLoopback    bool
+	Clients                  []ClientConfig
+	Backend                  Backend
+	AuthRequestTTL           time.Duration
+	Now                      func() time.Time
 }
 
 func (c *Config) validateAndNormalize() error {
@@ -90,6 +91,18 @@ func (c *Config) validateAndNormalize() error {
 		return ErrInvalidConfig
 	}
 	c.LoginBaseURL = strings.TrimRight(loginBase, "/")
+	if strings.TrimSpace(c.DefaultLogoutRedirectURL) == "" {
+		parsedLogin, parseErr := url.Parse(c.LoginBaseURL)
+		if parseErr != nil {
+			return ErrInvalidConfig
+		}
+		c.DefaultLogoutRedirectURL = parsedLogin.Scheme + "://" + parsedLogin.Host + "/login"
+	}
+	logoutRedirect, err := validateAbsoluteURL(c.DefaultLogoutRedirectURL, c.AllowInsecureLoopback, true)
+	if err != nil {
+		return ErrInvalidConfig
+	}
+	c.DefaultLogoutRedirectURL = logoutRedirect
 	if len(c.SigningKey) != ed25519.PrivateKeySize || strings.TrimSpace(c.SigningKeyID) == "" {
 		return ErrInvalidConfig
 	}

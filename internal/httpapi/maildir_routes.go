@@ -22,7 +22,14 @@ const (
 	minMailInternalSecretLen = 32
 	maxMailPGPBodyBytes      = 96 * 1024
 	maxMTAHookBodyBytes      = 64 * 1024
+	maxMailPreferencesBytes  = 1024
 )
+
+type mailPreferencesRequest struct {
+	RemoteImages *string `json:"remoteImages"`
+	SummaryCards *bool   `json:"summaryCards"`
+	Version      *int64  `json:"version"`
+}
 
 type mailActivateRequest struct {
 	LocalPart string `json:"localPart"`
@@ -65,6 +72,8 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/mailbox", a.mailActivateMailbox)
 	a.mailRoute(mux, mailAPI, "GET /v1/mail/mailbox", a.mailGetMailbox)
 	a.mailRoute(mux, mailAPI, "PUT /v1/mail/pgp-key", a.mailRegisterPGPKey)
+	a.mailRoute(mux, mailAPI, "GET /v1/mail/preferences", a.mailGetPreferences)
+	a.mailRoute(mux, mailAPI, "PUT /v1/mail/preferences", a.mailUpdatePreferences)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/aliases", a.mailClaimAlias)
 	a.mailRoute(mux, mailAPI, "DELETE /v1/mail/aliases/{aliasID}", a.mailDisableAlias)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/domains", a.mailClaimDomain)
@@ -144,6 +153,8 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusForbidden, "paid_mail_plan_required", "A paid Sesame Mail plan is required for this feature.")
 	case errors.Is(err, maildir.ErrNotFound):
 		writeError(response, http.StatusNotFound, "mail_not_found", "The requested mail resource was not found.")
+	case errors.Is(err, maildir.ErrPreferencesChanged):
+		writeError(response, http.StatusConflict, "mail_preferences_changed", "Mail settings changed in another window. Reload them and try again.")
 	case errors.Is(err, maildir.ErrConflict):
 		writeError(response, http.StatusConflict, "mail_conflict", "That mail address or domain is already in use.")
 	case errors.Is(err, maildir.ErrLimitReached):
@@ -221,6 +232,50 @@ func (a *api) mailGetMailbox(response http.ResponseWriter, request *http.Request
 		return
 	}
 	writeJSON(response, http.StatusOK, mb)
+}
+
+func (a *api) mailGetPreferences(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-read", 120, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	prefs, err := a.config.MailDir.GetPreferences(request.Context(), accountID)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, prefs)
+}
+
+func (a *api) mailUpdatePreferences(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-preferences-write", 30, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	var input mailPreferencesRequest
+	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "Mail settings could not be read.", maxMailPreferencesBytes) {
+		return
+	}
+	if input.RemoteImages == nil || input.SummaryCards == nil || input.Version == nil {
+		writeError(response, http.StatusBadRequest, "invalid_mail_request", "Mail settings could not be read.")
+		return
+	}
+	prefs, err := a.config.MailDir.UpdatePreferences(request.Context(), accountID, maildir.Preferences{
+		RemoteImages: *input.RemoteImages,
+		SummaryCards: *input.SummaryCards,
+		Version:      *input.Version,
+	})
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, prefs)
 }
 
 func (a *api) mailRegisterPGPKey(response http.ResponseWriter, request *http.Request) {

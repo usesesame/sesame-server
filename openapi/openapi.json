@@ -6310,6 +6310,80 @@
         "x-sesame-registration-pattern": "/v1/mail/pgp-key"
       }
     },
+    "/v1/mail/preferences": {
+      "get": {
+        "operationId": "getV1MailPreferences",
+        "summary": "GET mail get preferences",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailGetPreferences",
+        "x-sesame-registration-pattern": "/v1/mail/preferences"
+      },
+      "put": {
+        "operationId": "putV1MailPreferences",
+        "summary": "PUT mail update preferences",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailUpdatePreferences",
+        "x-sesame-registration-pattern": "/v1/mail/preferences"
+      }
+    },
     "/v1/plans": {
       "get": {
         "operationId": "getV1Plans",
@@ -7522,5 +7596,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 187
+  "x-sesame-operation-count": 189
 }

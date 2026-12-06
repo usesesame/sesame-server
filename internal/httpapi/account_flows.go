@@ -696,6 +696,9 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"passwordSet":             passwordHash != "",
 		},
 	}
+	if mail, known := a.bootstrapMail(request.Context(), user.ID); known {
+		payload["mail"] = mail
+	}
 	if delivery, known := a.verificationEmailDelivery(request.Context(), user); known {
 		payload["verificationEmail"] = delivery
 	}
@@ -1044,4 +1047,20 @@ func browserLabel(request *http.Request) string {
 		return browser + " on Linux"
 	}
 	return browser
+}
+
+type bootstrapMailState struct {
+	URL        string `json:"url"`
+	HasMailbox bool   `json:"hasMailbox"`
+}
+
+func (a *api) bootstrapMail(ctx context.Context, accountID string) (bootstrapMailState, bool) {
+	if a.config.MailDir == nil || strings.TrimSpace(a.config.MailOrigin) == "" {
+		return bootstrapMailState{}, false
+	}
+	hasMailbox, err := a.config.MailDir.HasMailbox(ctx, accountID)
+	if err != nil {
+		return bootstrapMailState{}, false
+	}
+	return bootstrapMailState{URL: strings.TrimRight(a.config.MailOrigin, "/") + "/", HasMailbox: hasMailbox}, true
 }

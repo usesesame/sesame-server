@@ -58,6 +58,11 @@ function openAt(path: string) {
   return render(App, { initialPath: path.split('#')[0] })
 }
 
+async function signOutFromMenu() {
+  await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+  await fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }))
+}
+
 function sidebar() {
   return within(screen.getByRole('navigation', { name: 'Portal navigation' }))
 }
@@ -75,7 +80,7 @@ test('the sidebar lists every account page and Support, with the unread count on
     [expect.stringMatching(/^Support/), '/support'],
   ])
   expect(await sidebar().findByLabelText('2 unread support replies')).toBeTruthy()
-  expect(await screen.findByText('tester@example.invalid', { selector: '.sidebar-email' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Account menu for tester@example.invalid' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'website.test.invalid' }).getAttribute('href')).toBe('https://website.test.invalid')
 })
 
@@ -166,13 +171,13 @@ test('the scrim closes the phone menu', async () => {
   await waitFor(() => expect(document.activeElement).toBe(menu))
 })
 
-test('Sign out in the sidebar signs out and goes to the start page', async () => {
+test('Sign out in the account menu signs out and goes to the start page', async () => {
   const assign = vi.fn()
   openAt('/account')
   vi.stubGlobal('location', { assign, replace: vi.fn(), search: '', pathname: '/account', hash: '', origin: 'http://localhost', href: 'http://localhost/account' })
   auth.signOut.mockResolvedValue(undefined)
   await screen.findByRole('heading', { level: 1, name: 'Overview' })
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await signOutFromMenu()
   await waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
   expect(auth.signOut).toHaveBeenCalledOnce()
 })
@@ -181,7 +186,7 @@ test('a failed sign out says so beside the button', async () => {
   openAt('/account')
   auth.signOut.mockRejectedValue(new Error('Sign out is temporarily unavailable.'))
   await screen.findByRole('heading', { level: 1, name: 'Overview' })
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await signOutFromMenu()
   expect((await screen.findByRole('alert')).textContent).toBe('Sign out is temporarily unavailable.')
 })
 
@@ -213,4 +218,72 @@ test('each sidebar link has its own hidden icon beside the label', () => {
     return icons[0].innerHTML
   })
   expect(new Set(shapes).size).toBe(links.length)
+})
+
+function bootstrapWithMail(mail: unknown) {
+  auth.getAccountBootstrap.mockResolvedValue({
+    account,
+    deploymentProfile: 'project',
+    access: { betaAccess: true, emailVerified: true, downloadsAllowed: true, licences: [] },
+    licences: [],
+    capabilities: { desktopLinking: true, passkeys: true, browserHelper: false, notifications: true },
+    notificationCounts: { security: 0, support: 0, product: 0 },
+    security: { activeSessions: 1, connectedDesktops: 1, recentAuthenticationAt: '2026-11-01T10:00:00Z', credentialSetupRequired: false },
+    mail,
+  })
+}
+
+test('an account with a mailbox gets Open Sesame Mail in the menu and on Overview', async () => {
+  bootstrapWithMail({ url: 'https://mail.test.invalid/', hasMailbox: true })
+  openAt('/account')
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  const row = (await screen.findByText('Sesame Mail', { selector: 'dt' })).parentElement as HTMLElement
+  expect(within(row).getByText('Mailbox ready')).toBeTruthy()
+  expect(within(row).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('https://mail.test.invalid/')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+  expect(screen.getByRole('menuitem', { name: 'Open Sesame Mail' }).getAttribute('href')).toBe('https://mail.test.invalid/')
+})
+
+test('an account without a mailbox sees Set up on Overview and no Open Sesame Mail', async () => {
+  bootstrapWithMail({ url: 'https://mail.test.invalid/', hasMailbox: false })
+  openAt('/account')
+  const row = (await screen.findByText('Sesame Mail', { selector: 'dt' })).parentElement as HTMLElement
+  expect(within(row).getByRole('link', { name: 'Set up' }).getAttribute('href')).toBe('https://mail.test.invalid/')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+  expect(screen.queryByRole('menuitem', { name: 'Open Sesame Mail' })).toBeNull()
+})
+
+test('a missing or unsafe mail link shows no Sesame Mail entry', async () => {
+  for (const mail of [undefined, { url: 'http://mail.test.invalid/', hasMailbox: true }]) {
+    bootstrapWithMail(mail)
+    const view = openAt('/account')
+    await screen.findByText('Licences', { selector: 'dt' })
+    expect(screen.queryByText('Sesame Mail', { selector: 'dt' })).toBeNull()
+    await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+    expect(screen.queryByRole('menuitem', { name: 'Open Sesame Mail' })).toBeNull()
+    view.unmount()
+  }
+})
+
+test('Escape in the account menu closes the menu and leaves the phone menu open', async () => {
+  openAt('/account')
+  const phoneMenu = await screen.findByRole('button', { name: 'Menu' })
+  await fireEvent.click(phoneMenu)
+  await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+  const signOutItem = screen.getByRole('menuitem', { name: 'Sign out' })
+  await fireEvent.keyDown(signOutItem, { key: 'Escape' })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(phoneMenu.getAttribute('aria-expanded')).toBe('true')
+})
+
+test('the theme chosen in the account menu applies at once and is remembered', async () => {
+  window.localStorage.removeItem('sesame-account.theme')
+  openAt('/account')
+  await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Dark' }))
+  expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+  expect(window.localStorage.getItem('sesame-account.theme')).toBe('dark')
+  expect(screen.getByRole('menuitemradio', { name: 'Dark' }).getAttribute('aria-checked')).toBe('true')
+  window.localStorage.removeItem('sesame-account.theme')
+  document.documentElement.removeAttribute('data-theme')
 })

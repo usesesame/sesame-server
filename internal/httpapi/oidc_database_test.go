@@ -62,6 +62,7 @@ func newOIDCHTTPTestEnv(t *testing.T) (http.Handler, *accounts.PostgresStore, *o
 	handler := New(Config{
 		DeploymentProfile: DeploymentProfileProject,
 		AllowedOrigin:     "https://account.example.invalid",
+		MailOrigin:        "https://mail.example.invalid",
 		WebBaseURL:        "https://account.example.invalid",
 		SessionSecure:     true,
 		Accounts:          store,
@@ -333,5 +334,45 @@ func TestOIDCHTTPEndToEndSecurityBoundaries(t *testing.T) {
 	disabledHandler.ServeHTTP(discDisabledRec, discDisabled)
 	if discDisabledRec.Code != http.StatusNotFound {
 		t.Fatalf("disabled oidc discovery status = %d, want 404", discDisabledRec.Code)
+	}
+
+	mailDisc := httptest.NewRequest(http.MethodGet, oidcprovider.PathDiscovery, nil)
+	mailDisc.Header.Set("Origin", "https://mail.example.invalid")
+	mailDiscRec := httptest.NewRecorder()
+	handler.ServeHTTP(mailDiscRec, mailDisc)
+	if mailDiscRec.Code != http.StatusOK || mailDiscRec.Header().Get("Access-Control-Allow-Origin") != "https://mail.example.invalid" || mailDiscRec.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatalf("mail origin discovery CORS mismatch: status=%d allow=%q creds=%q", mailDiscRec.Code, mailDiscRec.Header().Get("Access-Control-Allow-Origin"), mailDiscRec.Header().Get("Access-Control-Allow-Credentials"))
+	}
+
+	mailTokenOpt := httptest.NewRequest(http.MethodOptions, oidcprovider.PathGrant, nil)
+	mailTokenOpt.Header.Set("Origin", "https://mail.example.invalid")
+	mailTokenOptRec := httptest.NewRecorder()
+	handler.ServeHTTP(mailTokenOptRec, mailTokenOpt)
+	if mailTokenOptRec.Code != http.StatusNoContent || mailTokenOptRec.Header().Get("Access-Control-Allow-Origin") != "https://mail.example.invalid" || mailTokenOptRec.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatalf("mail origin token preflight mismatch: status=%d allow=%q creds=%q", mailTokenOptRec.Code, mailTokenOptRec.Header().Get("Access-Control-Allow-Origin"), mailTokenOptRec.Header().Get("Access-Control-Allow-Credentials"))
+	}
+
+	introspectOpt := httptest.NewRequest(http.MethodOptions, oidcprovider.PathIntrospect, nil)
+	introspectOpt.Header.Set("Origin", "https://mail.example.invalid")
+	introspectOptRec := httptest.NewRecorder()
+	handler.ServeHTTP(introspectOptRec, introspectOpt)
+	if introspectOptRec.Code != http.StatusForbidden {
+		t.Fatalf("introspect preflight status = %d, want 403", introspectOptRec.Code)
+	}
+
+	evilTokenOpt := httptest.NewRequest(http.MethodOptions, oidcprovider.PathGrant, nil)
+	evilTokenOpt.Header.Set("Origin", "https://evil.example.invalid")
+	evilTokenOptRec := httptest.NewRecorder()
+	handler.ServeHTTP(evilTokenOptRec, evilTokenOpt)
+	if evilTokenOptRec.Code != http.StatusForbidden {
+		t.Fatalf("evil origin token preflight status = %d, want 403", evilTokenOptRec.Code)
+	}
+
+	callbackOpt := httptest.NewRequest(http.MethodOptions, oidcprovider.PathCallback, nil)
+	callbackOpt.Header.Set("Origin", "https://mail.example.invalid")
+	callbackOptRec := httptest.NewRecorder()
+	handler.ServeHTTP(callbackOptRec, callbackOpt)
+	if callbackOptRec.Code != http.StatusForbidden {
+		t.Fatalf("callback preflight status = %d, want 403", callbackOptRec.Code)
 	}
 }

@@ -284,8 +284,8 @@ func TestOIDCRedirectURIPKCEStateNonceAndCORS(t *testing.T) {
 	if err := json.Unmarshal(discRec.Body.Bytes(), &disc); err != nil {
 		t.Fatalf("decode discovery: %v", err)
 	}
-	if _, hasEndSession := disc["end_session_endpoint"]; hasEndSession {
-		t.Fatal("discovery advertised unimplemented end_session_endpoint")
+	if endSession, _ := disc["end_session_endpoint"].(string); endSession != disc["issuer"].(string)+oidcprovider.PathEndSession {
+		t.Fatalf("end_session_endpoint = %q, want the issuer's %s", endSession, oidcprovider.PathEndSession)
 	}
 	if _, hasDevice := disc["device_authorization_endpoint"]; hasDevice {
 		t.Fatal("discovery advertised unimplemented device_authorization_endpoint")
