@@ -650,7 +650,7 @@ func (s *Store) SetSuspended(ctx context.Context, actor Account, accountID strin
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
 		if suspended {
-			if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = $2 WHERE id = $1`, accountID, reason)); err != nil {
+			if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = $2, security_generation = security_generation + 1 WHERE id = $1`, accountID, reason)); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
@@ -662,12 +662,8 @@ func (s *Store) SetSuspended(ctx context.Context, actor Account, accountID strin
 
 func (s *Store) RevokeUserSessions(ctx context.Context, actor Account, accountID, ipHash string) error {
 	return s.mutate(ctx, actor, "user.sessions.revoke", "account", accountID, ipHash, map[string]any{}, func(tx *sql.Tx) error {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sesame_accounts WHERE id = $1)`, accountID).Scan(&exists); err != nil {
+		if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`, accountID)); err != nil {
 			return err
-		}
-		if !exists {
-			return ErrNotFound
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
 		return err

@@ -19,7 +19,7 @@ func (e *syncHostEnv) webSession(accountID string) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := e.accounts.CreateSession(context.Background(), accountID, tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := e.accounts.CreateSession(context.Background(), accountID, sessionGeneration(e.t, e.accounts, accountID), tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		e.t.Fatalf("create session: %v", err)
 	}
 	return token

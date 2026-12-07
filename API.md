@@ -200,14 +200,18 @@ body.
 - `POST /v1/account/email/change/confirm` with `{token}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session.
 
-Every account carries a security generation. Verification of a first email
-address, password change, password reset, sign out everywhere, and a completed
-email change each advance
-it in the same transaction that revokes the account's sessions. An email-change
-token and a desktop-link code record the generation they were issued under, and
-a token or code from an earlier generation is refused. A request that was
-authenticated before one of those actions and reaches the database after it
-receives `401 session_expired` instead of issuing a new token or code.
+Every account carries a security generation. Email verification, password
+change, password reset, sign out everywhere, a completed email change, and an
+administrator's suspension or session revoke each advance it in the same
+transaction that revokes the account's sessions. An email-change token and a
+desktop-link code record the generation they were issued under, and a token or
+code from an earlier generation is refused. A request that was authenticated
+before one of those actions and reaches the database after it receives
+`401 session_expired` instead of issuing a new token or code. A password or
+passkey sign-in reads the generation when it looks up the account, and gets a
+session only while it still matches. A sign-in that loses that race answers
+`401 invalid_credentials` or `401 passkey_login_failed` and sets no cookie, and
+a password rehash during sign-in is written only under the same condition.
 
 Verification tokens live for 24 hours. Recovery and email-change tokens live
 for 30 minutes. Only SHA-256 token hashes are stored. Tokens are single-use;

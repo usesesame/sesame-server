@@ -40,7 +40,7 @@ func TestPasskeyVerificationWithDatabaseSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			accountID := hex.EncodeToString(handle)
-			_, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $2, $3)`, accountID, accountID+"@example.invalid", "fictional-unused-hash")
+			_, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash, security_generation) VALUES ($1, $2, $3, 3)`, accountID, accountID+"@example.invalid", "fictional-unused-hash")
 			if err != nil {
 				t.Fatal(err)
 			}
