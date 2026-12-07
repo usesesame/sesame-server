@@ -199,3 +199,34 @@ func TestAdminStepUpIsLimitedBeforeItsPasswordWork(t *testing.T) {
 		t.Fatalf("admin step-up ran %d password checks, want at most %d", calls.checks, identityGuessLimit)
 	}
 }
+
+func TestARefusedAdminSignInDoesNotSpendTheEmailBudget(t *testing.T) {
+	env := newAdminStepUpEnv(t)
+	admin, secret := seedTOTPAdmin(t, env, "budget-admin@example.invalid")
+	service := newAdminOutageAPI(env.adminStore)
+	countRealPasswordWork(t)
+	flooder := "203.0.113.42:4000"
+	for i := range 20 {
+		response := httptest.NewRecorder()
+		service.adminLogin(response, adminLoginFrom(flooder, fmt.Sprintf("not-an-email-%d", i), "fictional flood password", "000000"))
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("flood request %d inside the client budget = %d %s", i, response.Code, response.Body.String())
+		}
+	}
+	for i := range 10 {
+		response := httptest.NewRecorder()
+		service.adminLogin(response, adminLoginFrom(flooder, admin.Email, "fictional flood password", "000000"))
+		if response.Code != http.StatusTooManyRequests {
+			t.Fatalf("request %d for the admin's email past the client budget = %d, want 429", i, response.Code)
+		}
+	}
+	code, ok := authkit.TOTPCode(secret, time.Now().UTC())
+	if !ok {
+		t.Fatal("could not make a TOTP code")
+	}
+	signIn := httptest.NewRecorder()
+	service.adminLogin(signIn, adminLoginFrom("198.51.100.78:4000", admin.Email, adminStepUpPassword, code))
+	if signIn.Code != http.StatusOK {
+		t.Fatalf("the admin after refused requests for the same email = %d %s", signIn.Code, signIn.Body.String())
+	}
+}
