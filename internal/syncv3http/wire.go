@@ -252,20 +252,26 @@ func decodeJSON(response http.ResponseWriter, body []byte, target any) bool {
 }
 
 func readSignedJSON[T any](response http.ResponseWriter, request *http.Request, limit int64) (T, syncsvc.SignedRequest, bool) {
-	var input T
 	signed, ok := readSignature(response, request)
 	if !ok {
+		var input T
 		return input, signed, false
 	}
+	input, ok := readSignedBody[T](response, request, &signed, limit)
+	return input, signed, ok
+}
+
+func readSignedBody[T any](response http.ResponseWriter, request *http.Request, signed *syncsvc.SignedRequest, limit int64) (T, bool) {
+	var input T
 	body, ok := readBody(response, request, limit)
 	if !ok {
-		return input, signed, false
+		return input, false
 	}
 	if !decodeJSON(response, body, &input) {
-		return input, signed, false
+		return input, false
 	}
 	signed.Body = body
-	return input, signed, true
+	return input, true
 }
 
 func readSignedEmpty(response http.ResponseWriter, request *http.Request) (syncsvc.SignedRequest, bool) {

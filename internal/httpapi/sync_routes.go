@@ -242,7 +242,7 @@ var syncLimits = map[string]syncLimit{
 	"device-list":     {200, 60, 30, false},
 	"devices":         {200, 60, 30, false},
 	"pairing-begin":   {30, 10, 5, true},
-	"pairing-mine":    {200, 60, 60, false},
+	"pairing-mine":    {200, 120, 60, false},
 	"pairing-answer":  {60, 20, 10, false},
 	"pairing-confirm": {60, 20, 10, false},
 	"pairing-cancel":  {60, 20, 10, false},
@@ -281,10 +281,10 @@ func (host hostedSyncHost) Authenticate(response http.ResponseWriter, request *h
 	if !ok {
 		return syncsvc.Caller{}, false
 	}
-	if !a.allowKeyed(response, request, "sync-"+operation+":account:"+connection.AccountID, limit.perAccount, syncRateWindow) {
+	if !a.allowKeyed(response, request, "sync-"+operation+":device:"+connection.DeviceID, limit.perDevice, syncRateWindow) {
 		return syncsvc.Caller{}, false
 	}
-	if !a.allowKeyed(response, request, "sync-"+operation+":device:"+connection.DeviceID, limit.perDevice, syncRateWindow) {
+	if !a.allowKeyed(response, request, "sync-"+operation+":account:"+connection.AccountID, limit.perAccount, syncRateWindow) {
 		return syncsvc.Caller{}, false
 	}
 	if limit.needsEntitlement && !a.syncEntitled(response, request, connection.AccountID) {

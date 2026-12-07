@@ -39,13 +39,25 @@ var testStart = time.Unix(1_800_000_000, 0).UTC()
 var testPackageKey = encodeBase64(bytes.Repeat([]byte{7}, 32))
 
 type storage struct {
-	inner syncsvc.Storage
-	calls int
-	fail  error
+	inner         syncsvc.Storage
+	calls         int
+	updates       int
+	fail          error
+	failNonceRead error
+}
+
+type nonceReadFailure struct {
+	syncsvc.Tx
+	err error
+}
+
+func (tx nonceReadFailure) NonceRecorded(string, string, time.Time) (bool, error) {
+	return false, tx.err
 }
 
 func (s *storage) Update(ctx context.Context, fn func(syncsvc.Tx) error) error {
 	s.calls++
+	s.updates++
 	if s.fail != nil {
 		return s.fail
 	}
@@ -56,6 +68,9 @@ func (s *storage) View(ctx context.Context, fn func(syncsvc.Tx) error) error {
 	s.calls++
 	if s.fail != nil {
 		return s.fail
+	}
+	if s.failNonceRead != nil {
+		return s.inner.View(ctx, func(tx syncsvc.Tx) error { return fn(nonceReadFailure{Tx: tx, err: s.failNonceRead}) })
 	}
 	return s.inner.View(ctx, fn)
 }
@@ -979,6 +994,8 @@ func TestDeclaredOversizeBodyIsRejectedBeforeReading(t *testing.T) {
 func TestStreamedOversizeSnapshotIsRejectedAsTooLarge(t *testing.T) {
 	f := newFixture(t)
 	owner := newDevice(deviceAID, "a")
+	f.createVault(owner)
+	f.storage.updates = 0
 	target := "/v1/sync/snapshots"
 	reader := &endlessBody{}
 	recorder := f.serve(owner, http.MethodPost, target, reader, f.sign(owner.key, owner.token, http.MethodPost, target, nil))
@@ -986,8 +1003,8 @@ func TestStreamedOversizeSnapshotIsRejectedAsTooLarge(t *testing.T) {
 	if reader.read > 15<<20+1 {
 		t.Fatalf("handler read %d bytes from a body limited to %d", reader.read, 15<<20)
 	}
-	if f.storage.calls != 0 {
-		t.Fatalf("service was called %d times for an oversize body", f.storage.calls)
+	if f.storage.updates != 0 {
+		t.Fatalf("service changed storage %d times for an oversize body", f.storage.updates)
 	}
 }
 
@@ -1013,12 +1030,14 @@ func TestInterruptedBodyIsNotReportedAsInvalid(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			owner := newDevice(deviceAID, "a")
+			f.createVault(owner)
+			f.storage.updates = 0
 			target := "/v1/sync/snapshots"
 			signature := f.sign(owner.key, owner.token, http.MethodPost, target, nil)
 			recorder := f.serve(owner, http.MethodPost, target, failingBody{err: test.err}, signature)
 			expectError(t, recorder, test.status, test.code)
-			if f.storage.calls != 0 {
-				t.Fatalf("service was called %d times for an interrupted body", f.storage.calls)
+			if f.storage.updates != 0 {
+				t.Fatalf("service changed storage %d times for an interrupted body", f.storage.updates)
 			}
 		})
 	}

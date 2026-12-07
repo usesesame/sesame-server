@@ -1,6 +1,8 @@
 package syncv3http
 
-import "sync"
+import (
+	"sync"
+)
 
 const (
 	defaultUploadBudgetBytes = 48 << 20
@@ -12,6 +14,7 @@ type transferGate struct {
 	uploadBudget  int64
 	uploadBytes   int64
 	uploading     map[string]struct{}
+	ownerBytes    map[string]int64
 	downloadLimit int
 	downloads     int
 	downloading   map[string]int
@@ -21,6 +24,7 @@ func newTransferGate(uploadBudget int64, downloadLimit int) *transferGate {
 	return &transferGate{
 		uploadBudget:  max(uploadBudget, smallBodyBytes),
 		uploading:     map[string]struct{}{},
+		ownerBytes:    map[string]int64{},
 		downloadLimit: max(downloadLimit, 1),
 		downloading:   map[string]int{},
 	}
@@ -33,20 +37,31 @@ func uploadWeight(declared int64) int64 {
 	return max(declared, smallBodyBytes)
 }
 
-func (gate *transferGate) beginUpload(owner string, declared int64) (func(), bool) {
+func (gate *transferGate) ownerUploadLimit() int64 {
+	return max(gate.uploadBudget/2, min(snapshotBodyBytes, gate.uploadBudget))
+}
+
+func (gate *transferGate) beginUpload(owner, device string, declared int64) (func(), bool) {
 	weight := uploadWeight(declared)
+	slot := owner + "/" + device
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
-	if _, busy := gate.uploading[owner]; busy || gate.uploadBytes+weight > gate.uploadBudget {
+	if _, busy := gate.uploading[slot]; busy || gate.uploadBytes+weight > gate.uploadBudget || gate.ownerBytes[owner]+weight > gate.ownerUploadLimit() {
 		return nil, false
 	}
-	gate.uploading[owner] = struct{}{}
+	gate.uploading[slot] = struct{}{}
 	gate.uploadBytes += weight
+	gate.ownerBytes[owner] += weight
 	return func() {
 		gate.mu.Lock()
 		defer gate.mu.Unlock()
-		delete(gate.uploading, owner)
+		delete(gate.uploading, slot)
 		gate.uploadBytes -= weight
+		if gate.ownerBytes[owner] <= weight {
+			delete(gate.ownerBytes, owner)
+			return
+		}
+		gate.ownerBytes[owner] -= weight
 	}, true
 }
 
