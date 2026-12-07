@@ -273,7 +273,7 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), user.ID, "password_recovered", browserLabel(request), nil)
-	a.sendSecurityNotification(request.Context(), user, "security-password-changed", "Your Sesame account password changed", "Your Sesame website-account password was reset. Other website sessions were revoked.")
+	a.sendSecurityNotification(request.Context(), user, "security-password-changed", "Your Sesame account password changed", "Your Sesame website-account password was reset. Other website sessions were signed out and every passkey on the account was removed.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": user, "otherSessionsRevoked": true})
 }
 
@@ -453,9 +453,9 @@ func (a *api) confirmEmailChange(response http.ResponseWriter, request *http.Req
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), result.User.ID, "email_changed", "Sesame account", nil)
-	a.sendSecurityNotification(request.Context(), result.User, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were revoked.")
+	a.sendSecurityNotification(request.Context(), result.User, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
 	if result.PreviousEmail != "" && result.PreviousEmail != result.User.Email {
-		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were revoked.")
+		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were signed out and every passkey on the account was removed.")
 	}
 	writeJSON(response, http.StatusOK, map[string]any{"user": result.User, "otherSessionsRevoked": true})
 }

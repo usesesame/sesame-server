@@ -20,19 +20,17 @@ func TestVerifyEmailRollsBackWhenTheReplacementSessionConflicts(t *testing.T) {
 		t.Fatalf("create verification token: %v", err)
 	}
 	credentialID := bytes.Repeat([]byte{8}, 16)
-	if err := store.AddCredential(ctx, accountID, credentialID, []byte(`{"id":"ZmVsaWNl"}`), "Fictional passkey"); err != nil {
-		t.Fatalf("seed passkey: %v", err)
-	}
+	addPasskeyThroughSession(t, store, accountID, credentialID, []byte(`{"id":"ZmVsaWNl"}`))
 	otherAccountID := "acct-pre-hijack-rollback-other"
 	clearFixtureAccount(t, db, otherAccountID)
 	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, 'pre-hijack-rollback-other@example.invalid', 'fictional-test-hash')`, otherAccountID); err != nil {
 		t.Fatalf("seed other account: %v", err)
 	}
 	sessionHash := bytes.Repeat([]byte{9}, 32)
-	if err := store.CreateSession(ctx, otherAccountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, otherAccountID, sessionGeneration(t, store, otherAccountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("seed conflicting session: %v", err)
 	}
-	if err := store.CreateSession(ctx, accountID, bytes.Repeat([]byte{10}, 32), time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), bytes.Repeat([]byte{10}, 32), time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 	_, err := store.VerifyEmail(ctx, TokenSessionRotation{

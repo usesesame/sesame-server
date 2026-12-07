@@ -242,6 +242,17 @@ func (s *Store) Sweep(ctx context.Context) (int64, error) {
 	return s.sweepExpired(ctx)
 }
 
+func (s *Store) SweepWithoutProvider(ctx context.Context) (int64, error) {
+	accounts, err := s.otherModeAccounts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(accounts) > 0 {
+		slog.Error("Sesame billing has no payment provider, so it keeps the licences of subscriptions made in another payment mode instead of ending them. Configure the provider those subscriptions came from.", "accounts", len(accounts))
+	}
+	return s.sweepExpired(ctx)
+}
+
 func (s *Store) endOtherModeLicences(ctx context.Context) error {
 	accounts, err := s.otherModeAccounts(ctx)
 	if err != nil {
@@ -608,7 +619,11 @@ func (s *Store) MaintainOnce(ctx context.Context, provider Provider) {
 			slog.Info("Sesame billing checked stored subscriptions with the provider", "count", checked)
 		}
 	}
-	if expired, err := s.Sweep(runContext); err != nil {
+	sweep := s.Sweep
+	if provider == nil {
+		sweep = s.SweepWithoutProvider
+	}
+	if expired, err := sweep(runContext); err != nil {
 		slog.Warn("Sesame billing could not end lapsed licences", "error", SafeError(err))
 	} else if expired > 0 {
 		slog.Info("Sesame billing ended lapsed licences", "count", expired)
