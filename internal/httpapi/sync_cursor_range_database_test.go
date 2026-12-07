@@ -23,10 +23,10 @@ func TestSyncNumbersAboveTheStoredRangeAreRefusedAsInvalid(t *testing.T) {
 			t.Fatalf("%s = %d %s, want 400 sync_invalid", target, response.Code, response.Body.String())
 		}
 	}
-	for _, target := range []string{"/v1/sync/device-list?after=" + top, "/v1/sync/headers?after=" + top} {
+	for target, empty := range map[string]string{"/v1/sync/device-list?after=" + top: `"entries":[]`, "/v1/sync/headers?after=" + top: `"headers":[]`} {
 		response := f.env.read(f.owner, target)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s = %d %s, want 200", target, response.Code, response.Body.String())
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), empty) {
+			t.Fatalf("%s = %d %s, want 200 with an empty list", target, response.Code, response.Body.String())
 		}
 	}
 	added, pkg := f.addEntry(2, f.created.Digest())

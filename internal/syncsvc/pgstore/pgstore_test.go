@@ -161,8 +161,22 @@ func TestRejectsValuesOutsideTheStoredRange(t *testing.T) {
 			AddedIndex: math.MaxInt64 + 1, CreatedAt: now,
 		})
 	})
-	if overflow == nil || errors.Is(overflow, syncsvc.ErrConflict) {
-		t.Fatalf("an index above MaxInt64 was stored: %v", overflow)
+	if !errors.Is(overflow, syncsvc.ErrInvalid) {
+		t.Fatalf("an index above MaxInt64 = %v, want an invalid request", overflow)
+	}
+	for name, read := range map[string]func(syncsvc.Tx) error{
+		"device list": func(tx syncsvc.Tx) error {
+			_, err := tx.DeviceListEntries(testVaultID, math.MaxInt64+1, 10)
+			return err
+		},
+		"headers": func(tx syncsvc.Tx) error {
+			_, err := tx.Headers(testVaultID, math.MaxInt64+1, 10)
+			return err
+		},
+	} {
+		if err := store.View(ctx, read); !errors.Is(err, syncsvc.ErrInvalid) {
+			t.Fatalf("a %s cursor above MaxInt64 = %v, want an invalid request", name, err)
+		}
 	}
 
 	oversized := store.Update(ctx, func(tx syncsvc.Tx) error {
