@@ -100,17 +100,17 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 
 func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, error) {
 	var d TicketDetail
-	var accountID, assigned sql.NullString
-	var firstResponse, closedAt sql.NullTime
+	var accountID, assigned, abuseOutcome sql.NullString
+	var firstResponse, closedAt, abuseDecidedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
 		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
 		       request.diagnostic_code, request.browser_integration, request.request_id,
 		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at,
-		       COALESCE(report.report_code, '')
+		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at
 		FROM sesame_support_requests request
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode)
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}
@@ -147,6 +147,13 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	if closedAt.Valid {
 		cl := closedAt.Time
 		d.ClosedAt = &cl
+	}
+	if abuseOutcome.Valid {
+		d.AbuseDecisionOutcome = abuseOutcome.String
+	}
+	if abuseDecidedAt.Valid {
+		ad := abuseDecidedAt.Time
+		d.AbuseDecidedAt = &ad
 	}
 	d.SLADueAt = d.CreatedAt.Add(24 * time.Hour)
 	d.SLABreached = d.FirstResponseAt == nil && time.Now().UTC().After(d.SLADueAt) && d.Status != TicketClosed

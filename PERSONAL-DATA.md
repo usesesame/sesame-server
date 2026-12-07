@@ -86,12 +86,12 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse and any message headers the reporter pasted | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
+| `sesame_support_requests` | The sender's email address, or blank for an anonymous child sexual abuse report, optional reporter name in the message body, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse, the good-faith confirmation, any message headers the reporter pasted, and any recorded abuse decision outcome and time | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first, except abuse reports marked `referred`, which stay open until staff close them | Yes, and also when it was sent while signed out from the account's verified address |
 | `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
 | `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
-| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies yes, other emails are still sent |
+| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
 
 ## Administration
 

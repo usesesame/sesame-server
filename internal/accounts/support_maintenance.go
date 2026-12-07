@@ -11,27 +11,62 @@ import (
 func purgeSupportHistory(ctx context.Context, db *sql.DB) error {
 	now := time.Now().UTC()
 	retireBefore := now.Add(-support.RetentionAfter)
-	if _, err := db.ExecContext(ctx, `
-		DELETE FROM sesame_email_outbox
-		WHERE support_message_id IN (
-			SELECT message.id
-			FROM sesame_support_messages message
-			JOIN sesame_support_requests request ON request.id = message.ticket_id
-			WHERE request.status = 'closed' AND request.closed_at IS NOT NULL AND request.closed_at <= $1
-		)
-	`, retireBefore); err != nil {
-		return err
-	}
-	if _, err := db.ExecContext(ctx, `
-		DELETE FROM sesame_support_requests
-		WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at <= $1
-	`, retireBefore); err != nil {
+	if err := deleteRetiredSupportRequests(ctx, db, retireBefore); err != nil {
 		return err
 	}
 	if err := closeStaleSupportRequests(ctx, db, `status = 'waiting'`, now.Add(-support.AutoCloseAfter), now, support.CloseAutomatically); err != nil {
 		return err
 	}
 	return closeStaleSupportRequests(ctx, db, `status IN ('open', 'in_progress')`, now.Add(-support.StaleOpenCloseAfter), now, support.CloseStaleOpen)
+}
+
+func deleteRetiredSupportRequests(ctx context.Context, db *sql.DB, retireBefore time.Time) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ids, err := lockedRetiredSupportTicketIDs(ctx, tx, retireBefore)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM sesame_email_outbox
+			WHERE support_message_id IN (
+				SELECT id FROM sesame_support_messages WHERE ticket_id = $1
+			)
+		`, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_support_requests WHERE id = $1`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func lockedRetiredSupportTicketIDs(ctx context.Context, tx *sql.Tx, retireBefore time.Time) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id
+		FROM sesame_support_requests
+		WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at <= $1
+		ORDER BY id
+		FOR UPDATE
+	`, retireBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 type systemClose func(context.Context, support.Executor, string, time.Time, time.Time) (sql.Result, error)
@@ -58,7 +93,7 @@ func closeStaleSupportRequests(ctx context.Context, db *sql.DB, statuses string,
 }
 
 func staleSupportTicketIDs(ctx context.Context, db *sql.DB, statuses string, staleBefore time.Time) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id FROM sesame_support_requests WHERE `+statuses+` AND updated_at <= $1`, staleBefore)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM sesame_support_requests WHERE `+statuses+` AND updated_at <= $1 AND COALESCE(abuse_decision_outcome, '') <> 'referred'`, staleBefore)
 	if err != nil {
 		return nil, err
 	}

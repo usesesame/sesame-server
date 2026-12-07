@@ -91,6 +91,7 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "GET /v1/admin/diagnostics/{code}", a.adminSupportDiagnosticsReport)
 	a.route(mux, admin, "GET /v1/admin/support/{ticketID}", a.adminSupportTicketView)
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/reply", a.adminSupportTicketAction("reply"))
+	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/decision", a.adminSupportTicketAction("decision"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/notes", a.adminSupportTicketAction("notes"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/assign", a.adminSupportTicketAction("assign"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/status", a.adminSupportTicketAction("status"))

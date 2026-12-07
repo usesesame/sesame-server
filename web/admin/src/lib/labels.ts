@@ -87,6 +87,17 @@ export const WARNING_REASON_LABELS: Record<string, string> = {
   terms: 'Broke the Terms of Use',
 }
 
+export const ABUSE_DECISION_OUTCOME_LABELS: Record<string, string> = {
+  action_taken: 'Action taken',
+  no_action: 'No action taken',
+  referred: 'Referred to authorities',
+}
+
+export const STATEMENT_SOURCE_LABELS: Record<string, string> = {
+  own_initiative: 'Sesame review',
+  notice: 'User abuse report',
+}
+
 export function outboundState(enabled: boolean, reason = ''): string {
   if (enabled) return 'Sending'
   if (reason.startsWith('staff_')) return `Paused by staff, ${OUTBOUND_PAUSE_REASON_LABELS[reason.slice(6)] ?? 'other reason'}`

@@ -62,7 +62,11 @@ func (a *api) enrichSupportDelivery(ctx context.Context, ticket *adminstore.Tick
 			continue
 		}
 		if !resolvedFallback {
-			fallback = a.supportUnqueuedReason(ctx, ticket.AccountID)
+			if ticket.Email == "" && ticket.Category == adminstore.CategoryAbuse {
+				fallback = "anonymous"
+			} else {
+				fallback = a.supportUnqueuedReason(ctx, ticket.AccountID)
+			}
 			resolvedFallback = true
 		}
 		message.EmailDeliveryReason = fallback

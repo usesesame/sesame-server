@@ -13,24 +13,31 @@ export const ABUSE_KINDS: Array<{ value: AbuseKind; label: string }> = [
 ]
 
 export type AbuseReport = {
+  name?: string
   email: string
   reportedAddress: string
   kind: AbuseKind
   details: string
   headers: string
+  bonaFide: boolean
 }
 
 export async function sendAbuseReport(report: AbuseReport, signal?: AbortSignal): Promise<string> {
   const work = await proveWork('abuse-report', signal)
+  const name = report.name?.trim() ?? ''
+  const email = report.email.trim()
+  const headers = report.headers.trim()
   const response = await apiRequest(API_ROUTES.abuseReports, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      email: report.email.trim(),
+      ...(name ? { name } : {}),
+      ...(email ? { email } : {}),
       reportedAddress: report.reportedAddress.trim(),
       kind: report.kind,
       details: report.details.trim(),
-      ...(report.headers.trim() ? { headers: report.headers.trim() } : {}),
+      bonaFide: report.bonaFide,
+      ...(headers ? { headers } : {}),
       ...(work ? { work } : {}),
     }),
   })

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
@@ -25,7 +26,18 @@ var pricePattern = regexp.MustCompile(`^\d{1,6}(\.\d{1,2})?$`)
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 type suspendUserRequest struct {
+	Reason  string `json:"reason"`
+	Source  string `json:"source,omitempty"`
+	Details string `json:"details,omitempty"`
+}
+
+type warnUserRequest struct {
 	Reason string `json:"reason"`
+}
+
+type abuseDecisionRequest struct {
+	Outcome string `json:"outcome"`
+	Summary string `json:"summary"`
 }
 
 type featureFlagRequest struct {
@@ -165,6 +177,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				return
 			}
 			reason := ""
+			var notice adminstore.RestrictionNotice
 			if enable {
 				var input suspendUserRequest
 				if !decodeAdminJSON(response, request, &input) {
@@ -175,8 +188,13 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 					return
 				}
 				reason = input.Reason
+				var okNotice bool
+				notice, okNotice = a.buildRestrictionNotice(response, request, "account_suspend", reason, input.Source, input.Details)
+				if !okNotice {
+					return
+				}
 			}
-			if err := a.config.Admin.SetSuspended(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request)); err != nil {
+			if err := a.config.Admin.SetSuspendedWithNotice(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request), notice); err != nil {
 				adminStoreError(response, err)
 				return
 			}
@@ -186,6 +204,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				return
 			}
 			reason := ""
+			var notice adminstore.RestrictionNotice
 			if enable {
 				var input suspendUserRequest
 				if !decodeAdminJSON(response, request, &input) {
@@ -196,8 +215,13 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 					return
 				}
 				reason = input.Reason
+				var okNotice bool
+				notice, okNotice = a.buildRestrictionNotice(response, request, "mail_outbound_pause", reason, input.Source, input.Details)
+				if !okNotice {
+					return
+				}
 			}
-			if err := a.config.Admin.SetMailOutboundPaused(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request)); err != nil {
+			if err := a.config.Admin.SetMailOutboundPausedWithNotice(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request), notice); err != nil {
 				adminStoreError(response, err)
 				return
 			}
@@ -206,7 +230,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 			if !ok {
 				return
 			}
-			var input suspendUserRequest
+			var input warnUserRequest
 			if !decodeAdminJSON(response, request, &input) {
 				return
 			}
@@ -257,6 +281,45 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 }
 
 var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
+
+func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
+	source := strings.TrimSpace(rawSource)
+	if !statementSources[source] {
+		writeError(response, http.StatusBadRequest, "invalid_statement_source", "Choose whether this decision came from a notice or from Sesame's own review.")
+		return adminstore.RestrictionNotice{}, false
+	}
+	details := strings.TrimSpace(rawDetails)
+	if utf8.RuneCountInString(details) > statementDetailsMax || strings.ContainsRune(details, '\x00') {
+		writeError(response, http.StatusBadRequest, "invalid_statement_details", "Facts for the statement of reasons must be 1,500 characters or fewer.")
+		return adminstore.RestrictionNotice{}, false
+	}
+	if details != "" && containsSecretShapedText(details) {
+		writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this statement of reasons.")
+		return adminstore.RestrictionNotice{}, false
+	}
+	if source == "" {
+		source = "own_initiative"
+	}
+	if reason == "person_asked" {
+		source = "person_asked"
+	}
+	notice := adminstore.RestrictionNotice{
+		Source:     source,
+		HasDetails: details != "",
+	}
+	if reason == "legal_order" || a.config.EmailSender == nil {
+		return notice, true
+	}
+	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+	if !transactional {
+		writeError(response, http.StatusServiceUnavailable, "email_unavailable", "Email is not configured.")
+		return adminstore.RestrictionNotice{}, false
+	}
+	notice.Send = func(tx *sql.Tx, email string) error {
+		return sender.SendAccountEmailTx(request.Context(), tx, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
+	}
+	return notice, true
+}
 
 func (a *api) adminFlags(response http.ResponseWriter, request *http.Request) {
 	account, ok := a.adminForRequest(response, request)
@@ -824,6 +887,10 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 			adminStoreError(response, err)
 			return
 		}
+		if strings.TrimSpace(prior.Email) == "" {
+			writeError(response, http.StatusConflict, "anonymous_ticket", "This report was submitted without a contact email, so no reply can be sent. Use internal notes to record follow-up.")
+			return
+		}
 		var email *adminstore.TicketReplyEmail
 		var enqueue adminstore.TicketReplyEmailHook
 		if prior.AccountID == "" {
@@ -889,6 +956,58 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 		}
 		a.enrichSupportDelivery(request.Context(), &ticket)
 		writeJSON(response, http.StatusOK, map[string]any{"ticket": ticket})
+		return
+	}
+
+	if action == "decision" {
+		actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionSupportManage)
+		if !ok {
+			return
+		}
+		var input abuseDecisionRequest
+		if !decodeAdminJSON(response, request, &input) {
+			return
+		}
+		outcome := strings.TrimSpace(input.Outcome)
+		if !adminstore.AbuseDecisionOutcomes[outcome] {
+			writeError(response, http.StatusBadRequest, "invalid_abuse_decision", "Choose an outcome from the list.")
+			return
+		}
+		summary := strings.TrimSpace(input.Summary)
+		summaryLen := utf8.RuneCountInString(summary)
+		if summaryLen < abuseDecisionSummaryMin || summaryLen > abuseDecisionSummaryMax || strings.ContainsRune(summary, '\x00') {
+			writeError(response, http.StatusBadRequest, "invalid_abuse_decision", "Write 10 to 2,000 characters explaining the decision.")
+			return
+		}
+		if containsSecretShapedText(summary) {
+			writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this decision.")
+			return
+		}
+		send := func(tx *sql.Tx, to, messageID string) error {
+			sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+			if !transactional {
+				return errDecisionEmailUnavailable
+			}
+			return sender.SendAccountEmailTx(request.Context(), tx, abuseDecisionEmail(ticketID, to, outcome, summary, a.config.WebBaseURL, messageID))
+		}
+		ticket, emailSent, err := a.config.Admin.RecordAbuseDecision(request.Context(), actor, ticketID, outcome, abuseDecisionTicketBody(outcome, summary), summaryLen, send, a.adminIPHash(request))
+		if err != nil {
+			switch {
+			case errors.Is(err, adminstore.ErrNotAbuseTicket):
+				writeError(response, http.StatusBadRequest, "not_abuse_ticket", "Abuse decisions can only be sent for abuse reports.")
+			case errors.Is(err, adminstore.ErrTicketClosed):
+				writeError(response, http.StatusConflict, "ticket_closed", "This report is closed. Reopen it before recording a decision.")
+			case errors.Is(err, adminstore.ErrDecisionAlreadyRecorded):
+				writeError(response, http.StatusConflict, "decision_already_recorded", "A decision has already been recorded for this abuse report.")
+			case errors.Is(err, errDecisionEmailUnavailable):
+				writeError(response, http.StatusServiceUnavailable, "email_unavailable", "Email is not configured.")
+			default:
+				adminStoreError(response, err)
+			}
+			return
+		}
+		a.enrichSupportDelivery(request.Context(), &ticket)
+		writeJSON(response, http.StatusOK, map[string]any{"ticket": ticket, "emailSent": emailSent})
 		return
 	}
 

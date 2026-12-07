@@ -67,7 +67,9 @@ func (s *SMTP) OpenBatch() EmailBatch {
 }
 
 func (s *SMTP) composeAccountEmail(message httpapi.AccountEmail) ([]byte, error) {
-	if strings.ContainsAny(message.To, "\r\n") || strings.ContainsAny(message.ActionURL, "\r\n") || strings.ContainsAny(message.Subject, "\r\n") || strings.ContainsAny(message.Body, "\r\n") {
+	multiParagraph := isMultiParagraphKind(message.Kind)
+	if strings.ContainsAny(message.To, "\r\n") || strings.ContainsAny(message.ActionURL, "\r\n") || strings.ContainsAny(message.Subject, "\r\n") ||
+		strings.ContainsRune(message.Body, '\r') || (!multiParagraph && strings.ContainsRune(message.Body, '\n')) {
 		return nil, errors.New("account email contains an invalid header value")
 	}
 	content, err := emailContentFor(message)

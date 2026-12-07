@@ -26,6 +26,7 @@ async function fill(kind = 'phishing') {
   await fireEvent.input(screen.getByLabelText('Address you are reporting'), { target: { value: 'sender@mail.example.invalid' } })
   await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: kind } })
   await fireEvent.input(screen.getByLabelText('Details'), { target: { value: 'It asked for my bank login on a fake page.' } })
+  await fireEvent.click(screen.getByLabelText(/I confirm in good faith/))
 }
 
 test('sends a report with a proof of work and shows the reference', async () => {
@@ -35,6 +36,7 @@ test('sends a report with a proof of work and shows the reference', async () => 
     return jsonResponse({ reference: 'ticket-fixture' }, 202)
   })
   render(ReportAbusePage)
+  await fireEvent.input(screen.getByLabelText('Your name'), { target: { value: 'Alex Rivera' } })
   await fill()
   await fireEvent.input(screen.getByLabelText('Message headers'), { target: { value: 'Received: from mail.example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send report' }))
@@ -44,8 +46,10 @@ test('sends a report with a proof of work and shows the reference', async () => 
   const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/abuse/reports'))!
   const body = JSON.parse(String(init.body))
   expect(body).toMatchObject({
+    name: 'Alex Rivera',
     email: 'reporter@example.invalid', reportedAddress: 'sender@mail.example.invalid', kind: 'phishing',
     details: 'It asked for my bank login on a fake page.', headers: 'Received: from mail.example.invalid',
+    bonaFide: true,
   })
   expect(body.work.challenge).toBe('v1.abuse-report.fixture')
 })
@@ -129,4 +133,32 @@ test('shows the server error and keeps the details', async () => {
   expect((screen.getByLabelText('Details') as HTMLTextAreaElement).value).toBe('It asked for my bank login on a fake page.')
   const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/abuse/reports'))!
   expect(JSON.parse(String(init.body)).work).toBeUndefined()
+})
+
+test('allows an anonymous child abuse report without an email and resets the bona fide tick', async () => {
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: false })
+    return jsonResponse({ reference: 'ticket-anon' }, 202)
+  })
+  render(ReportAbusePage)
+  const emailField = screen.getByLabelText('Your email') as HTMLInputElement
+  const bonaFideField = screen.getByLabelText(/I confirm in good faith/) as HTMLInputElement
+  expect(emailField.required).toBe(true)
+  expect(bonaFideField.required).toBe(true)
+  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'child_abuse' } })
+  expect(emailField.required).toBe(false)
+  expect(screen.getByText(/Optional for child sexual abuse reports/)).toBeTruthy()
+  await fireEvent.input(screen.getByLabelText('Address you are reporting'), { target: { value: 'sender@mail.example.invalid' } })
+  await fireEvent.input(screen.getByLabelText('Details'), { target: { value: 'Anonymous report of illegal material.' } })
+  await fireEvent.click(bonaFideField)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send report' }))
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Report ticket-anon received' })).toBeTruthy())
+  expect(screen.getByText(/submitted this report without an email address/)).toBeTruthy()
+  const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/abuse/reports'))!
+  const body = JSON.parse(String(init.body))
+  expect(body.email).toBeUndefined()
+  expect(body.bonaFide).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send another report' }))
+  expect((screen.getByLabelText(/I confirm in good faith/) as HTMLInputElement).checked).toBe(false)
 })

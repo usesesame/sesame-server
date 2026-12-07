@@ -134,3 +134,10 @@ test('sign-in pages are one centred column with the mark above the title and the
   expect(form).toMatch(/text-align:\s*left/)
   expect(rule('.focused .public-brand .brand-mark')).toMatch(/display:\s*none/)
 })
+
+test('checkbox rows inside support forms stay inline flex rows with regular weight', () => {
+  const row = rule('.support-form label.check-row')
+  expect(row).toMatch(/display:\s*flex/)
+  expect(row).toMatch(/font-weight:\s*var\(--weight-regular\)/)
+  expect(rule('.support-form label.check-row .check-input')).toMatch(/top:\s*var\(--space-2\)/)
+})

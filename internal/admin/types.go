@@ -443,6 +443,8 @@ type TicketDetail struct {
 	TicketSummary
 	AccountID            string          `json:"accountId,omitempty"`
 	DiagnosticReportCode string          `json:"diagnosticReportCode,omitempty"`
+	AbuseDecisionOutcome string          `json:"abuseDecisionOutcome,omitempty"`
+	AbuseDecidedAt       *time.Time      `json:"abuseDecidedAt,omitempty"`
 	LinkedDevices        []Device        `json:"linkedDevices,omitempty"`
 	Messages             []TicketMessage `json:"messages"`
 	Notes                []TicketNote    `json:"notes"`

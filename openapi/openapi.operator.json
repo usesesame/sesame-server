@@ -3206,6 +3206,54 @@
         "x-sesame-registration-pattern": "/v1/admin/support/{ticketID}/assign"
       }
     },
+    "/v1/admin/support/{ticketID}/decision": {
+      "post": {
+        "operationId": "postV1AdminSupportTicketIDDecision",
+        "summary": "POST admin support ticket action",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticketID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque ticket id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminSupportTicketAction",
+        "x-sesame-registration-pattern": "/v1/admin/support/{ticketID}/decision"
+      }
+    },
     "/v1/admin/support/{ticketID}/notes": {
       "post": {
         "operationId": "postV1AdminSupportTicketIDNotes",
@@ -6839,5 +6887,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 170
+  "x-sesame-operation-count": 171
 }
