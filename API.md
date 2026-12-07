@@ -685,7 +685,9 @@ Sync has not had an independent security review.
 A client should retry later when a Sync route answers `503` with a
 `Retry-After` header. That happens when the flag or the desktop link cannot be
 read, and when too many snapshot transfers are running at once. A request body
-over the route's limit gets `413 sync_too_large`. Deleting an account also
+over the route's limit gets `413 sync_too_large`, and a number above
+9223372036854775807 in a query or a signed entry gets `400 sync_invalid`, since
+the store keeps every number as a signed 64-bit value. Deleting an account also
 deletes its synced vault. A self-hosted server answers `507 sync_server_full`
 when its disk is full, and the hosted service does not send that code.
 

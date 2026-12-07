@@ -122,7 +122,7 @@ type uint64Column uint64
 
 func (c uint64Column) Value() (driver.Value, error) {
 	if uint64(c) > math.MaxInt64 {
-		return nil, fmt.Errorf("sync value %d is above the BIGINT range", uint64(c))
+		return nil, fmt.Errorf("%w: sync value %d is above the BIGINT range", syncsvc.ErrInvalid, uint64(c))
 	}
 	return int64(c), nil
 }
