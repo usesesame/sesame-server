@@ -59,6 +59,11 @@ func main() {
 		slog.Error("Sesame API configuration is invalid", "error", deploymentProfileErr)
 		os.Exit(1)
 	}
+	backgroundJobsOn, backgroundJobsErr := backgroundJobsEnabled(os.Getenv("SESAME_BACKGROUND_JOBS"))
+	if backgroundJobsErr != nil {
+		slog.Error("Sesame API configuration is invalid", "error", backgroundJobsErr)
+		os.Exit(1)
+	}
 	stripeClient, billingErr := stripeClientFromEnvironment(os.Getenv, webOrigin, deploymentProfile)
 	if billingErr != nil {
 		slog.Error("Sesame API configuration is invalid", "error", billingErr)
@@ -183,13 +188,9 @@ func main() {
 		slog.Error("Sesame API email configuration is invalid", "error", err)
 		os.Exit(1)
 	}
-	var backgroundJobs sync.WaitGroup
+	var jobs []backgroundJob
 	if worker != nil {
-		backgroundJobs.Add(1)
-		go func() {
-			defer backgroundJobs.Done()
-			worker.Run(ctx)
-		}()
+		jobs = append(jobs, backgroundJob{name: "email", run: worker.Run})
 	}
 	operationalOutbox, _ := outbox.(httpapi.OperationalOutbox)
 	maintenance := httpapi.NewMaintenanceState()
@@ -242,9 +243,7 @@ func main() {
 		slog.Error("Sesame API could not check SESAME_SYNC_OWNER_PEPPER against the stored vaults", "error", err)
 		os.Exit(1)
 	}
-	backgroundJobs.Add(1)
-	go func() {
-		defer backgroundJobs.Done()
+	jobs = append(jobs, backgroundJob{name: "sync maintenance", run: func(ctx context.Context) {
 		syncsvc.RunMaintenance(ctx, syncService, syncsvc.DefaultMaintenanceInterval, func(flagContext context.Context) bool {
 			if adminService == nil {
 				return false
@@ -252,7 +251,7 @@ func main() {
 			value, flagErr := adminService.FeatureFlag(flagContext, "cloud_sync_available")
 			return flagErr == nil && value == "true"
 		})
-	}()
+	}})
 	var entitlingPrices, retiredPrices []string
 	if stripeClient != nil {
 		entitlingPrices = stripeClient.Prices()
@@ -266,26 +265,24 @@ func main() {
 		billingProvider = stripeClient
 		slog.Info("Sesame billing is on", "provider", stripeClient.Summary())
 	}
-	backgroundJobs.Add(1)
-	go func() {
-		defer backgroundJobs.Done()
+	jobs = append(jobs, backgroundJob{name: "billing maintenance", run: func(ctx context.Context) {
 		billingStore.RunMaintenance(ctx, billingProvider, billing.DefaultMaintenanceInterval)
-	}()
+	}})
 	if deploymentProfile == httpapi.DeploymentProfileProject {
 		tracker := activity.NewTracker("https://api.github.com", "usesesame", []string{"sesame-desktop", "sesame-server", "sesame-website", "sesame-browser-extension"}, nil)
 		config.ProjectActivity = tracker
-		backgroundJobs.Add(1)
-		go func() {
-			defer backgroundJobs.Done()
+		jobs = append(jobs, backgroundJob{name: "project activity", run: func(ctx context.Context) {
 			tracker.Run(ctx, activity.RefreshInterval)
-		}()
+		}})
 	}
-	maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
-	backgroundJobs.Add(1)
-	go func() {
-		defer backgroundJobs.Done()
+	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
-	}()
+	}})
+	if backgroundJobsOn {
+		maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
+	}
+	var backgroundJobs sync.WaitGroup
+	startBackgroundJobs(ctx, &backgroundJobs, backgroundJobsOn, jobs)
 	var adminStats func() sql.DBStats
 	if adminService != nil {
 		adminStats = adminService.PoolStats
@@ -602,6 +599,39 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 }
 
 var maintenanceBudget = 30 * time.Second
+
+type backgroundJob struct {
+	name string
+	run  func(context.Context)
+}
+
+func backgroundJobsEnabled(value string) (bool, error) {
+	switch strings.TrimSpace(value) {
+	case "", "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("SESAME_BACKGROUND_JOBS must be on or off, not %q", value)
+}
+
+func startBackgroundJobs(ctx context.Context, group *sync.WaitGroup, enabled bool, jobs []backgroundJob) {
+	if !enabled {
+		names := make([]string, 0, len(jobs))
+		for _, job := range jobs {
+			names = append(names, job.name)
+		}
+		slog.Warn("Sesame API background jobs are off", "reason", "SESAME_BACKGROUND_JOBS is off", "skipped", strings.Join(names, ", "))
+		return
+	}
+	for _, job := range jobs {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			job.run(ctx)
+		}()
+	}
+}
 
 func maintenancePass(ctx context.Context, store maintenanceStore, outbox notifications.Outbox, maintenance *httpapi.MaintenanceState, capabilityKey ed25519.PrivateKey, capabilityKeyID string) {
 	purgeContext, cancel := context.WithTimeout(ctx, maintenanceBudget)

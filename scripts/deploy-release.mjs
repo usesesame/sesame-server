@@ -301,16 +301,14 @@ async function rehearseMigrations({ candidateRef, previousRef }) {
       // through argv would expose it in the host process list, so it goes through
       // a mode 0600 env file that is removed after the rehearsal.
       const apiEnvironment = await composeApiEnvironment()
-      const envFilePath = apiEnvironment ? join(stateRoot, `rehearsal-api-${process.pid}.env`) : null
+      if (!apiEnvironment) return { ok: false, error: 'the production API environment could not be resolved, so the previous revision cannot be started without payment and email settings' }
+      const envFilePath = join(stateRoot, `rehearsal-api-${process.pid}.env`)
       try {
-        const previousArgs = envFilePath
-          ? ['--env-file', envFilePath]
-          : ['--env-file', prodEnvPath, '-e', `DATABASE_URL=${scratchURL}`]
-        if (envFilePath) await io.writeText(envFilePath, rehearsalEnvFile(apiEnvironment, scratchURL), 0o600)
-        docker(['run', '-d', '--name', scratchPrevious, '--network', `container:${scratchDatabase}`, ...previousArgs, previousRef])
+        await io.writeText(envFilePath, rehearsalEnvFile(apiEnvironment, scratchURL), 0o600)
+        docker(['run', '-d', '--name', scratchPrevious, '--network', `container:${scratchDatabase}`, '--env-file', envFilePath, previousRef])
         await waitFor(() => spawnSync('docker', ['exec', scratchPrevious, '/sesame-healthcheck']).status === 0, 'the previous revision never became healthy against the migrated schema')
       } finally {
-        if (envFilePath) await io.unlink(envFilePath)
+        await io.unlink(envFilePath)
       }
     }
     return { ok: true }
