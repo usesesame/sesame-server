@@ -890,7 +890,9 @@ does not cancel anything.
 `/v1/admin/*` is called only by the separate admin origin. It uses a distinct
 cookie, session table, CSRF token and eight-hour TTL. Password plus TOTP is
 required. There is no public admin registration; `cmd/adminctl bootstrap`
-creates the first one-time setup link.
+creates the first one-time setup link. Admin sign-in allows 20 attempts a
+minute from one client before any password is checked, whatever the email
+looks like, and then 5 a minute for each email address.
 
 Destructive actions also require a fresh credential check: user deletion,
 owner release and beta changes, suspension, session and device revocation,
