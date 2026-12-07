@@ -93,7 +93,7 @@ func (a *api) passkeyRegisterFinish(response http.ResponseWriter, request *http.
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -116,7 +116,15 @@ func (a *api) passkeyRegisterFinish(response http.ResponseWriter, request *http.
 		return
 	}
 	encoded, err := json.Marshal(credential)
-	if err != nil || store.AddCredential(request.Context(), user.ID, credential.ID, encoded, passkeyName(request)) != nil {
+	if err == nil {
+		err = store.AddCredential(request.Context(), user.ID, sessionTokenHash, credential.ID, encoded, passkeyName(request))
+	}
+	if errors.Is(err, accounts.ErrNotFound) {
+		a.clearSessionCookie(response)
+		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return
+	}
+	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "passkey_unavailable", "Sesame could not save that passkey.")
 		return
 	}

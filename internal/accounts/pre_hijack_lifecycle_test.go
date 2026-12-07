@@ -20,9 +20,7 @@ func TestVerifyEmailRollsBackWhenTheReplacementSessionConflicts(t *testing.T) {
 		t.Fatalf("create verification token: %v", err)
 	}
 	credentialID := bytes.Repeat([]byte{8}, 16)
-	if err := store.AddCredential(ctx, accountID, credentialID, []byte(`{"id":"ZmVsaWNl"}`), "Fictional passkey"); err != nil {
-		t.Fatalf("seed passkey: %v", err)
-	}
+	addPasskeyThroughSession(t, store, accountID, credentialID, []byte(`{"id":"ZmVsaWNl"}`))
 	otherAccountID := "acct-pre-hijack-rollback-other"
 	clearFixtureAccount(t, db, otherAccountID)
 	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, 'pre-hijack-rollback-other@example.invalid', 'fictional-test-hash')`, otherAccountID); err != nil {

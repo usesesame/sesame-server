@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"usesesame.app/backend/internal/accounts"
@@ -56,9 +57,7 @@ func TestPasskeyVerificationWithDatabaseSessions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.AddCredential(ctx, accountID, handle, credential, "Fictional passkey"); err != nil {
-				t.Fatal(err)
-			}
+			addTestPasskey(t, store, accountID, handle, credential)
 			begin := c.request("/v1/auth/passkey/login/begin", nil)
 			if begin.Code != http.StatusOK {
 				t.Fatalf("begin status %d", begin.Code)
@@ -185,9 +184,7 @@ func TestPasskeyLoginCloneWarningWithDatabaseSessions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.AddCredential(ctx, accountID, handle, credential, "Fictional passkey"); err != nil {
-				t.Fatal(err)
-			}
+			addTestPasskey(t, store, accountID, handle, credential)
 			begin := c.request("/v1/auth/passkey/login/begin", nil)
 			if begin.Code != http.StatusOK {
 				t.Fatalf("begin status %d", begin.Code)
@@ -280,5 +277,23 @@ func TestPasskeyLoginCloneWarningWithDatabaseSessions(t *testing.T) {
 				t.Fatalf("stored clone warning = %v, want %v", stored.Authenticator.CloneWarning, testCase.wantStoredWarning)
 			}
 		})
+	}
+}
+
+func addTestPasskey(t *testing.T, store *accounts.PostgresStore, accountID string, credentialID, credential []byte) {
+	t.Helper()
+	ctx := context.Background()
+	sessionHash := make([]byte, 32)
+	if _, err := rand.Read(sessionHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateSession(ctx, accountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("create the session that adds the passkey: %v", err)
+	}
+	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {
+		t.Fatalf("add passkey: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_sessions WHERE token_hash = $1`, sessionHash); err != nil {
+		t.Fatalf("remove the session that added the passkey: %v", err)
 	}
 }

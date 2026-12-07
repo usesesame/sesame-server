@@ -150,3 +150,19 @@ test('a wrong password says so, clears the field and leaves both ways forward op
   expect(screen.getByRole('button', { name: 'Choose a new password instead' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Email verified' })).toBeNull()
 })
+
+test('says before and after a reset that it removes every passkey', async () => {
+  window.history.replaceState({}, '', `/reset-password#token=${'t'.repeat(40)}`)
+  auth.confirmPasswordRecovery.mockResolvedValue(account)
+  render(AccountFlowPage, { mode: 'reset-password', onAuthenticated: vi.fn() })
+  expect(screen.getByText(/your passkeys are removed/)).toBeTruthy()
+  await fillPasswords('fictional-reset-password', 'fictional-reset-password')
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect(await screen.findByText('Other browsers were signed out and your passkeys were removed.')).toBeTruthy()
+})
+
+test('says before an email change that it removes every passkey', () => {
+  window.history.replaceState({}, '', `/confirm-email-change#token=${'t'.repeat(40)}`)
+  render(AccountFlowPage, { mode: 'confirm-email-change', onAuthenticated: vi.fn() })
+  expect(screen.getByText(/Your passkeys are removed/)).toBeTruthy()
+})

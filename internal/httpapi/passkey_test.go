@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,8 @@ type passkeyTestStore struct {
 	expires       time.Time
 	sessions      int
 	registrations int
+	addError      error
+	addedWith     []byte
 	updateError   error
 	suspended     bool
 	findErr       error
@@ -81,7 +84,11 @@ func (s *passkeyTestStore) UpdateCredential(_ context.Context, _ []byte, data []
 	return json.Unmarshal(data, &s.credential)
 }
 
-func (s *passkeyTestStore) AddCredential(_ context.Context, _ string, _ []byte, data []byte, _ string) error {
+func (s *passkeyTestStore) AddCredential(_ context.Context, _ string, sessionTokenHash, _ []byte, data []byte, _ string) error {
+	s.addedWith = sessionTokenHash
+	if s.addError != nil {
+		return s.addError
+	}
 	s.registrations++
 	return json.Unmarshal(data, &s.credential)
 }
@@ -335,5 +342,39 @@ func TestPasskeyRegistrationRequiresUserVerification(t *testing.T) {
 				t.Fatalf("saved %d credentials, want %d", c.store.registrations, want)
 			}
 		})
+	}
+}
+
+func TestPasskeyRegistrationIsSavedWithTheCallersSession(t *testing.T) {
+	c := newPasskeyTestClient(t)
+	c.begin(true)
+	response := c.request("/v1/account/passkey/register/finish", c.body(true, 0x45, passkeyTestOrigin, false))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status %d, want 201", response.Code)
+	}
+	if !bytes.Equal(c.store.addedWith, accounts.HashSessionToken("fictional-session")) {
+		t.Fatal("the passkey was saved without the session that finished the ceremony")
+	}
+}
+
+func TestPasskeyRegistrationFinishedAfterTheSessionEndedIsRefused(t *testing.T) {
+	c := newPasskeyTestClient(t)
+	c.store.addError = accounts.ErrNotFound
+	c.begin(true)
+	response := c.request("/v1/account/passkey/register/finish", c.body(true, 0x45, passkeyTestOrigin, false))
+	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "session_expired") {
+		t.Fatalf("finish after the session ended = %d %s, want 401 session_expired", response.Code, response.Body.String())
+	}
+	cleared := false
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "sesame_session" && cookie.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatal("the session cookie was kept after the session ended")
+	}
+	if c.store.registrations != 0 {
+		t.Fatal("a passkey was counted as saved after the session ended")
 	}
 }

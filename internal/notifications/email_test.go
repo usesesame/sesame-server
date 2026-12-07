@@ -294,3 +294,14 @@ func TestTheMarkTravelsInsideTheMessage(t *testing.T) {
 		t.Fatal("the HTML part does not show the inline mark")
 	}
 }
+
+func TestResetAndEmailChangeLinksSayEveryPasskeyIsRemoved(t *testing.T) {
+	for kind, wants := range map[string]bool{"recover-password": true, "change-email": true, "verify-email": false} {
+		email := composeForTest(t, linkEmail(kind, "https://account.example.invalid/flow#token=abc123"))
+		for _, part := range []string{email.text, email.html} {
+			if got := strings.Contains(part, "This removes every passkey on the account"); got != wants {
+				t.Fatalf("%s part mentions passkey removal = %v, want %v:\n%s", kind, got, wants, part)
+			}
+		}
+	}
+}
