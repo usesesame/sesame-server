@@ -105,7 +105,7 @@ func (s *passkeyTestStore) CredentialSetupRequired(context.Context, string) (boo
 	return false, nil
 }
 
-func (s *passkeyTestStore) CreateSession(context.Context, string, []byte, time.Time) error {
+func (s *passkeyTestStore) CreateSession(context.Context, string, int64, []byte, time.Time) error {
 	s.sessions++
 	return nil
 }

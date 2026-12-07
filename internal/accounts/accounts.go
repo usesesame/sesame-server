@@ -44,16 +44,18 @@ type User struct {
 	EmailVerified bool   `json:"emailVerified"`
 	BetaAccess    bool   `json:"betaAccess"`
 	Suspended     bool   `json:"-"`
+
+	SecurityGeneration int64 `json:"-"`
 }
 
 type Store interface {
 	Register(context.Context, string, string, []byte, time.Time) (User, error)
 	FindByEmail(context.Context, string) (User, string, error)
 	FindByID(context.Context, string) (User, string, error)
-	CreateSession(context.Context, string, []byte, time.Time) error
+	CreateSession(context.Context, string, int64, []byte, time.Time) error
 	UserBySession(context.Context, []byte) (User, error)
 	DeleteSession(context.Context, []byte) error
-	UpdatePassword(context.Context, string, string) error
+	UpdatePassword(context.Context, string, int64, string) error
 	DeleteAccountSessions(context.Context, string) error
 	DeleteAccount(context.Context, string) error
 	Ping(context.Context) error
@@ -258,7 +260,7 @@ func (s *PostgresStore) Register(ctx context.Context, email, passwordHash string
 func (s *PostgresStore) FindByEmail(ctx context.Context, email string) (User, string, error) {
 	var user User
 	var passwordHash string
-	err := s.db.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at IS NOT NULL, beta_access, suspended_at IS NOT NULL FROM sesame_accounts WHERE email = $1`, email).Scan(&user.ID, &user.Email, &passwordHash, &user.EmailVerified, &user.BetaAccess, &user.Suspended)
+	err := s.db.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at IS NOT NULL, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE email = $1`, email).Scan(&user.ID, &user.Email, &passwordHash, &user.EmailVerified, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
@@ -268,33 +270,55 @@ func (s *PostgresStore) FindByEmail(ctx context.Context, email string) (User, st
 func (s *PostgresStore) FindByID(ctx context.Context, accountID string) (User, string, error) {
 	var user User
 	var passwordHash string
-	err := s.db.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at IS NOT NULL, beta_access, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&user.ID, &user.Email, &passwordHash, &user.EmailVerified, &user.BetaAccess, &user.Suspended)
+	err := s.db.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at IS NOT NULL, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&user.ID, &user.Email, &passwordHash, &user.EmailVerified, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
 	return user, passwordHash, err
 }
 
-func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, tokenHash []byte, expiresAt time.Time) error {
+func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, expectedGeneration int64, tokenHash []byte, expiresAt time.Time) error {
 	sessionID, err := newID()
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at) VALUES ($1, $2, $3, $4, 'Browser', $5, $5)`, sessionID, tokenHash, accountID, expiresAt, now)
-	return err
-}
-
-func (s *PostgresStore) UpdatePassword(ctx context.Context, accountID, passwordHash string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $1 WHERE id = $2`, passwordHash, accountID)
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
+		SELECT $1, $2, id, $4, 'Browser', $5, $5 FROM sesame_accounts
+		WHERE id = $3 AND security_generation = $6 AND suspended_at IS NULL
+		FOR SHARE
+	`, sessionID, tokenHash, accountID, expiresAt, now, expectedGeneration)
 	if err != nil {
 		return err
 	}
-	return affectedOrNotFound(result)
+	return affectedOrSecurityStateChanged(result)
+}
+
+func (s *PostgresStore) UpdatePassword(ctx context.Context, accountID string, expectedGeneration int64, passwordHash string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $1 WHERE id = $2 AND security_generation = $3`, passwordHash, accountID, expectedGeneration)
+	if err != nil {
+		return err
+	}
+	return affectedOrSecurityStateChanged(result)
+}
+
+func affectedOrSecurityStateChanged(result sql.Result) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrSecurityStateChanged
+	}
+	return nil
 }
 
 func (s *PostgresStore) DeleteAccountSessions(ctx context.Context, accountID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
+	_, err := s.db.ExecContext(ctx, `
+		WITH raised AS (UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1)
+		DELETE FROM sesame_sessions WHERE account_id = $1
+	`, accountID)
 	return err
 }
 

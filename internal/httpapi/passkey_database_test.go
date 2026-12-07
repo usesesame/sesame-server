@@ -41,7 +41,7 @@ func TestPasskeyVerificationWithDatabaseSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			accountID := hex.EncodeToString(handle)
-			_, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $2, $3)`, accountID, accountID+"@example.invalid", "fictional-unused-hash")
+			_, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash, security_generation) VALUES ($1, $2, $3, 3)`, accountID, accountID+"@example.invalid", "fictional-unused-hash")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -287,7 +287,7 @@ func addTestPasskey(t *testing.T, store *accounts.PostgresStore, accountID strin
 	if _, err := rand.Read(sessionHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateSession(ctx, accountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("create the session that adds the passkey: %v", err)
 	}
 	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {

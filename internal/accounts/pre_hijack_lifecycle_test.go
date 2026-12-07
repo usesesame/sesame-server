@@ -27,10 +27,10 @@ func TestVerifyEmailRollsBackWhenTheReplacementSessionConflicts(t *testing.T) {
 		t.Fatalf("seed other account: %v", err)
 	}
 	sessionHash := bytes.Repeat([]byte{9}, 32)
-	if err := store.CreateSession(ctx, otherAccountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, otherAccountID, sessionGeneration(t, store, otherAccountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("seed conflicting session: %v", err)
 	}
-	if err := store.CreateSession(ctx, accountID, bytes.Repeat([]byte{10}, 32), time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), bytes.Repeat([]byte{10}, 32), time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 	_, err := store.VerifyEmail(ctx, TokenSessionRotation{

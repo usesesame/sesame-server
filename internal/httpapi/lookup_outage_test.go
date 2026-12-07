@@ -46,7 +46,7 @@ func (s *lookupOutageStore) SessionForToken(context.Context, []byte) (accounts.U
 	return accounts.User{ID: "acct-outage", Email: "outage@example.invalid", EmailVerified: true}, accounts.SessionInfo{AuthenticatedAt: time.Now()}, nil
 }
 
-func (s *lookupOutageStore) CreateSession(context.Context, string, []byte, time.Time) error {
+func (s *lookupOutageStore) CreateSession(context.Context, string, int64, []byte, time.Time) error {
 	s.sessions++
 	return nil
 }

@@ -127,7 +127,7 @@ func TestAResetThatFailsOrIsRefusedKeepsThePasskeys(t *testing.T) {
 	f.addPasskey(91)
 	other := seedPasskeyResetAccount(t, f.store, f.db, "acct-reset-failed-other", "fictional-old-hash", true)
 	taken := bytes.Repeat([]byte{92}, 32)
-	if err := other.store.CreateSession(context.Background(), other.id, taken, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := other.store.CreateSession(context.Background(), other.id, securityGenerationOf(t, other.db, other.id), taken, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("seed a conflicting session: %v", err)
 	}
 	token := f.requestReset(93)
@@ -210,7 +210,7 @@ func addPasskeyThroughSession(t *testing.T, store *PostgresStore, accountID stri
 	if _, err := rand.Read(sessionHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateSession(ctx, accountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, securityGenerationOf(t, store.DB(), accountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("create the session that adds the passkey: %v", err)
 	}
 	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {

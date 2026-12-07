@@ -11,7 +11,7 @@ import (
 func (f *passkeyResetFixture) signIn(fill byte, expiresAt time.Time) []byte {
 	f.t.Helper()
 	sessionHash := bytes.Repeat([]byte{fill}, 32)
-	if err := f.store.CreateSession(context.Background(), f.id, sessionHash, expiresAt); err != nil {
+	if err := f.store.CreateSession(context.Background(), f.id, securityGenerationOf(f.t, f.db, f.id), sessionHash, expiresAt); err != nil {
 		f.t.Fatalf("create session: %v", err)
 	}
 	return sessionHash

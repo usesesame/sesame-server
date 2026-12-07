@@ -251,6 +251,7 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 	}
 
 	var matchedAccountID string
+	var matchedGeneration int64
 	var lookupErr error
 	handler := func(_, userHandle []byte) (webauthn.User, error) {
 		accountID := accounts.AccountIDForHandle(userHandle)
@@ -272,6 +273,7 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 			return nil, err
 		}
 		matchedAccountID = accountID
+		matchedGeneration = user.SecurityGeneration
 		return waUser, nil
 	}
 
@@ -313,7 +315,14 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 		return
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
-	if err != nil || a.config.Accounts.CreateSession(request.Context(), user.ID, tokenHash, time.Now().Add(a.config.SessionDuration)) != nil {
+	if err == nil {
+		err = a.config.Accounts.CreateSession(request.Context(), user.ID, matchedGeneration, tokenHash, time.Now().Add(a.config.SessionDuration))
+	}
+	if errors.Is(err, accounts.ErrSecurityStateChanged) {
+		writeError(response, http.StatusUnauthorized, "passkey_login_failed", "That passkey could not be verified.")
+		return
+	}
+	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "login_unavailable", "Sign in is temporarily unavailable.")
 		return
 	}
