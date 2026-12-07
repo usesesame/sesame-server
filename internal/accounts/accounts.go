@@ -287,6 +287,7 @@ func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, exp
 		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
 		SELECT $1, $2, id, $4, 'Browser', $5, $5 FROM sesame_accounts
 		WHERE id = $3 AND security_generation = $6 AND suspended_at IS NULL
+		FOR SHARE
 	`, sessionID, tokenHash, accountID, expiresAt, now, expectedGeneration)
 	if err != nil {
 		return err
