@@ -13,7 +13,7 @@ import (
 )
 
 func TestTheBackgroundJobsSwitchAcceptsOnlyOnOrOff(t *testing.T) {
-	for value, want := range map[string]bool{"": true, "on": true, " on ": true, "off": false} {
+	for value, want := range map[string]bool{"": true, "on": true, " on ": true, "off": false, " off\n": false} {
 		got, err := backgroundJobsEnabled(value)
 		if err != nil || got != want {
 			t.Errorf("%q = %v %v, want %v", value, got, err, want)

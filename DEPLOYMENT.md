@@ -122,8 +122,9 @@ These settings are optional or have a default:
 - `SESAME_BACKGROUND_JOBS` set to `off` stops billing maintenance, the email
   worker, Sync and security record maintenance, and the project activity
   refresh, while the API still serves requests. Leave it unset in production.
-  The deploy tool sets it for the candidate check and the rehearsal. Any value
-  other than `on` or `off` stops the API.
+  The deploy tool sets it for the candidate check and the rehearsal. An empty
+  value means `on`, spaces around the value are ignored, and any other value
+  stops the API.
 - `SESAME_CAPABILITY_SIGNING_KEY_FILE` names a file that holds the capability
   signing key, used instead of `SESAME_CAPABILITY_SIGNING_KEY`. The API
   refuses to start when it is given both. The production stack still passes

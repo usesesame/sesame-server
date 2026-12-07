@@ -123,10 +123,11 @@ export function rewriteEnvImages(text, images) {
   return rewritten.join('\n')
 }
 
+const REHEARSAL_DROPPED_PREFIXES = ['SESAME_STRIPE_', 'SESAME_SMTP_', 'SESAME_BILLING_']
+
 // The rehearsal resolves the production API environment through `compose config`.
 // `docker run --env-file` takes literal `NAME=value` lines, so a value that spans
 // lines cannot be represented and must fail loudly instead of being truncated.
-const REHEARSAL_DROPPED_PREFIXES = ['SESAME_STRIPE_', 'SESAME_SMTP_', 'SESAME_BILLING_']
 
 export function rehearsalEnvFile(apiEnvironment, scratchURL) {
   const lines = []
