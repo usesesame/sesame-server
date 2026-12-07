@@ -23,7 +23,13 @@ const (
 	maxMailPGPBodyBytes      = 96 * 1024
 	maxMTAHookBodyBytes      = 64 * 1024
 	maxMailPreferencesBytes  = 1024
+	maxMailKeyPinsBodyBytes  = 2*pgpcheck.MaxSealedMessageBytes + 8*1024
 )
+
+type mailKeyPinsRequest struct {
+	Version *int64  `json:"version"`
+	Sealed  *string `json:"sealed"`
+}
 
 type mailPreferencesRequest struct {
 	RemoteImages    *string                   `json:"remoteImages"`
@@ -98,6 +104,8 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailAPI, "PUT /v1/mail/pgp-key", a.mailRegisterPGPKey)
 	a.mailRoute(mux, mailAPI, "GET /v1/mail/preferences", a.mailGetPreferences)
 	a.mailRoute(mux, mailAPI, "PUT /v1/mail/preferences", a.mailUpdatePreferences)
+	a.mailRoute(mux, mailAPI, "GET /v1/mail/key-pins", a.mailGetKeyPins)
+	a.mailRoute(mux, mailAPI, "PUT /v1/mail/key-pins", a.mailPutKeyPins)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/aliases", a.mailClaimAlias)
 	a.mailRoute(mux, mailAPI, "DELETE /v1/mail/aliases/{aliasID}", a.mailDisableAlias)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/domains", a.mailClaimDomain)
@@ -179,6 +187,8 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusNotFound, "mail_not_found", "The requested mail resource was not found.")
 	case errors.Is(err, maildir.ErrPreferencesChanged):
 		writeError(response, http.StatusConflict, "mail_preferences_changed", "Mail settings changed in another window. Reload them and try again.")
+	case errors.Is(err, maildir.ErrKeyPinsChanged):
+		writeError(response, http.StatusConflict, "mail_key_pins_changed", "Saved keys changed on another device. Reload them and try again.")
 	case errors.Is(err, maildir.ErrConflict):
 		writeError(response, http.StatusConflict, "mail_conflict", "That mail address or domain is already in use.")
 	case errors.Is(err, maildir.ErrLimitReached):
@@ -316,6 +326,46 @@ func (a *api) mailUpdatePreferences(response http.ResponseWriter, request *http.
 		return
 	}
 	writeJSON(response, http.StatusOK, prefs)
+}
+
+func (a *api) mailGetKeyPins(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-read", 120, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	pins, err := a.config.MailDir.GetKeyPins(request.Context(), accountID)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, pins)
+}
+
+func (a *api) mailPutKeyPins(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-key-pins-write", 60, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	var input mailKeyPinsRequest
+	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "Saved keys could not be read.", maxMailKeyPinsBodyBytes) {
+		return
+	}
+	if input.Version == nil || input.Sealed == nil {
+		writeError(response, http.StatusBadRequest, "invalid_mail_request", "Saved keys could not be read.")
+		return
+	}
+	pins, err := a.config.MailDir.PutKeyPins(request.Context(), accountID, *input.Version, *input.Sealed)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, pins)
 }
 
 func (a *api) mailRegisterPGPKey(response http.ResponseWriter, request *http.Request) {
@@ -581,20 +631,25 @@ func (a *api) mailInternalFeedback(response http.ResponseWriter, request *http.R
 	writeJSON(response, http.StatusOK, res)
 }
 
+func setWKDPublicHeaders(response http.ResponseWriter) {
+	response.Header().Del("Access-Control-Allow-Credentials")
+	response.Header().Del("Vary")
+	response.Header().Set("Access-Control-Allow-Origin", "*")
+	response.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+}
+
 func (a *api) mailWKDPolicy(response http.ResponseWriter, request *http.Request) {
+	setWKDPublicHeaders(response)
 	if !a.allowRequest(response, request, "mail-wkd", 300, time.Minute) {
 		return
 	}
-	response.Header().Del("Access-Control-Allow-Credentials")
-	response.Header().Del("Vary")
 	response.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	response.Header().Set("Cache-Control", "public, max-age=300")
-	response.Header().Set("Access-Control-Allow-Origin", "*")
-	response.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	response.WriteHeader(http.StatusOK)
 }
 
 func (a *api) mailWKDTwoSegment(response http.ResponseWriter, request *http.Request) {
+	setWKDPublicHeaders(response)
 	first := strings.ToLower(strings.TrimSpace(request.PathValue("first")))
 	second := strings.TrimSpace(request.PathValue("second"))
 	if first == "hu" {
@@ -624,20 +679,21 @@ func (a *api) mailWKDAdvancedKey(response http.ResponseWriter, request *http.Req
 }
 
 func (a *api) serveWKDKey(response http.ResponseWriter, request *http.Request, domain, hash string) {
+	setWKDPublicHeaders(response)
 	if !a.allowRequest(response, request, "mail-wkd", 300, time.Minute) {
 		return
 	}
 	keyBytes, err := a.config.MailDir.LookupWKDKey(request.Context(), domain, hash)
-	if err != nil {
+	if errors.Is(err, maildir.ErrNotFound) {
 		writeError(response, http.StatusNotFound, "wkd_key_not_found", "No OpenPGP public key was found for that address.")
 		return
 	}
-	response.Header().Del("Access-Control-Allow-Credentials")
-	response.Header().Del("Vary")
+	if err != nil {
+		writeError(response, http.StatusInternalServerError, "wkd_lookup_failed", "The key lookup failed. Try again later.")
+		return
+	}
 	response.Header().Set("Content-Type", "application/octet-stream")
 	response.Header().Set("Cache-Control", "public, max-age=300")
-	response.Header().Set("Access-Control-Allow-Origin", "*")
-	response.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	response.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(response, bytes.NewReader(keyBytes))
 }

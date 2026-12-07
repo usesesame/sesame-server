@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/maildir"
 )
 
 type abuseReportInput struct {
@@ -189,7 +192,7 @@ func abuseDecisionEmail(reference, to, outcome, summary, webBaseURL, messageID s
 		"Report reference: " + reference + ". " + abuseDecisionHeadlines[outcome],
 		singleLineEmailText(summary),
 		"A person reviewed your report and made this decision without automated decision-making.",
-		"How to seek redress: contact Sesame support at the link below and quote reference " + reference + " if you want us to review this decision again. You may also lodge a complaint with the Communications Regulatory Authority of the Republic of Lithuania (RRT), Lithuania's Digital Services Coordinator, or the Digital Services Coordinator in your EU Member State, and you have the right to seek judicial redress before a competent court.",
+		"How to seek redress: contact Sesame support at the link below and quote reference " + reference + " if you want us to review this decision again. " + statementRedress,
 	}
 	return AccountEmail{
 		Kind:             "abuse-decision",
@@ -232,7 +235,7 @@ func statementOfReasonsEmail(to, measure, reason, source, details, webBaseURL st
 	}
 	parts = append(parts,
 		"A person reviewed this case and made this decision without automated decision-making.",
-		"How to contest this decision: contact Sesame support at the link below to ask for a review. You may also lodge a complaint with the Communications Regulatory Authority of the Republic of Lithuania (RRT), Lithuania's Digital Services Coordinator, or the Digital Services Coordinator in your EU Member State, and you have the right to seek judicial redress before a competent court.",
+		"How to contest this decision: contact Sesame support at the link below to ask for a review. "+statementRedress,
 	)
 	return AccountEmail{
 		Kind:      "statement-of-reasons",
@@ -241,6 +244,34 @@ func statementOfReasonsEmail(to, measure, reason, source, details, webBaseURL st
 		Body:      strings.Join(parts, "\n\n"),
 		ActionURL: strings.TrimRight(webBaseURL, "/") + "/support",
 		ExpiresAt: time.Now().UTC().Add(30 * 24 * time.Hour),
+	}
+}
+
+const statementRedress = "You may also lodge a complaint with the Communications Regulatory Authority of the Republic of Lithuania (RRT), Lithuania's Digital Services Coordinator, or the Digital Services Coordinator in your EU Member State, and you have the right to seek judicial redress before a competent court."
+
+func automatedPauseStatementEmail(to, limit, webBaseURL string) AccountEmail {
+	return AccountEmail{
+		Kind:    "statement-of-reasons",
+		To:      to,
+		Subject: "Statement of reasons: outgoing mail was paused on your Sesame account",
+		Body: strings.Join([]string{
+			"We have paused outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide and lasts until we review your account and lift it.",
+			"Ground: Sesame Terms of Use, prohibition on spam and on mail that harms recipients or the mail service.",
+			"Facts and circumstances relied on: " + limit,
+			"This decision was made automatically by Sesame's sending limits. No person reviewed it before it took effect.",
+			"How to contest this decision: contact Sesame support at the link below and a person will review it. " + statementRedress,
+		}, "\n\n"),
+		ActionURL: strings.TrimRight(webBaseURL, "/") + "/support",
+		ExpiresAt: time.Now().UTC().Add(30 * 24 * time.Hour),
+	}
+}
+
+func (a *api) queueAutomatedPauseStatement(sender TransactionalEmailSender) maildir.PauseNotifier {
+	return func(ctx context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
+		if strings.TrimSpace(pause.Email) == "" || strings.TrimSpace(pause.Limit) == "" {
+			return errors.New("pause statement needs an account email and a limit")
+		}
+		return sender.SendAccountEmailTx(ctx, tx, automatedPauseStatementEmail(pause.Email, pause.Limit, a.config.WebBaseURL))
 	}
 }
 

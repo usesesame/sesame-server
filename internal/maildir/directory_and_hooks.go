@@ -615,7 +615,8 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 
 	if exceededHour || exceededDay {
 		reason := "burst_rate_exceeded"
-		if err := pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after crossing hourly or daily ramp limit", now); err != nil {
+		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", hourlyLimit, dailyLimit)
+		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after crossing hourly or daily ramp limit", limit, now); err != nil {
 			return MTAHookResponse{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -710,16 +711,20 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 
 	pauseReason := ""
 	alertMessage := ""
+	limit := ""
 	switch {
 	case complaints24h >= complaintPauseThreshold:
 		pauseReason = "complaint_threshold_exceeded"
 		alertMessage = "Outbound mail paused after crossing 24h spam complaint threshold"
+		limit = fmt.Sprintf("Recipients reported %d or more messages from your address as spam within 24 hours.", complaintPauseThreshold)
 	case hardBounces24h >= hardBounceAbsoluteCeiling:
 		pauseReason = "hard_bounce_threshold_exceeded"
 		alertMessage = "Outbound mail paused after crossing 24h absolute hard-bounce ceiling"
+		limit = fmt.Sprintf("%d or more messages from your address went to addresses that do not exist within 24 hours.", hardBounceAbsoluteCeiling)
 	case hardBounceRatioExceeded(sent24h, hardBounces24h):
 		pauseReason = "hard_bounce_threshold_exceeded"
 		alertMessage = "Outbound mail paused after crossing 24h hard-bounce ratio threshold"
+		limit = fmt.Sprintf("At least %d%% of the messages from your address within 24 hours went to addresses that do not exist.", hardBounceRatioPercent)
 	}
 
 	result := FeedbackResult{
@@ -730,7 +735,7 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 		result.PauseReason = existingReason.String
 	}
 	if pauseReason != "" && currentlyEnabled {
-		if err := pauseMailboxAndAlertTx(ctx, tx, mailboxID, "critical", pauseReason, alertMessage, now); err != nil {
+		if err := s.pauseMailboxAndAlertTx(ctx, tx, mailboxID, "critical", pauseReason, alertMessage, limit, now); err != nil {
 			return FeedbackResult{}, err
 		}
 		result.OutboundPaused = true
@@ -797,7 +802,7 @@ func (s *Service) resolveMailboxIDTx(ctx context.Context, tx *sql.Tx, mailboxID,
 	return "", ErrInvalidInput
 }
 
-func pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message string, now time.Time) error {
+func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message, limit string, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sesame_mail_mailboxes
 		SET outbound_enabled = FALSE,
@@ -817,6 +822,21 @@ func pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`, alertID, mailboxID, severity, code, message, now); err != nil {
 		return fmt.Errorf("insert operator alert: %w", err)
+	}
+	if s.pauseNotifier == nil {
+		return nil
+	}
+	pause := AutomatedPause{Reason: code, Limit: limit}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT a.id, a.email
+		FROM sesame_mail_mailboxes m
+		JOIN sesame_accounts a ON a.id = m.account_id
+		WHERE m.id = $1
+	`, mailboxID).Scan(&pause.AccountID, &pause.Email); err != nil {
+		return fmt.Errorf("load account for pause statement: %w", err)
+	}
+	if err := s.pauseNotifier(ctx, tx, pause); err != nil {
+		return fmt.Errorf("queue pause statement of reasons: %w", err)
 	}
 	return nil
 }

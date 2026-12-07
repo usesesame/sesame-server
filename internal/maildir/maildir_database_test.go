@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -872,5 +873,165 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 	}
 	if response := send(sender, 20); response.Action != "reject" {
 		t.Fatalf("the hourly limit no longer applies after a resume: %+v", response)
+	}
+}
+
+type pauseRecorder struct {
+	pauses []maildir.AutomatedPause
+	fail   error
+}
+
+func (r *pauseRecorder) notify(_ context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
+	if tx == nil {
+		return errors.New("pause statement queued outside the pause transaction")
+	}
+	if r.fail != nil {
+		return r.fail
+	}
+	r.pauses = append(r.pauses, pause)
+	return nil
+}
+
+func accountEmail(t *testing.T, store *accounts.PostgresStore, accountID string) string {
+	t.Helper()
+	var email string
+	if err := store.DB().QueryRowContext(context.Background(), `SELECT email FROM sesame_accounts WHERE id = $1`, accountID).Scan(&email); err != nil {
+		t.Fatalf("account email: %v", err)
+	}
+	return email
+}
+
+func burstRecipients(count int) []maildir.MTAHookAddress {
+	recipients := make([]maildir.MTAHookAddress, count)
+	for i := range recipients {
+		recipients[i] = maildir.MTAHookAddress{Address: fmt.Sprintf("ext%d@partner.test", i)}
+	}
+	return recipients
+}
+
+func burstHook(svc *maildir.Service, mb maildir.Mailbox, count int) (maildir.MTAHookResponse, error) {
+	return svc.EvaluateMTAHook(context.Background(), maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: burstRecipients(count)},
+		Message:  &maildir.MTAHookMessage{Size: 1024},
+	})
+}
+
+func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	recorder := &pauseRecorder{}
+	svc.SetPauseNotifier(recorder.notify)
+	ctx := context.Background()
+
+	burstID := seedAccount(t, store, "sorburst", true, true)
+	burst, _, err := svc.ActivateMailbox(ctx, burstID, "sor-burst")
+	if err != nil {
+		t.Fatalf("activate burst: %v", err)
+	}
+	if resp, err := burstHook(svc, burst, 21); err != nil || resp.Action != "reject" {
+		t.Fatalf("burst = %+v err=%v", resp, err)
+	}
+	if resp, err := burstHook(svc, burst, 1); err != nil || resp.Action != "reject" {
+		t.Fatalf("send while paused = %+v err=%v", resp, err)
+	}
+
+	complaintID := seedAccount(t, store, "sorcomplaint", true, true)
+	complaint, _, err := svc.ActivateMailbox(ctx, complaintID, "sor-complaint")
+	if err != nil {
+		t.Fatalf("activate complaint: %v", err)
+	}
+	for range 2 {
+		if _, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: complaint.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err != nil {
+			t.Fatalf("complaint feedback: %v", err)
+		}
+	}
+
+	bounceID := seedAccount(t, store, "sorbounce", true, true)
+	bounce, _, err := svc.ActivateMailbox(ctx, bounceID, "sor-bounce")
+	if err != nil {
+		t.Fatalf("activate bounce: %v", err)
+	}
+	for range 6 {
+		if _, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: bounce.ID, EventType: maildir.EventBounceHard, RecipientCount: 1}); err != nil {
+			t.Fatalf("bounce feedback: %v", err)
+		}
+	}
+
+	ratioID := seedAccount(t, store, "sorratio", true, true)
+	ratio, _, err := svc.ActivateMailbox(ctx, ratioID, "sor-ratio")
+	if err != nil {
+		t.Fatalf("activate ratio: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `
+		INSERT INTO sesame_mail_outbound_events (id, mailbox_id, event_type, recipient_count, occurred_at)
+		VALUES ('ev_sor_ratio_sent', $1, 'sent', 40, $2)
+	`, ratio.ID, clock.Now().Add(-time.Hour)); err != nil {
+		t.Fatalf("seed sent events: %v", err)
+	}
+	for range 2 {
+		if _, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: ratio.ID, EventType: maildir.EventBounceHard, RecipientCount: 1}); err != nil {
+			t.Fatalf("ratio feedback: %v", err)
+		}
+	}
+
+	want := []struct {
+		account, reason, limit string
+	}{
+		{burstID, "burst_rate_exceeded", "tried to send to more recipients than its limit of 20 an hour or 50 a day"},
+		{complaintID, "complaint_threshold_exceeded", "reported 2 or more messages from your address as spam within 24 hours"},
+		{bounceID, "hard_bounce_threshold_exceeded", "5 or more messages from your address went to addresses that do not exist"},
+		{ratioID, "hard_bounce_threshold_exceeded", "At least 5% of the messages from your address"},
+	}
+	if len(recorder.pauses) != len(want) {
+		t.Fatalf("statements = %+v, want %d", recorder.pauses, len(want))
+	}
+	for i, w := range want {
+		got := recorder.pauses[i]
+		if got.AccountID != w.account || got.Email != accountEmail(t, store, w.account) || got.Reason != w.reason || !strings.Contains(got.Limit, w.limit) {
+			t.Fatalf("statement %d = %+v, want account %s reason %s limit %q", i, got, w.account, w.reason, w.limit)
+		}
+	}
+}
+
+func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	svc.SetPauseNotifier((&pauseRecorder{fail: errors.New("fictional outbox failure")}).notify)
+	ctx := context.Background()
+
+	complaintID := seedAccount(t, store, "sorfailc", true, true)
+	complaint, _, err := svc.ActivateMailbox(ctx, complaintID, "sor-fail-complaint")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: complaint.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err == nil {
+		t.Fatal("feedback succeeded although the statement could not be queued")
+	}
+	burstID := seedAccount(t, store, "sorfailb", true, true)
+	burst, _, err := svc.ActivateMailbox(ctx, burstID, "sor-fail-burst")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := burstHook(svc, burst, 21); err == nil {
+		t.Fatal("hook succeeded although the statement could not be queued")
+	}
+
+	for _, id := range []string{complaint.ID, burst.ID} {
+		var enabled bool
+		var events, alerts int
+		if err := store.DB().QueryRowContext(ctx, `
+			SELECT m.outbound_enabled,
+				(SELECT count(*) FROM sesame_mail_outbound_events e WHERE e.mailbox_id = m.id),
+				(SELECT count(*) FROM sesame_mail_operator_alerts a WHERE a.mailbox_id = m.id)
+			FROM sesame_mail_mailboxes m WHERE m.id = $1
+		`, id).Scan(&enabled, &events, &alerts); err != nil {
+			t.Fatalf("mailbox state: %v", err)
+		}
+		if !enabled || events != 0 || alerts != 0 {
+			t.Fatalf("mailbox %s after failed statement: enabled=%v events=%d alerts=%d, want the pause rolled back", id, enabled, events, alerts)
+		}
 	}
 }

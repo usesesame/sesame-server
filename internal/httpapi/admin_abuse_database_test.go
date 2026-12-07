@@ -140,7 +140,7 @@ func (l *lateQueuedEmail) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, me
 
 func (e *syncHostEnv) outboxRows(email string) []string {
 	e.t.Helper()
-	rows, err := e.db.QueryContext(context.Background(), `SELECT kind, body FROM sesame_email_outbox WHERE to_email = $1`, email)
+	rows, err := e.db.QueryContext(context.Background(), `SELECT kind, body FROM sesame_email_outbox WHERE to_email = $1 ORDER BY created_at, id`, email)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -336,6 +336,7 @@ func TestAdminAbuseDecisionValidationAuthAndEmailWithRedress(t *testing.T) {
 		"We took action after reviewing your abuse report.",
 		"We paused outgoing mail on the reported account after reviewing the headers.",
 		"without automated decision-making",
+		"review this decision again. You may also lodge a complaint",
 		"Communications Regulatory Authority of the Republic of Lithuania (RRT)",
 		"judicial redress",
 	} {
@@ -515,6 +516,7 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 		"abuse notice submitted to Sesame under Article 16",
 		"Repeated phishing links sent to outside recipients. Blocked after review.",
 		"without automated decision-making",
+		"to ask for a review. You may also lodge a complaint",
 		"Communications Regulatory Authority of the Republic of Lithuania (RRT)",
 		"judicial redress",
 	} {

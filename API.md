@@ -603,9 +603,10 @@ message.
 
 The admin ticket detail and reply responses carry a server-computed
 `emailDeliveryReason` on each staff message: `delivered`, `pending`, `failed`,
-`guest` (the request has no account), `mail-off` (no SMTP sender),
-`opted-out` (the account turned reply email off), or `not-queued` (no outbox
-row, including a preference lookup failure). A lookup failure never reports
+`guest` (the request has no account), `anonymous` (an abuse report sent
+without a contact email), `mail-off` (no SMTP sender), `opted-out` (the
+account turned reply email off), or `not-queued` (no outbox row, including a
+preference lookup failure). A lookup failure never reports
 `opted-out`. User messages carry no reason. The ticket detail response also
 carries `mail: {deliveryConfigured, staffNotifyConfigured}` so support staff can
 see the deployment's mail state without `system:read`. The list response and
@@ -713,6 +714,32 @@ run, and `expiresAt` in the answer is that report's own date. Deleting an
 account deletes the reports tied to it.
 
 No account, desktop or public route returns a report, including to its sender.
+
+## Sesame Mail saved keys and automatic pauses
+
+`GET /v1/mail/key-pins` returns `{version,sealed}` for the caller's mailbox,
+with `Cache-Control: no-store`. A mailbox with no saved list returns
+`{"version":0,"sealed":null}`. `PUT /v1/mail/key-pins` takes
+`{version,sealed}` and stores `sealed` only when `version` matches the stored
+version, or is `0` when nothing is stored yet. It returns the new
+`{version,sealed}`, or `409 mail_key_pins_changed` when another device saved
+first. `sealed` must be one ASCII-armored OpenPGP message of at most 512 KiB
+that starts with a session key packet, and any other value, a missing field or
+an unknown field answers `400 invalid_mail_request`. The server cannot read the
+list. Mail encrypts and signs it with the person's own key, so it holds the
+recipient fingerprints Mail has seen. Both routes take a Mail bearer token or a
+browser session, answer `404 mail_not_found` without a mailbox, and are
+deleted with the mailbox.
+
+When the sending, hard bounce or complaint limit pauses a mailbox's outgoing
+mail, the server queues one `statement-of-reasons` email to the account email
+in the same transaction as the pause, its event and its operator alert. The
+email names the limit, says the decision was automated, and explains how to
+ask for a review and the other routes to redress. Feedback or a send for a
+mailbox that is already paused queues nothing. If the statement cannot be
+queued, the pause, the event and the alert roll back and the feedback or MTA
+hook call fails. A deployment without a transactional email sender pauses
+without a statement.
 
 ## Sync (off until the operator turns it on)
 
@@ -987,9 +1014,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `statement-of-reasons` email in the same transaction as the pause and its
   audit entry, or answers `503 email_unavailable` when the email outbox cannot
   join that transaction. Repeating a pause with the same staff reason skips
-  sending a duplicate email. `DELETE` on the same path resumes it, including
-  after an automatic pause, and the sending, bounce and complaint limits then
-  count only mail after the resume. The audit entry keeps the reason it replaced
+  sending a duplicate email. Changing the reason, for example from
+  `legal_order` to `abuse`, sends a fresh statement. `DELETE` on the same path
+  resumes it, including after an automatic pause, and the sending, bounce and
+  complaint limits then count only mail after the resume. The audit entry keeps the reason it replaced
   or cleared. An account without a mailbox answers `404`. Both need step-up and
   `users:manage`.
 - `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,

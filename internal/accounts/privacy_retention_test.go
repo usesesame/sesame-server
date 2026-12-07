@@ -223,6 +223,7 @@ func waitForLockWaiter(t *testing.T, db *sql.DB, needle string) {
 			SELECT COUNT(*)
 			FROM pg_stat_activity
 			WHERE pid <> pg_backend_pid()
+			  AND datname = current_database()
 			  AND wait_event_type = 'Lock'
 			  AND query LIKE $1
 		`, "%"+needle+"%").Scan(&waiting)
