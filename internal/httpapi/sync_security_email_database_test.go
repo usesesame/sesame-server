@@ -161,37 +161,38 @@ func (f *syncMailFixture) requireKinds(t *testing.T, label string, want ...strin
 func TestSyncDeviceChangesAndResetsEmailTheAccountOnlyWhenTheyHappen(t *testing.T) {
 	f := newSyncMailFixture(t, "sync-mail-owner-1")
 	f.createVault()
+	f.requireKinds(t, "after creating the vault", "security-sync-device-added")
 	f.pairNewcomer()
-	f.requireKinds(t, "after creating the vault and pairing")
+	f.requireKinds(t, "after pairing", "security-sync-device-added")
 
 	staleAdd, stalePackage := f.addEntry(5, f.created.Digest())
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/devices", map[string]any{"entry": staleAdd, "package": syncMailPackage(stalePackage)}); code == http.StatusCreated {
 		t.Fatalf("an approval at the wrong index was accepted")
 	}
-	f.requireKinds(t, "after a refused approval")
+	f.requireKinds(t, "after a refused approval", "security-sync-device-added")
 
 	added, pkg := f.addEntry(2, f.created.Digest())
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/devices", map[string]any{"entry": added, "package": syncMailPackage(pkg)}); code != http.StatusCreated {
 		t.Fatalf("approve = %d", code)
 	}
-	f.requireKinds(t, "after the approval", "security-sync-device-added")
+	f.requireKinds(t, "after the approval", "security-sync-device-added", "security-sync-device-added")
 
 	if code := f.call(f.newcomer, http.MethodPost, "/v1/sync/activate", map[string]any{"packageDigest": pkg.Digest()}); code != http.StatusNoContent {
 		t.Fatalf("activate = %d", code)
 	}
-	f.requireKinds(t, "after activation", "security-sync-device-added")
+	f.requireKinds(t, "after activation", "security-sync-device-added", "security-sync-device-added")
 
 	wrongEpoch := f.removeEntry(3, added.Digest(), 5)
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/devices/remove", map[string]any{"entry": wrongEpoch, "packages": []any{}}); code == http.StatusNoContent {
 		t.Fatalf("a removal with the wrong epoch was accepted")
 	}
-	f.requireKinds(t, "after a refused removal", "security-sync-device-added")
+	f.requireKinds(t, "after a refused removal", "security-sync-device-added", "security-sync-device-added")
 
 	removed := f.removeEntry(3, added.Digest(), 2)
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/devices/remove", map[string]any{"entry": removed, "packages": []any{}}); code != http.StatusNoContent {
 		t.Fatalf("remove = %d", code)
 	}
-	f.requireKinds(t, "after the removal", "security-sync-device-added", "security-sync-device-removed")
+	f.requireKinds(t, "after the removal", "security-sync-device-added", "security-sync-device-added", "security-sync-device-removed")
 
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/reset", map[string]any{"vaultEpoch": 9}); code == http.StatusNoContent {
 		t.Fatalf("a reset with the wrong epoch was accepted")
@@ -201,12 +202,12 @@ func TestSyncDeviceChangesAndResetsEmailTheAccountOnlyWhenTheyHappen(t *testing.
 	if code := f.call(stranger, http.MethodPost, "/v1/sync/reset", map[string]any{"vaultEpoch": 2}); code != http.StatusUnauthorized {
 		t.Fatalf("a reset signed with another key = %d, want 401", code)
 	}
-	f.requireKinds(t, "after refused resets", "security-sync-device-added", "security-sync-device-removed")
+	f.requireKinds(t, "after refused resets", "security-sync-device-added", "security-sync-device-added", "security-sync-device-removed")
 
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/reset", map[string]any{"vaultEpoch": 2}); code != http.StatusNoContent {
 		t.Fatalf("reset = %d", code)
 	}
-	f.requireKinds(t, "after the reset", "security-sync-device-added", "security-sync-device-removed", "security-sync-vault-reset")
+	f.requireKinds(t, "after the reset", "security-sync-device-added", "security-sync-device-added", "security-sync-device-removed", "security-sync-vault-reset")
 
 	for index, message := range f.sender.sent {
 		if message.To != f.accountID+"@example.invalid" {
@@ -235,7 +236,7 @@ func TestSyncResetEmailsCannotChangeTheSyncAnswer(t *testing.T) {
 	if code := f.call(f.owner, http.MethodPost, "/v1/sync/reset", map[string]any{"vaultEpoch": 1}); code != http.StatusNoContent {
 		t.Fatalf("reset while the outbox is down = %d, want 204", code)
 	}
-	f.requireKinds(t, "with the outbox down", "security-sync-vault-reset")
+	f.requireKinds(t, "with the outbox down", "security-sync-device-added", "security-sync-vault-reset")
 	if !strings.Contains(logs.String(), "Sesame security notification could not be sent") {
 		t.Fatalf("the failed email left no warning: %s", logs.String())
 	}
