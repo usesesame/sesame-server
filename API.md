@@ -228,8 +228,12 @@ of the confirmation endpoint.
 `user` is `{id,email,emailVerified,betaAccess}`. Confirming an email change or
 password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
-desktop token in that transaction. A completed email change also queues a
-security notice to the previous address. Recovery also revokes every passkey and
+desktop token in that transaction. A password reset and a completed email
+change both remove every passkey on the account in that transaction, including
+one added while the link was pending. A passkey-only account signs in with the
+new password after a reset, and after an email change its account summary
+reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
+queues a security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of
 when it was created. Credentials an attacker attached to an unverified account

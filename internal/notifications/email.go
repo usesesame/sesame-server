@@ -58,13 +58,13 @@ var linkKinds = map[string]linkCopy{
 	"recover-password": {
 		subject: "Reset your Sesame account password",
 		heading: "Reset your password",
-		purpose: "Choose a new password for your Sesame website account. Your vault's master password stays the same.",
+		purpose: "Choose a new password for your Sesame website account. This removes every passkey on the account, and your vault's master password stays the same.",
 		label:   "Choose a new password",
 	},
 	"change-email": {
 		subject: "Confirm your new Sesame account email",
 		heading: "Confirm your new email",
-		purpose: "Confirm this address to move your Sesame website account to it.",
+		purpose: "Confirm this address to move your Sesame website account to it. This removes every passkey on the account.",
 		label:   "Confirm email",
 	},
 }
