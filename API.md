@@ -165,8 +165,11 @@ body.
 - `POST /v1/auth/register` with `{email,password,inviteCode?}` returns `202`
   with an empty body. The server enforces the registration mode and consumes
   eligibility/invites transactionally. An address that already has an account,
-  an invitation that was already used, and an eligible new address all receive
-  the same response. Only a new account receives a verification email, and the
+  an invitation that was already used, an eligible new address, and an address
+  that is not on the beta list or was taken off it all receive the same
+  response. An invitation code that is unknown, expired, revoked or meant for
+  another address answers `403 registration_not_eligible`. Only a new account
+  receives a verification email, and the
   outbox result does not change the response; a queued message does not mean the
   upstream SMTP relay accepted it. A failure to queue it is logged with the
   request ID and without the address, and the signed-in account then sees

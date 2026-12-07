@@ -307,18 +307,45 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 		client := address(9)
 		listed := fixture("listed")
 		unlisted := fixture("unlisted")
-		clearEnumerationFixtures(t, store, client, listed, unlisted)
-		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status) VALUES ($1, 'eligible')`, listed); err != nil {
+		revoked := fixture("revoked")
+		clearEnumerationFixtures(t, store, client, listed, unlisted, revoked)
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status) VALUES ($1, 'eligible'), ($2, 'revoked')`, listed, revoked); err != nil {
 			t.Fatalf("seed eligibility: %v", err)
 		}
 		sender := &recordingEmailSender{}
 		handler := newEnumerationAPI(store, sender, "invite")
+		calls := countHashWork(t)
 		eligible := registerRequest(handler, client, registrationBody(listed, ""))
 		registered := registerRequest(handler, client, registrationBody(listed, ""))
 		assertUniformResponse(t, "eligibility registration", eligible, registered)
-		refused := registerRequest(handler, client, registrationBody(unlisted, ""))
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "registration_not_eligible") {
-			t.Fatalf("unlisted registration = %d %s", refused.Code, refused.Body.String())
+		notListed := registerRequest(handler, client, registrationBody(unlisted, ""))
+		assertUniformResponse(t, "an unlisted address", eligible, notListed)
+		revokedResponse := registerRequest(handler, client, registrationBody(revoked, ""))
+		assertUniformResponse(t, "a revoked address", eligible, revokedResponse)
+		openCode := fmt.Sprintf("fictional-open-invite-%d", seed)
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_invites (code_hash, email, max_uses, uses, expires_at) VALUES ($1, NULL, 1, 0, NOW() + INTERVAL '1 hour')`, accounts.HashSessionToken(openCode)); err != nil {
+			t.Fatalf("seed invite: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_beta_invites WHERE code_hash = $1`, accounts.HashSessionToken(openCode))
+		})
+		revokedWithCode := registerRequest(handler, client, registrationBody(revoked, openCode))
+		assertUniformResponse(t, "a revoked address with an open invite", eligible, revokedWithCode)
+		unknownCode := registerRequest(handler, client, registrationBody(unlisted, "fictional-unknown-invite"))
+		if unknownCode.Code != http.StatusForbidden || !strings.Contains(unknownCode.Body.String(), "registration_not_eligible") {
+			t.Fatalf("an unknown invite code = %d %s, want 403 registration_not_eligible", unknownCode.Code, unknownCode.Body.String())
+		}
+		if *calls != 6 {
+			t.Fatalf("password hashes = %d, want one for each of the six registrations", *calls)
+		}
+		for _, email := range []string{unlisted, revoked} {
+			var created int
+			if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_accounts WHERE email = $1`, email).Scan(&created); err != nil {
+				t.Fatalf("count accounts for %s: %v", email, err)
+			}
+			if created != 0 {
+				t.Fatalf("an address that is not eligible got an account: %s", email)
+			}
 		}
 		var status string
 		if err := store.DB().QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1`, listed).Scan(&status); err != nil {
@@ -377,4 +404,16 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 			t.Fatalf("unknown recovery email = %+v", delivered[1])
 		}
 	})
+}
+
+func countHashWork(t *testing.T) *int {
+	t.Helper()
+	calls := new(int)
+	hash := hashPasswordWork
+	hashPasswordWork = func(ctx context.Context, password string) (string, error) {
+		*calls++
+		return hash(ctx, password)
+	}
+	t.Cleanup(func() { hashPasswordWork = hash })
+	return calls
 }

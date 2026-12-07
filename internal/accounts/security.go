@@ -130,10 +130,8 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return User{}, err
-		case status == "registered":
+		case status == "registered", status == "revoked":
 			uniform = true
-		case status == "revoked":
-			return User{}, ErrNotEligible
 		default:
 			eligible = status == "eligible"
 		}
@@ -164,11 +162,8 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 			return User{}, ErrNotEligible
 		}
 	}
-	if uniform {
+	if uniform || !eligible {
 		return User{}, ErrRegistrationNotCreated
-	}
-	if !eligible {
-		return User{}, ErrNotEligible
 	}
 
 	accountID, err := newID()
