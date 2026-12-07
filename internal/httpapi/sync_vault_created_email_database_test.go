@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,4 +105,67 @@ func TestAVaultCreatedForADeletedAccountSendsNothingAndIsDropped(t *testing.T) {
 	if vaults != 0 {
 		t.Fatal("the vault of a deleted account was kept")
 	}
+}
+
+func (f *syncMailFixture) signedTwice(device syncHostAccount, target string, body any) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
+	f.env.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		f.env.t.Fatal(err)
+	}
+	nonce := make([]byte, syncproto.RequestNonceBytes)
+	if _, err := rand.Read(nonce); err != nil {
+		f.env.t.Fatal(err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(nonce)
+	timestamp := uint64(time.Now().Unix())
+	signature := ed25519.Sign(device.key, syncproto.RequestSignature{
+		Method: http.MethodPost, Target: target, Body: raw, Token: device.token, Timestamp: timestamp, Nonce: encoded,
+	}.SigningPayload())
+	send := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(raw)).WithContext(f.env.requests)
+		request.RemoteAddr = f.env.nextIP()
+		request.Header.Set("Authorization", "Sesame "+device.token)
+		request.Header.Set("Sesame-Request-Signature", fmt.Sprintf("%d.%s.%s", timestamp, encoded, base64.RawURLEncoding.EncodeToString(signature)))
+		recorder := httptest.NewRecorder()
+		f.env.handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+	return send(), send()
+}
+
+func TestAReplayedUnverifiedOrRateLimitedVaultCreationSendsNoEmail(t *testing.T) {
+	f := newSyncMailFixture(t, "sync-mail-create-4")
+	unverified := f.env.newAccount("sync-mail-unverified-5", true)
+	if _, err := f.env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET email_verified_at = NULL WHERE id = $1`, unverified.id); err != nil {
+		t.Fatal(err)
+	}
+	if code := f.call(unverified, http.MethodPost, "/v1/sync/vault", map[string]any{"entry": f.createEntry(unverified, 1)}); code != http.StatusPaymentRequired {
+		t.Fatalf("an account with an unverified email = %d, want 402", code)
+	}
+	f.requireKinds(t, "after an unverified account was refused")
+
+	for attempt := 0; ; attempt++ {
+		code := f.call(f.owner, http.MethodPost, "/v1/sync/vault", map[string]any{"entry": f.createEntry(f.owner, 2)})
+		if code == http.StatusTooManyRequests {
+			break
+		}
+		if code != http.StatusBadRequest || attempt > 40 {
+			t.Fatalf("invalid vault creation %d = %d, want 400 until the limit", attempt, code)
+		}
+	}
+	if code := f.call(f.owner, http.MethodPost, "/v1/sync/vault", map[string]any{"entry": f.createEntry(f.owner, 1)}); code != http.StatusTooManyRequests {
+		t.Fatalf("a valid vault creation past the limit = %d, want 429", code)
+	}
+	f.requireKinds(t, "after a rate limited vault creation")
+
+	replayer := f.env.newAccount("sync-mail-replay-6", true)
+	first, replayed := f.signedTwice(replayer, "/v1/sync/vault", map[string]any{"entry": f.createEntry(replayer, 1)})
+	if first.Code != http.StatusCreated {
+		t.Fatalf("the first vault creation = %d %s", first.Code, first.Body.String())
+	}
+	if replayed.Code != http.StatusConflict {
+		t.Fatalf("a replayed vault creation = %d %s, want 409", replayed.Code, replayed.Body.String())
+	}
+	f.requireKinds(t, "after a replayed vault creation", "security-sync-device-added")
 }
