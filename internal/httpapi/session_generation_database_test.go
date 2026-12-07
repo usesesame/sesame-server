@@ -280,9 +280,7 @@ func TestARevokeDuringPasskeySignInLeavesNoSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.store.AddCredential(ctx, accountID, handle, credential, "Fictional passkey"); err != nil {
-		t.Fatal(err)
-	}
+	addTestPasskey(t, env.store, accountID, handle, credential)
 	if begin := c.request("/v1/auth/passkey/login/begin", nil); begin.Code != http.StatusOK {
 		t.Fatalf("begin status %d", begin.Code)
 	}

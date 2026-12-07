@@ -287,7 +287,7 @@ func addTestPasskey(t *testing.T, store *accounts.PostgresStore, accountID strin
 	if _, err := rand.Read(sessionHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateSession(ctx, accountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("create the session that adds the passkey: %v", err)
 	}
 	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {
