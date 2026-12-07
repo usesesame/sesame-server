@@ -499,6 +499,11 @@ func (t *tx) RecordNonce(scope, nonce string, now, expiresAt time.Time) (bool, e
 	return true, nil
 }
 
+func (t *tx) NonceRecorded(scope, nonce string, now time.Time) (bool, error) {
+	until, seen := t.data.nonces[key(scope, nonce)]
+	return seen && now.Before(until), nil
+}
+
 func (t *tx) PurgeExpired(now time.Time) error {
 	for id, until := range t.data.nonces {
 		if !now.Before(until) {

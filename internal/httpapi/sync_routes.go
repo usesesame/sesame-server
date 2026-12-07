@@ -90,7 +90,7 @@ func (a *api) syncCreateVault(response http.ResponseWriter, request *http.Reques
 	a.withSync(response, request, func(h *syncv3http.Handler) http.HandlerFunc {
 		return func(response http.ResponseWriter, request *http.Request) {
 			caller := &syncCaller{}
-			h.CreateVault(response, request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller)))
+			a.emailingSyncChange(h.CreateVault, syncVaultCreatedEmail)(response, request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller)))
 			a.dropVaultOfDeletedAccount(context.WithoutCancel(request.Context()), caller.accountID)
 		}
 	})
@@ -108,6 +108,10 @@ type syncChangeEmail struct {
 }
 
 var (
+	syncVaultCreatedEmail = syncChangeEmail{
+		kind: "security-sync-device-added", subject: "A device was added to Sesame Sync", success: http.StatusCreated,
+		body: "A device turned on Sesame Sync for your account and created your synced vault. If it wasn't one of yours, delete the synced vault in your Sesame account.",
+	}
 	syncDeviceAddedEmail = syncChangeEmail{
 		kind: "security-sync-device-added", subject: "A device was added to Sesame Sync", success: http.StatusCreated,
 		body: "One of your devices added a new device to your synced vault. The new device can read the passwords in it.",
@@ -124,9 +128,13 @@ var (
 
 func (a *api) emailingSyncChange(serve http.HandlerFunc, email syncChangeEmail) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
-		caller := &syncCaller{}
+		caller, shared := request.Context().Value(syncCallerKey{}).(*syncCaller)
+		if !shared {
+			caller = &syncCaller{}
+			request = request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller))
+		}
 		outcome := &syncOutcome{ResponseWriter: response}
-		serve(outcome, request.WithContext(context.WithValue(request.Context(), syncCallerKey{}, caller)))
+		serve(outcome, request)
 		if outcome.status != email.success || caller.accountID == "" {
 			return
 		}
@@ -242,7 +250,7 @@ var syncLimits = map[string]syncLimit{
 	"device-list":     {200, 60, 30, false},
 	"devices":         {200, 60, 30, false},
 	"pairing-begin":   {30, 10, 5, true},
-	"pairing-mine":    {200, 60, 60, false},
+	"pairing-mine":    {200, 120, 60, false},
 	"pairing-answer":  {60, 20, 10, false},
 	"pairing-confirm": {60, 20, 10, false},
 	"pairing-cancel":  {60, 20, 10, false},
@@ -281,10 +289,10 @@ func (host hostedSyncHost) Authenticate(response http.ResponseWriter, request *h
 	if !ok {
 		return syncsvc.Caller{}, false
 	}
-	if !a.allowKeyed(response, request, "sync-"+operation+":account:"+connection.AccountID, limit.perAccount, syncRateWindow) {
+	if !a.allowKeyed(response, request, "sync-"+operation+":device:"+connection.DeviceID, limit.perDevice, syncRateWindow) {
 		return syncsvc.Caller{}, false
 	}
-	if !a.allowKeyed(response, request, "sync-"+operation+":device:"+connection.DeviceID, limit.perDevice, syncRateWindow) {
+	if !a.allowKeyed(response, request, "sync-"+operation+":account:"+connection.AccountID, limit.perAccount, syncRateWindow) {
 		return syncsvc.Caller{}, false
 	}
 	if limit.needsEntitlement && !a.syncEntitled(response, request, connection.AccountID) {

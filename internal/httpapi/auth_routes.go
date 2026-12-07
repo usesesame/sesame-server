@@ -174,11 +174,18 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 	}
 	if accounts.NeedsRehash(passwordHash) {
 		if newHash, hashErr := hashPasswordWork(request.Context(), input.Password); hashErr == nil {
-			_ = a.config.Accounts.UpdatePassword(request.Context(), user.ID, newHash)
+			_ = a.config.Accounts.UpdatePassword(request.Context(), user.ID, user.SecurityGeneration, newHash)
 		}
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
-	if err != nil || a.config.Accounts.CreateSession(request.Context(), user.ID, tokenHash, time.Now().Add(a.config.SessionDuration)) != nil {
+	if err == nil {
+		err = a.config.Accounts.CreateSession(request.Context(), user.ID, user.SecurityGeneration, tokenHash, time.Now().Add(a.config.SessionDuration))
+	}
+	if errors.Is(err, accounts.ErrSecurityStateChanged) {
+		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
+		return
+	}
+	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "login_unavailable", "Sign in is temporarily unavailable.")
 		return
 	}

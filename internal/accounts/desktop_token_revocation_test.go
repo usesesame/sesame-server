@@ -121,7 +121,7 @@ func TestRevokeAllSessionsRevokesDesktopTokens(t *testing.T) {
 	seedDesktopToken(t, db, "acct-sign-out-other", bytes.Repeat([]byte{8}, 32))
 	now := time.Now().UTC()
 	for _, token := range [][]byte{bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{10}, 32)} {
-		if err := store.CreateSession(ctx, "acct-sign-out", token, now.Add(time.Hour)); err != nil {
+		if err := store.CreateSession(ctx, "acct-sign-out", sessionGeneration(t, store, "acct-sign-out"), token, now.Add(time.Hour)); err != nil {
 			t.Fatalf("create session: %v", err)
 		}
 	}
@@ -140,4 +140,13 @@ func TestRevokeAllSessionsRevokesDesktopTokens(t *testing.T) {
 	if _, err := store.DesktopConnectionForToken(ctx, revokedToken); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("revoked desktop token error = %v, want ErrNotFound", err)
 	}
+}
+
+func sessionGeneration(t *testing.T, store *PostgresStore, accountID string) int64 {
+	t.Helper()
+	user, _, err := store.FindByID(context.Background(), accountID)
+	if err != nil {
+		t.Fatalf("read the security generation of %s: %v", accountID, err)
+	}
+	return user.SecurityGeneration
 }
