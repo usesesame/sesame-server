@@ -550,7 +550,9 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		DELETE FROM sesame_account_events WHERE expires_at <= NOW();
 		DELETE FROM sesame_rate_limits WHERE updated_at <= NOW() - INTERVAL '1 day';
 		DELETE FROM sesame_admin_sessions WHERE expires_at <= NOW();
-		DELETE FROM sesame_admin_setup_tokens WHERE expires_at <= NOW() OR used_at IS NOT NULL;
+		DELETE FROM sesame_admin_setup_tokens
+		WHERE expires_at <= NOW() OR used_at <= NOW() - INTERVAL '30 minutes'
+		   OR admin_id IN (SELECT id FROM sesame_admin_accounts WHERE totp_verified);
 		DELETE FROM sesame_support_access_links WHERE expires_at <= NOW() OR revoked_at IS NOT NULL;
 	`); err != nil {
 		return err
