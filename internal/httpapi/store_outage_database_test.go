@@ -192,7 +192,7 @@ func (e *syncHostEnv) deleteAccountWith(t *testing.T, sync *syncsvc.Service, pep
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.accounts.CreateSession(context.Background(), accountID, tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := e.accounts.CreateSession(context.Background(), accountID, sessionGeneration(t, e.accounts, accountID), tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	config := e.api.config

@@ -85,7 +85,7 @@ func (s *passwordTestStore) FindByID(context.Context, string) (accounts.User, st
 	return user, hash, err
 }
 
-func (s *passwordTestStore) CreateSession(context.Context, string, []byte, time.Time) error {
+func (s *passwordTestStore) CreateSession(context.Context, string, int64, []byte, time.Time) error {
 	s.sessions++
 	return nil
 }

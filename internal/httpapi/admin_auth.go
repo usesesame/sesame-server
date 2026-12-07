@@ -147,6 +147,9 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 	if !decodeAdminJSON(response, request, &input) {
 		return
 	}
+	if !a.allowRequest(response, request, "admin-login-peer", 20, time.Minute) {
+		return
+	}
 	email, valid := normalizedEmail(input.Email)
 	if !valid {
 		if !spendDummyPassword(response, request) {
@@ -157,9 +160,6 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 	}
 	// Bounded by the attempted email and by the peer, so a multi-IP attacker gets no fresh per-account budget.
 	if !a.allowKeyed(response, request, "admin-login:"+adminstore.HashIP(email, a.config.AdminIPPepper), 5, time.Minute) {
-		return
-	}
-	if !a.allowRequest(response, request, "admin-login-peer", 20, time.Minute) {
 		return
 	}
 	if len(input.Password) < 12 || len(input.Code) != 6 {

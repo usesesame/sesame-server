@@ -106,6 +106,7 @@ type req struct {
 	path     string
 	body     any
 	raw      string
+	reader   io.Reader
 	header   map[string]string
 	host     string
 	remote   string
@@ -118,6 +119,8 @@ func (e *env) do(r req) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var reader io.Reader
 	switch {
+	case r.reader != nil:
+		reader = r.reader
 	case r.raw != "":
 		reader = strings.NewReader(r.raw)
 	case r.body != nil:

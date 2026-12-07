@@ -122,7 +122,7 @@ type uint64Column uint64
 
 func (c uint64Column) Value() (driver.Value, error) {
 	if uint64(c) > math.MaxInt64 {
-		return nil, fmt.Errorf("sync value %d is above the BIGINT range", uint64(c))
+		return nil, fmt.Errorf("%w: sync value %d is above the BIGINT range", syncsvc.ErrInvalid, uint64(c))
 	}
 	return int64(c), nil
 }
@@ -564,6 +564,16 @@ func (t *transaction) RecordNonce(scope, nonce string, now, expiresAt time.Time)
 		return false, err
 	}
 	return count == 1, nil
+}
+
+func (t *transaction) NonceRecorded(scope, nonce string, now time.Time) (bool, error) {
+	var recorded bool
+	if err := t.tx.QueryRowContext(t.ctx, `
+		SELECT EXISTS (SELECT 1 FROM sesame_sync3_nonces WHERE scope = $1 AND nonce = $2 AND expires_at > $3)
+	`, scope, nonce, now).Scan(&recorded); err != nil {
+		return false, mapError(err)
+	}
+	return recorded, nil
 }
 
 func (t *transaction) PurgeExpired(now time.Time) error {

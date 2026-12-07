@@ -207,11 +207,23 @@ func TestSyncStoreRefusesValuesAboveTheSignedRange(t *testing.T) {
 	err := storage.Update(context.Background(), func(tx syncsvc.Tx) error {
 		return tx.InsertVault(syncsvc.Vault{ID: "vault-fictional", OwnerKey: "owner-fictional", CurrentRevision: uint64(math.MaxInt64) + 1})
 	})
-	if err == nil {
-		t.Fatal("a revision above the signed 64-bit range was stored")
+	if !errors.Is(err, syncsvc.ErrInvalid) {
+		t.Fatalf("a revision above the signed 64-bit range = %v, want an invalid request", err)
 	}
 	if rowCount(t, path, "sync_vaults") != 0 {
 		t.Fatal("a refused vault write left a row behind")
+	}
+	err = storage.View(context.Background(), func(tx syncsvc.Tx) error {
+		if _, err := tx.DeviceListEntries("vault-fictional", uint64(math.MaxInt64)+1, 10); !errors.Is(err, syncsvc.ErrInvalid) {
+			t.Errorf("device list cursor above the range = %v", err)
+		}
+		if _, err := tx.Headers("vault-fictional", uint64(math.MaxInt64)+1, 10); !errors.Is(err, syncsvc.ErrInvalid) {
+			t.Errorf("header cursor above the range = %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
