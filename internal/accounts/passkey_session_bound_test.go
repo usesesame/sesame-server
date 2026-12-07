@@ -159,3 +159,23 @@ func TestAPasskeyFinishingWhileItsSessionIsSignedOutIsRefused(t *testing.T) {
 		t.Fatal("a passkey from a signed out session was saved")
 	}
 }
+
+func TestAPasskeyWhoseSessionExpiresDuringTheLockWaitIsRefused(t *testing.T) {
+	f := newPasskeyResetFixture(t, "acct-passkey-expires-while-waiting", "fictional-old-hash", true)
+	expiresAt := time.Now().UTC().Add(1500 * time.Millisecond)
+	session := f.signIn(181, expiresAt)
+	holder := holdAccountLock(t, f.db, f.id, `SELECT id FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`)
+	finished := make(chan error, 1)
+	go func() { finished <- f.finishPasskey(session, 182) }()
+	waitForBlockedCount(t, f.db, 1)
+	time.Sleep(time.Until(expiresAt) + 300*time.Millisecond)
+	if err := holder.Commit(); err != nil {
+		t.Fatalf("release the account: %v", err)
+	}
+	if err := awaitResult(t, finished); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a passkey whose session expired during the wait = %v, want ErrNotFound", err)
+	}
+	if f.passkeys() != 0 {
+		t.Fatal("a passkey from a session that expired during the wait was saved")
+	}
+}

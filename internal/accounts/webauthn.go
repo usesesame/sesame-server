@@ -69,7 +69,7 @@ func (s *PostgresStore) AddCredential(ctx context.Context, accountID string, ses
 	}
 	var current int
 	err = tx.QueryRowContext(ctx, `
-		SELECT 1 FROM sesame_sessions WHERE token_hash = $1 AND account_id = $2 AND expires_at > NOW() FOR SHARE
+		SELECT 1 FROM sesame_sessions WHERE token_hash = $1 AND account_id = $2 AND expires_at > clock_timestamp() FOR SHARE
 	`, sessionTokenHash, accountID).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
