@@ -13,7 +13,7 @@ import (
 
 // Passkeys authenticate the website account only; they never involve the local vault.
 type PasskeyStore interface {
-	AddCredential(ctx context.Context, accountID string, credentialID, credential []byte, name string) error
+	AddCredential(ctx context.Context, accountID string, sessionTokenHash, credentialID, credential []byte, name string) error
 	CredentialsForAccount(ctx context.Context, accountID string) ([]webauthn.Credential, error)
 	UpdateCredential(ctx context.Context, credentialID, credential []byte) error
 	ListCredentials(ctx context.Context, accountID string) ([]CredentialInfo, error)
@@ -53,12 +53,36 @@ func AccountIDForHandle(handle []byte) string {
 	return hex.EncodeToString(handle)
 }
 
-func (s *PostgresStore) AddCredential(ctx context.Context, accountID string, credentialID, credential []byte, name string) error {
-	_, err := s.db.ExecContext(ctx, `
+func (s *PostgresStore) AddCredential(ctx context.Context, accountID string, sessionTokenHash, credentialID, credential []byte, name string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM sesame_accounts WHERE id = $1 FOR SHARE`, accountID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var current bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sesame_sessions WHERE token_hash = $1 AND account_id = $2 AND expires_at > NOW())
+	`, sessionTokenHash, accountID).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_webauthn_credentials (credential_id, account_id, credential, name)
 		VALUES ($1, $2, $3, $4)
-	`, credentialID, accountID, credential, name)
-	return err
+	`, credentialID, accountID, credential, name); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PostgresStore) CredentialsForAccount(ctx context.Context, accountID string) ([]webauthn.Credential, error) {

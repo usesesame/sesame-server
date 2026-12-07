@@ -305,7 +305,10 @@ creation of the replacement current session are one database transaction.
   WebAuthn passkey for the signed-in account. Registration requires a
   confirmation, described above. The finish step answers
   `400 passkey_ceremony_mismatch` to a ceremony that was not started as a
-  registration for this account.
+  registration for this account. The passkey is saved only while the session
+  that finishes it still exists, so a finish that arrives after a reset by
+  email or an email change ended that session answers `401 session_expired`
+  and saves nothing.
 - `POST /v1/auth/passkey/login/begin` and `.../finish` sign in with a
   discoverable passkey and mark the session recently authenticated.
 - `GET /v1/account/passkeys` lists them; `DELETE /v1/account/passkeys?id=<hex>`

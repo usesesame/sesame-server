@@ -243,9 +243,7 @@ func (e *preHijackEnv) seedPasskey(t *testing.T, accountID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.store.AddCredential(context.Background(), accountID, credentialID, credential, "Attacker passkey"); err != nil {
-		t.Fatalf("seed passkey: %v", err)
-	}
+	addTestPasskey(t, e.store, accountID, credentialID, credential)
 }
 
 func (e *preHijackEnv) securityGeneration(t *testing.T, accountID string) int64 {
@@ -474,7 +472,7 @@ func TestPreHijackRecoveryRevokesUnverifiedCredentials(t *testing.T) {
 	}
 }
 
-func TestVerifiedAccountKeepsPasskeyRegisteredAfterVerification(t *testing.T) {
+func TestRecoveryRemovesAPasskeyRegisteredAfterVerification(t *testing.T) {
 	env := newPreHijackEnv(t)
 	email := env.uniqueEmail("keep")
 	client := newPreHijackClient(t, env)
@@ -497,12 +495,12 @@ func TestVerifiedAccountKeepsPasskeyRegisteredAfterVerification(t *testing.T) {
 	if confirmed.Code != http.StatusOK {
 		t.Fatalf("recovery status = %d: %s", confirmed.Code, confirmed.Body.String())
 	}
-	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 1 {
-		t.Fatalf("passkeys after recovery = %d, want the account's own post-verification passkey", count)
+	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 0 {
+		t.Fatalf("passkeys after recovery = %d, want 0", count)
 	}
 }
 
-func TestEmailChangeThenRecoveryKeepsPasskeyAndRevokesDesktop(t *testing.T) {
+func TestEmailChangeThenRecoveryRemovesPasskeysAndRevokesDesktop(t *testing.T) {
 	env := newPreHijackEnv(t)
 	originalEmail := env.uniqueEmail("before-change")
 	changedEmail := env.uniqueEmail("after-change")
@@ -535,8 +533,8 @@ func TestEmailChangeThenRecoveryKeepsPasskeyAndRevokesDesktop(t *testing.T) {
 	if recovered.Code != http.StatusOK {
 		t.Fatalf("recovery status = %d: %s", recovered.Code, recovered.Body.String())
 	}
-	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 1 {
-		t.Fatalf("passkeys after email change and recovery = %d, want the verified account's passkey", count)
+	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 0 {
+		t.Fatalf("passkeys after email change and recovery = %d, want 0", count)
 	}
 	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_desktop_connections WHERE account_id = $1`, accountID); count != 0 {
 		t.Fatalf("desktop connections after email change and recovery = %d, want 0", count)

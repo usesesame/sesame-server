@@ -3,6 +3,7 @@ package accounts
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"testing"
 	"time"
@@ -34,9 +35,7 @@ func seedPasskeyResetAccount(t *testing.T, store *PostgresStore, db *sql.DB, id,
 
 func (f *passkeyResetFixture) addPasskey(fill byte) {
 	f.t.Helper()
-	if err := f.store.AddCredential(context.Background(), f.id, bytes.Repeat([]byte{fill}, 16), []byte(`{"id":"ZmljdGlvbmFs"}`), "Fictional passkey"); err != nil {
-		f.t.Fatalf("add passkey: %v", err)
-	}
+	addPasskeyThroughSession(f.t, f.store, f.id, bytes.Repeat([]byte{fill}, 16), []byte(`{"id":"ZmljdGlvbmFs"}`))
 }
 
 func (f *passkeyResetFixture) passkeys() int {
@@ -201,5 +200,23 @@ func TestAPasskeyOnlyAccountNeedsANewCredentialAfterAnEmailChange(t *testing.T) 
 	}
 	if required, err := f.store.CredentialSetupRequired(ctx, f.id); err != nil || !required {
 		t.Fatalf("after the change: required=%v err=%v", required, err)
+	}
+}
+
+func addPasskeyThroughSession(t *testing.T, store *PostgresStore, accountID string, credentialID, credential []byte) {
+	t.Helper()
+	ctx := context.Background()
+	sessionHash := make([]byte, 32)
+	if _, err := rand.Read(sessionHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateSession(ctx, accountID, sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("create the session that adds the passkey: %v", err)
+	}
+	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {
+		t.Fatalf("add passkey: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_sessions WHERE token_hash = $1`, sessionHash); err != nil {
+		t.Fatalf("remove the session that added the passkey: %v", err)
 	}
 }
