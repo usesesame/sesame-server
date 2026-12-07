@@ -20,12 +20,6 @@ type passwordWorkCount struct {
 	checks  int
 }
 
-func (c *passwordWorkCount) total() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.dummies + c.checks
-}
-
 func countRealPasswordWork(t *testing.T) *passwordWorkCount {
 	t.Helper()
 	calls := &passwordWorkCount{}
@@ -168,5 +162,40 @@ func TestEveryPasswordRouteIsLimitedBeforeItsPasswordWork(t *testing.T) {
 		if !limited {
 			t.Fatalf("%s was never limited", route.name)
 		}
+	}
+}
+
+func TestAdminStepUpIsLimitedBeforeItsPasswordWork(t *testing.T) {
+	env := newAdminStepUpEnv(t)
+	actor, secret := seedTOTPAdmin(t, env, "step-up-flood-admin@example.invalid")
+	token := stepUpSession(t, env, actor, time.Now().UTC().Add(-10*time.Minute), 2)
+	calls := countRealPasswordWork(t)
+	limited := false
+	for attempt := range 40 {
+		calls.mu.Lock()
+		before := calls.checks + calls.dummies
+		calls.mu.Unlock()
+		response := adminSessionRequest(t, env, token, http.MethodPost, "/v1/admin/auth/step-up", map[string]any{"password": "fictional wrong admin password", "code": stepUpTOTPCode(t, secret, time.Now().UTC())})
+		calls.mu.Lock()
+		after := calls.checks + calls.dummies
+		calls.mu.Unlock()
+		if response.Code == http.StatusTooManyRequests {
+			if after != before {
+				t.Fatalf("refused step-up %d ran password work", attempt)
+			}
+			limited = true
+			break
+		}
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("step-up %d = %d %s", attempt, response.Code, response.Body.String())
+		}
+	}
+	if !limited {
+		t.Fatal("admin step-up was never limited")
+	}
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	if calls.checks > identityGuessLimit {
+		t.Fatalf("admin step-up ran %d password checks, want at most %d", calls.checks, identityGuessLimit)
 	}
 }

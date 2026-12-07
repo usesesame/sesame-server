@@ -128,7 +128,7 @@ func TestTheServicePoolCancelsAStatementPastItsTimeout(t *testing.T) {
 }
 
 func TestAccountEventPurgeHasAnExpiryIndex(t *testing.T) {
-	store := testdb.Open(t, Open)
+	store, _ := lifecycleTestStore(t)
 	var definition string
 	if err := store.DB().QueryRowContext(context.Background(), `
 		SELECT indexdef FROM pg_indexes
