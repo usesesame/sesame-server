@@ -134,3 +134,28 @@ func TestAUsedOrExpiredResetTokenKeepsThePasskeys(t *testing.T) {
 		}
 	}
 }
+
+func TestAPasskeyFinishingWhileItsSessionIsSignedOutIsRefused(t *testing.T) {
+	f := newPasskeyResetFixture(t, "acct-passkey-during-sign-out", "fictional-old-hash", true)
+	stolen := f.signIn(171, time.Now().UTC().Add(time.Hour))
+	signOut, err := f.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = signOut.Rollback() })
+	if _, err := signOut.ExecContext(context.Background(), `DELETE FROM sesame_sessions WHERE token_hash = $1`, stolen); err != nil {
+		t.Fatalf("sign the session out: %v", err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- f.finishPasskey(stolen, 172) }()
+	waitForBlockedCount(t, f.db, 1)
+	if err := signOut.Commit(); err != nil {
+		t.Fatalf("commit the sign out: %v", err)
+	}
+	if err := awaitResult(t, finished); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a passkey that finished while its session was signed out = %v, want ErrNotFound", err)
+	}
+	if f.passkeys() != 0 {
+		t.Fatal("a passkey from a signed out session was saved")
+	}
+}

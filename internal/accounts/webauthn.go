@@ -67,14 +67,15 @@ func (s *PostgresStore) AddCredential(ctx context.Context, accountID string, ses
 	if err != nil {
 		return err
 	}
-	var current bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM sesame_sessions WHERE token_hash = $1 AND account_id = $2 AND expires_at > NOW())
-	`, sessionTokenHash, accountID).Scan(&current); err != nil {
-		return err
-	}
-	if !current {
+	var current int
+	err = tx.QueryRowContext(ctx, `
+		SELECT 1 FROM sesame_sessions WHERE token_hash = $1 AND account_id = $2 AND expires_at > NOW() FOR SHARE
+	`, sessionTokenHash, accountID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
+	}
+	if err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_webauthn_credentials (credential_id, account_id, credential, name)
