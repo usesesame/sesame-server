@@ -1,6 +1,10 @@
 package syncv3http
 
-import "sync"
+import (
+	"sync"
+
+	"usesesame.app/backend/internal/syncsvc"
+)
 
 const (
 	defaultUploadBudgetBytes = 48 << 20
@@ -26,6 +30,10 @@ func newTransferGate(uploadBudget int64, downloadLimit int) *transferGate {
 	}
 }
 
+func uploadSlot(caller syncsvc.Caller) string {
+	return caller.OwnerKey + "/" + caller.TokenDeviceID
+}
+
 func uploadWeight(declared int64) int64 {
 	if declared < 0 || declared > snapshotBodyBytes {
 		return snapshotBodyBytes
@@ -33,19 +41,19 @@ func uploadWeight(declared int64) int64 {
 	return max(declared, smallBodyBytes)
 }
 
-func (gate *transferGate) beginUpload(owner string, declared int64) (func(), bool) {
+func (gate *transferGate) beginUpload(slot string, declared int64) (func(), bool) {
 	weight := uploadWeight(declared)
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
-	if _, busy := gate.uploading[owner]; busy || gate.uploadBytes+weight > gate.uploadBudget {
+	if _, busy := gate.uploading[slot]; busy || gate.uploadBytes+weight > gate.uploadBudget {
 		return nil, false
 	}
-	gate.uploading[owner] = struct{}{}
+	gate.uploading[slot] = struct{}{}
 	gate.uploadBytes += weight
 	return func() {
 		gate.mu.Lock()
 		defer gate.mu.Unlock()
-		delete(gate.uploading, owner)
+		delete(gate.uploading, slot)
 		gate.uploadBytes -= weight
 	}, true
 }

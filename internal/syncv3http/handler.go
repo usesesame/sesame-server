@@ -405,16 +405,33 @@ func (handler *Handler) Upload(response http.ResponseWriter, request *http.Reque
 	if !ok {
 		return
 	}
-	release, admitted := handler.transfers.beginUpload(caller.OwnerKey, request.ContentLength)
+	signed, ok := readSignature(response, request)
+	if !ok {
+		return
+	}
+	if request.ContentLength > snapshotBodyBytes {
+		writeError(response, codeTooLarge)
+		return
+	}
+	if err := handler.service.AdmitUpload(request.Context(), caller, signed); err != nil {
+		writeServiceError(response, err)
+		return
+	}
+	release, admitted := handler.transfers.beginUpload(uploadSlot(caller), request.ContentLength)
 	release, ok = startTransfer(response, release, admitted)
 	if !ok {
 		return
 	}
 	defer release()
-	input, signed, ok := readSignedJSON[uploadRequest](response, request, snapshotBodyBytes)
+	body, ok := readBody(response, request, snapshotBodyBytes)
 	if !ok {
 		return
 	}
+	var input uploadRequest
+	if !decodeJSON(response, body, &input) {
+		return
+	}
+	signed.Body = body
 	ciphertext, ok := decodeBase64(response, input.Ciphertext)
 	if !ok {
 		return

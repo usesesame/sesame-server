@@ -689,6 +689,12 @@ over the route's limit gets `413 sync_too_large`. Deleting an account also
 deletes its synced vault. A self-hosted server answers `507 sync_server_full`
 when its disk is full, and the hosted service does not send that code.
 
+On the hosted service, each Sync operation has a limit per client address, per
+device and per account. A request the device limit refuses does not count
+against the account, and the account limit is larger than any one device's, so
+one token cannot use the whole account's budget. A self-hosted server limits
+each operation per client address and per device.
+
 Authentication is the desktop device token (`Authorization: Sesame <token>`),
 never a website session, and every route that changes state also needs a
 `Sesame-Request-Signature` header from the device behind the token. The
@@ -729,7 +735,11 @@ into any Sync handler.
   same epoch succeeds without one.
 - `POST /v1/sync/snapshots` stores a signed header and one padded ciphertext.
   `409 sync_conflict` means another device got there first, and a client never
-  retries by overwriting.
+  retries by overwriting. Before it reads the body, the service checks the
+  signature header's form, its timestamp and nonce, and that the device is
+  approved and has activated the current epoch, and answers with the same code
+  it would give after the body. Each device can run one upload at a time, so
+  another device on the account keeps uploading while one transfer waits.
 - `GET /v1/sync/headers?after=N` and `GET /v1/sync/snapshot` return signed
   headers with receipts, and the newest ciphertext.
 - `POST /v1/sync/checkpoints` stores the newest signed checkpoint of the calling

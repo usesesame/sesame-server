@@ -562,6 +562,13 @@ func (t *syncTx) RecordNonce(scope, nonce string, now, expiresAt time.Time) (boo
 	return changed == 1, nil
 }
 
+func (t *syncTx) NonceRecorded(scope, nonce string, now time.Time) (bool, error) {
+	var recorded bool
+	err := t.db.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM sync_nonces WHERE scope = ? AND nonce = ? AND expires_at > ?)`,
+		scope, nonce, storedTime(now)).Scan(&recorded)
+	return recorded, syncError(err)
+}
+
 func (t *syncTx) PurgeExpired(now time.Time) error {
 	if err := t.exec(`DELETE FROM sync_nonces WHERE expires_at <= ?`, storedTime(now)); err != nil {
 		return err

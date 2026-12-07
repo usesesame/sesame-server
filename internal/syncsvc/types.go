@@ -159,6 +159,7 @@ type Tx interface {
 	DeletePairing(vaultID, deviceID string) error
 
 	RecordNonce(scope, nonce string, now, expiresAt time.Time) (fresh bool, err error)
+	NonceRecorded(scope, nonce string, now time.Time) (bool, error)
 	PurgeExpired(now time.Time) error
 }
 
