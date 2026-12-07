@@ -423,15 +423,10 @@ func (handler *Handler) Upload(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	defer release()
-	body, ok := readBody(response, request, snapshotBodyBytes)
+	input, ok := readSignedBody[uploadRequest](response, request, &signed, snapshotBodyBytes)
 	if !ok {
 		return
 	}
-	var input uploadRequest
-	if !decodeJSON(response, body, &input) {
-		return
-	}
-	signed.Body = body
 	ciphertext, ok := decodeBase64(response, input.Ciphertext)
 	if !ok {
 		return
