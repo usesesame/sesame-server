@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	errSyncValueTooLarge = errors.New("sqlitestore: sync value does not fit in a signed 64-bit column")
+	errSyncValueTooLarge = fmt.Errorf("%w: sqlitestore: sync value does not fit in a signed 64-bit column", syncsvc.ErrInvalid)
 	errSyncValueNegative = errors.New("sqlitestore: stored sync value is negative")
 )
 
