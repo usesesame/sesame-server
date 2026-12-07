@@ -47,6 +47,20 @@ type Service struct {
 	db             *sql.DB
 	cfg            Config
 	allowedDomains map[string]struct{}
+	pauseNotifier  PauseNotifier
+}
+
+type AutomatedPause struct {
+	AccountID string
+	Email     string
+	Reason    string
+	Limit     string
+}
+
+type PauseNotifier func(ctx context.Context, tx *sql.Tx, pause AutomatedPause) error
+
+func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
+	s.pauseNotifier = notifier
 }
 
 type accountState struct {

@@ -140,7 +140,7 @@ func ValidatePublicKey(armored string, now time.Time) (ValidatedKey, error) {
 	}
 	normalized := strings.ReplaceAll(armored, "\r\n", "\n")
 	trimmed := strings.TrimSpace(normalized)
-	binaryKey, hasCRC, err := decodePublicArmor(trimmed)
+	binaryKey, hasCRC, err := decodeArmor(trimmed, armorBeginPublic, armorEndPublic)
 	if err != nil {
 		return ValidatedKey{}, err
 	}
@@ -548,12 +548,12 @@ func verifyPacketSignature(signer *parsedKeyPacket, sig parsedSig, prefixes ...[
 	}
 }
 
-func decodePublicArmor(text string) ([]byte, bool, error) {
+func decodeArmor(text, begin, end string) ([]byte, bool, error) {
 	lines := strings.Split(text, "\n")
-	if len(lines) < 3 || lines[0] != armorBeginPublic || lines[len(lines)-1] != armorEndPublic {
+	if len(lines) < 3 || lines[0] != begin || lines[len(lines)-1] != end {
 		return nil, false, ErrInvalidArmor
 	}
-	if strings.Count(text, armorBeginPublic) != 1 || strings.Count(text, armorEndPublic) != 1 {
+	if strings.Count(text, "-----BEGIN ") != 1 || strings.Count(text, "-----END ") != 1 {
 		return nil, false, ErrInvalidArmor
 	}
 	idx := 1

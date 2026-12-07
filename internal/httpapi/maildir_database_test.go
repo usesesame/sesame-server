@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math/bits"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/oidcprovider"
@@ -463,4 +466,66 @@ func TestMailHTTPEndToEndBearerSessionInternalSecretAndWKD(t *testing.T) {
 	}
 
 	_ = context.Background()
+}
+
+func TestMailWKDErrorRepliesAllowAnyOrigin(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	check := func(label string, rec *httptest.ResponseRecorder, wantStatus int) {
+		t.Helper()
+		if rec.Code != wantStatus {
+			t.Fatalf("%s status=%d, want %d body=%s", label, rec.Code, wantStatus, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Fatalf("%s Access-Control-Allow-Origin=%q, want *", label, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Fatalf("%s Access-Control-Allow-Credentials=%q, want none", label, got)
+		}
+	}
+	client := make([]byte, 3)
+	if _, err := rand.Read(client); err != nil {
+		t.Fatalf("client address: %v", err)
+	}
+	remote := fmt.Sprintf("10.%d.%d.%d:40000", client[0], client[1], client[2])
+	get := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = remote
+		request.Header.Set("Origin", "https://mail.example.invalid")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	missingKey := "/.well-known/openpgpkey/mail.example.test/hu/" + pgpcheck.WKDHash("nobody-here")
+	check("missing key", get(missingKey), http.StatusNotFound)
+	check("unknown path", get("/.well-known/openpgpkey/mail.example.test/other"), http.StatusNotFound)
+	check("unhosted policy", get("/.well-known/openpgpkey/unhosted.example.invalid/policy"), http.StatusNotFound)
+	closed, err := sql.Open("pgx", testdb.URL(t))
+	if err != nil {
+		t.Fatalf("open second handle: %v", err)
+	}
+	broken, err := maildir.New(closed, maildir.Config{PrimaryDomain: "mail.example.test", OIDCClientID: "sesame-mail", SubjectPepper: make([]byte, 32)})
+	if err != nil {
+		t.Fatalf("new maildir on second handle: %v", err)
+	}
+	_ = closed.Close()
+	failingHandler := New(Config{
+		DeploymentProfile: DeploymentProfileProject,
+		AllowedOrigin:     "https://account.example.invalid",
+		MailOrigin:        "https://mail.example.invalid",
+		WebBaseURL:        "https://account.example.invalid",
+		SessionSecure:     true,
+		Accounts:          store,
+		MailDir:           broken,
+	})
+	failing := httptest.NewRequest(http.MethodGet, missingKey, nil)
+	failing.RemoteAddr = remote
+	failing.Header.Set("Origin", "https://mail.example.invalid")
+	failingRec := httptest.NewRecorder()
+	failingHandler.ServeHTTP(failingRec, failing)
+	check("lookup failure", failingRec, http.StatusInternalServerError)
+	var limited *httptest.ResponseRecorder
+	for range 301 {
+		limited = get(missingKey)
+	}
+	check("rate limited", limited, http.StatusTooManyRequests)
 }
