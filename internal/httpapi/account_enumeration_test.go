@@ -332,7 +332,8 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 		revokedWithCode := registerRequest(handler, client, registrationBody(revoked, openCode))
 		assertUniformResponse(t, "a revoked address with an open invite", eligible, revokedWithCode)
 		listedLater := fixture("listed-later")
-		clearEnumerationFixtures(t, store, client, listedLater)
+		badCodeClient := address(11)
+		clearEnumerationFixtures(t, store, badCodeClient, listedLater)
 		boundCode := fmt.Sprintf("fictional-bound-invite-%d", seed)
 		expiredCode := fmt.Sprintf("fictional-expired-list-invite-%d", seed)
 		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status) VALUES ($1, 'eligible')`, listedLater); err != nil {
@@ -354,7 +355,7 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 			{revoked, expiredCode},
 		}
 		for _, attempt := range badCodes {
-			response := registerRequest(handler, client, registrationBody(attempt.email, attempt.code))
+			response := registerRequest(handler, badCodeClient, registrationBody(attempt.email, attempt.code))
 			badCodeRequests++
 			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "registration_not_eligible") {
 				t.Fatalf("a bad invite code for %s = %d %s, want 403 registration_not_eligible", attempt.email, response.Code, response.Body.String())
