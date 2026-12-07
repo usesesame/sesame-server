@@ -502,6 +502,9 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 	if err := revokePreVerificationCredentials(ctx, tx, accountID, wasVerified); err != nil {
 		return User{}, err
 	}
+	if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
+		return User{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_desktop_connections WHERE account_id = $1`, accountID); err != nil {
 		return User{}, err
 	}
@@ -519,6 +522,11 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 		return User{}, err
 	}
 	return user, nil
+}
+
+func deletePasskeysTx(ctx context.Context, tx *sql.Tx, accountID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID)
+	return err
 }
 
 func revokePreVerificationCredentials(ctx context.Context, tx *sql.Tx, accountID string, accountWasVerified bool) error {
@@ -634,6 +642,9 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 		return EmailChangeResult{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+		return EmailChangeResult{}, err
+	}
+	if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
 		return EmailChangeResult{}, err
 	}
 	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {

@@ -232,8 +232,12 @@ of the confirmation endpoint.
 `user` is `{id,email,emailVerified,betaAccess}`. Confirming an email change or
 password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
-desktop token in that transaction. A completed email change also queues a
-security notice to the previous address. Recovery also revokes every passkey and
+desktop token in that transaction. A password reset and a completed email
+change both remove every passkey on the account in that transaction, including
+one added while the link was pending. A passkey-only account signs in with the
+new password after a reset, and after an email change its account summary
+reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
+queues a security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of
 when it was created. Credentials an attacker attached to an unverified account
@@ -305,7 +309,10 @@ creation of the replacement current session are one database transaction.
   WebAuthn passkey for the signed-in account. Registration requires a
   confirmation, described above. The finish step answers
   `400 passkey_ceremony_mismatch` to a ceremony that was not started as a
-  registration for this account.
+  registration for this account. The passkey is saved only while the session
+  that finishes it still exists, so a finish that arrives after a reset by
+  email or an email change ended that session answers `401 session_expired`
+  and saves nothing.
 - `POST /v1/auth/passkey/login/begin` and `.../finish` sign in with a
   discoverable passkey and mark the session recently authenticated.
 - `GET /v1/account/passkeys` lists them; `DELETE /v1/account/passkeys?id=<hex>`

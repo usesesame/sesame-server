@@ -598,9 +598,7 @@ func TestCredentialSetupIsRequiredAfterFirstVerificationUntilACredentialExists(t
 		t.Fatalf("verified account without credentials setup required = %v, error = %v, want true", required, err)
 	}
 
-	if err := store.AddCredential(ctx, "acct-setup-state", bytes.Repeat([]byte{0x23}, 16), []byte(`{"id":"ZmljdGlvbmFs"}`), "Fictional passkey"); err != nil {
-		t.Fatalf("add passkey: %v", err)
-	}
+	addPasskeyThroughSession(t, store, "acct-setup-state", bytes.Repeat([]byte{0x23}, 16), []byte(`{"id":"ZmljdGlvbmFs"}`))
 	if required, err := store.CredentialSetupRequired(ctx, "acct-setup-state"); err != nil || required {
 		t.Fatalf("account with a passkey setup required = %v, error = %v, want false", required, err)
 	}

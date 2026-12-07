@@ -18,9 +18,7 @@ func seedPasskeys(t *testing.T, store *PostgresStore, accountID, passwordHash st
 	ids := make([][]byte, 0, count)
 	for index := range count {
 		id := bytes.Repeat([]byte{byte(0x40 + index)}, 16)
-		if err := store.AddCredential(ctx, accountID, id, []byte(`{"id":"ZmljdGlvbmFs"}`), "Fictional passkey"); err != nil {
-			t.Fatalf("add passkey: %v", err)
-		}
+		addPasskeyThroughSession(t, store, accountID, id, []byte(`{"id":"ZmljdGlvbmFs"}`))
 		ids = append(ids, id)
 	}
 	return ids
