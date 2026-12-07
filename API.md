@@ -689,6 +689,12 @@ over the route's limit gets `413 sync_too_large`. Deleting an account also
 deletes its synced vault. A self-hosted server answers `507 sync_server_full`
 when its disk is full, and the hosted service does not send that code.
 
+On the hosted service, each Sync operation has a limit per client address, per
+device and per account. A request the device limit refuses does not count
+against the account, and the account limit is larger than any one device's, so
+one token cannot use the whole account's budget. A self-hosted server limits
+each operation per client address and per device.
+
 Authentication is the desktop device token (`Authorization: Sesame <token>`),
 never a website session, and every route that changes state also needs a
 `Sesame-Request-Signature` header from the device behind the token. The
@@ -729,7 +735,16 @@ into any Sync handler.
   same epoch succeeds without one.
 - `POST /v1/sync/snapshots` stores a signed header and one padded ciphertext.
   `409 sync_conflict` means another device got there first, and a client never
-  retries by overwriting.
+  retries by overwriting. Before it reads the body, the service checks the
+  signature header's form, its timestamp and nonce, and that the device is
+  approved and has activated the current epoch, and refuses at once when one
+  of these fails. The signature itself covers the body, so it is checked after
+  the body is read, and a forged request from a device that has not activated
+  answers `403 sync_forbidden` rather than `401 sync_signature_invalid`. Each
+  device can run one upload at a time, so another device on the account keeps
+  uploading while one transfer waits. The uploads of one account together take
+  at most half of the server's upload budget, and an upload past that answers
+  `503 sync_unavailable` with `Retry-After` before its body is read.
 - `GET /v1/sync/headers?after=N` and `GET /v1/sync/snapshot` return signed
   headers with receipts, and the newest ciphertext.
 - `POST /v1/sync/checkpoints` stores the newest signed checkpoint of the calling
@@ -890,7 +905,9 @@ does not cancel anything.
 `/v1/admin/*` is called only by the separate admin origin. It uses a distinct
 cookie, session table, CSRF token and eight-hour TTL. Password plus TOTP is
 required. There is no public admin registration; `cmd/adminctl bootstrap`
-creates the first one-time setup link.
+creates the first one-time setup link. Admin sign-in allows 20 attempts a
+minute from one client before any password is checked, whatever the email
+looks like, and then 5 a minute for each email address.
 
 Destructive actions also require a fresh credential check: user deletion,
 owner release and beta changes, suspension, session and device revocation,

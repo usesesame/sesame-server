@@ -40,6 +40,8 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("checkpoints ahead of the head are kept for the other devices", func(t *testing.T) { testCheckpointsAheadOfTheHead(t, factory) })
 	t.Run("a key package is deleted once its device activates it", func(t *testing.T) { testKeyPackagesGoAtActivation(t, factory) })
 	t.Run("the device list stops growing at its cap except for removals", func(t *testing.T) { testDeviceListCap(t, factory) })
+	t.Run("an upload is admitted before its body only for an activated device with a fresh header", func(t *testing.T) { testUploadAdmission(t, factory) })
+	t.Run("a nonce reads as recorded only in its scope and until it expires", func(t *testing.T) { testNonceRecorded(t, factory) })
 }
 
 func expect(t *testing.T, err, want error) {
@@ -1130,4 +1132,100 @@ func testKeyPackagesGoAtActivation(t *testing.T, factory Factory) {
 	}
 	e.activate(desktop)
 	expect(t, func() error { _, err := e.svc.KeyPackage(ctx, e.caller(desktop)); return err }(), syncsvc.ErrNotFound)
+}
+
+func testUploadAdmission(t *testing.T, factory Factory) {
+	e := newEnv(t, factory, syncsvc.Config{})
+	ctx := context.Background()
+	laptop, desktop, phone, tablet := e.newDevice("laptop"), e.newDevice("desktop"), e.newDevice("phone"), e.newDevice("tablet")
+	admit := func(d device, request syncsvc.SignedRequest) error {
+		return e.svc.AdmitUpload(ctx, e.caller(d), request)
+	}
+	expect(t, admit(laptop, e.sign(laptop, "POST", "/v1/sync/envelope", nil)), syncsvc.ErrNoVault)
+	e.createVault(laptop)
+
+	now := uint64(e.clock.Now().Unix())
+	expect(t, admit(laptop, e.signWith(laptop, laptop.token, "POST", "/v1/sync/envelope", nil, now-syncproto.RequestTimestampSkew-1)), syncsvc.ErrSignature)
+	expect(t, admit(laptop, e.signWith(laptop, laptop.token, "POST", "/v1/sync/envelope", nil, now+syncproto.RequestTimestampSkew+1)), syncsvc.ErrSignature)
+	if err := admit(laptop, e.signWith(laptop, laptop.token, "POST", "/v1/sync/envelope", nil, now-syncproto.RequestTimestampSkew)); err != nil {
+		t.Fatalf("a header at the edge of the window was refused: %v", err)
+	}
+
+	body := []byte("upload-1")
+	request := e.sign(laptop, "POST", "/v1/sync/envelope", body)
+	if err := admit(laptop, request); err != nil {
+		t.Fatalf("an activated device was refused: %v", err)
+	}
+	if err := admit(laptop, request); err != nil {
+		t.Fatalf("admitting a header spent its nonce: %v", err)
+	}
+	ciphertext := content(1)
+	if _, err := e.svc.Upload(ctx, e.caller(laptop), request, syncsvc.UploadInput{Header: e.header(laptop, 1, nil, ciphertext), Ciphertext: ciphertext}); err != nil {
+		t.Fatalf("the upload whose header was admitted failed: %v", err)
+	}
+	expect(t, admit(laptop, request), syncsvc.ErrReplay)
+
+	stranger := e.newDevice("stranger")
+	expect(t, admit(stranger, e.sign(stranger, "POST", "/v1/sync/envelope", nil)), syncsvc.ErrForbidden)
+
+	offer := syncsvc.PairingOffer{DeviceID: phone.id, SigningKey: phone.signingKey(), PackageKey: phone.packageKey(), Message: []byte("offer")}
+	if err := e.svc.BeginPairing(ctx, e.caller(phone), e.sign(phone, "POST", "/v1/sync/pair", []byte("offer")), offer); err != nil {
+		t.Fatalf("begin pairing: %v", err)
+	}
+	expect(t, admit(phone, e.sign(phone, "POST", "/v1/sync/envelope", nil)), syncsvc.ErrForbidden)
+
+	e.confirmPairing(laptop, desktop)
+	list := e.list(laptop)
+	entry := e.addEntry(laptop, desktop)
+	if err := e.svc.Approve(ctx, e.caller(laptop), e.sign(laptop, "POST", "/v1/sync/approve", []byte("approve")), syncsvc.ApproveInput{Entry: entry, Package: e.keyPackage(laptop, desktop, list.Epoch(), entry.Digest())}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	expect(t, admit(desktop, e.sign(desktop, "POST", "/v1/sync/envelope", nil)), syncsvc.ErrNotActivated)
+	e.activate(desktop)
+	if err := admit(desktop, e.sign(desktop, "POST", "/v1/sync/envelope", nil)); err != nil {
+		t.Fatalf("an activated second device was refused: %v", err)
+	}
+
+	e.pair(laptop, tablet)
+	if err := e.remove(laptop, tablet, desktop); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	expect(t, admit(tablet, e.sign(tablet, "POST", "/v1/sync/envelope", nil)), syncsvc.ErrForbidden)
+}
+
+func testNonceRecorded(t *testing.T, factory Factory) {
+	storage := factory(t)
+	ctx := context.Background()
+	start := time.Unix(1_800_000_000, 0).UTC()
+	expires := start.Add(10 * time.Minute)
+	recorded := func(scope, nonce string, at time.Time) bool {
+		t.Helper()
+		var seen bool
+		if err := storage.View(ctx, func(tx syncsvc.Tx) error {
+			var err error
+			seen, err = tx.NonceRecorded(scope, nonce, at)
+			return err
+		}); err != nil {
+			t.Fatalf("read nonce: %v", err)
+		}
+		return seen
+	}
+	if recorded("scope-a", "nonce-one", start) {
+		t.Fatal("an unseen nonce read as recorded")
+	}
+	if err := storage.Update(ctx, func(tx syncsvc.Tx) error {
+		_, err := tx.RecordNonce("scope-a", "nonce-one", start, expires)
+		return err
+	}); err != nil {
+		t.Fatalf("record nonce: %v", err)
+	}
+	if !recorded("scope-a", "nonce-one", start.Add(time.Minute)) {
+		t.Fatal("a live nonce read as unseen")
+	}
+	if recorded("scope-b", "nonce-one", start.Add(time.Minute)) || recorded("scope-a", "nonce-two", start.Add(time.Minute)) {
+		t.Fatal("a nonce read as recorded in another scope or under another value")
+	}
+	if recorded("scope-a", "nonce-one", expires) {
+		t.Fatal("an expired nonce read as recorded")
+	}
 }

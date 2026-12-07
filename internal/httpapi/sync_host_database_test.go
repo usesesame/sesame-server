@@ -273,9 +273,11 @@ func TestHostedSyncHostAppliesTheRateLimitsPerOperationAndPerDevice(t *testing.T
 			t.Fatalf("reset %d was refused early: %d %s", attempt, recorder.Code, recorder.Body.String())
 		}
 	}
-	recorder, _, ok := env.authenticate("reset", alpha.token, env.nextIP())
-	if ok || recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") == "" {
-		t.Fatalf("the device limit did not stop reset: ok=%v status=%d", ok, recorder.Code)
+	for attempt := 1; attempt <= 3*limit.perAccount; attempt++ {
+		recorder, _, ok := env.authenticate("reset", alpha.token, env.nextIP())
+		if ok || recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") == "" {
+			t.Fatalf("the device limit did not stop reset %d: ok=%v status=%d", attempt, ok, recorder.Code)
+		}
 	}
 	if recorder, _, ok := env.authenticate("state", alpha.token, env.nextIP()); !ok {
 		t.Fatalf("exhausting reset also stopped state: %d", recorder.Code)
@@ -284,13 +286,13 @@ func TestHostedSyncHostAppliesTheRateLimitsPerOperationAndPerDevice(t *testing.T
 		t.Fatalf("another account was stopped by this device's limit: %d", recorder.Code)
 	}
 
-	remaining := limit.perAccount - limit.perDevice - 1
+	remaining := limit.perAccount - limit.perDevice
 	for attempt := 1; attempt <= remaining; attempt++ {
 		if recorder, caller, ok := env.authenticate("reset", secondToken, env.nextIP()); !ok || caller.TokenDeviceID != secondDevice {
 			t.Fatalf("second device reset %d was refused: %d", attempt, recorder.Code)
 		}
 	}
-	recorder, _, ok = env.authenticate("reset", secondToken, env.nextIP())
+	recorder, _, ok := env.authenticate("reset", secondToken, env.nextIP())
 	if ok || recorder.Code != http.StatusTooManyRequests {
 		t.Fatalf("the account limit did not stop a second device: ok=%v status=%d", ok, recorder.Code)
 	}

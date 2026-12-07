@@ -74,7 +74,7 @@ test('every route that changes state needs a device signature', () => {
   for (const operation of changing) {
     const match = handler.match(new RegExp(`Authenticate\\(response, request, "${operation}"\\)[\\s\\S]*?\\n}\\n`))
     assert.ok(match, `no handler authenticates ${operation}`)
-    assert.match(match[0], /readSigned(?:JSON|Empty)/, `${operation} must read a signed request`)
+    assert.match(match[0], /readSigned(?:JSON|Empty)|readSignature[\s\S]*readSignedBody/, `${operation} must read a signed request`)
   }
   const reads = ['state', 'device-list', 'devices', 'pairing-mine', 'key-package', 'headers', 'download']
   for (const operation of reads) {
