@@ -73,4 +73,6 @@ func TestTheSelfHostedServerRefusesAnUploadItCannotAcceptBeforeReadingItsBody(t 
 	if code, body := laptop.upload(1); code != http.StatusCreated {
 		t.Fatalf("the laptop could not upload after the refusals: %d %v", code, body)
 	}
+	laptop.nonce--
+	expectError(t, laptop.stalledUpload(t, laptop.uploadSignature(uint64(e.clock.Now().Unix()), laptop.key)), http.StatusConflict, "sync_replayed")
 }

@@ -417,7 +417,7 @@ func (handler *Handler) Upload(response http.ResponseWriter, request *http.Reque
 		writeServiceError(response, err)
 		return
 	}
-	release, admitted := handler.transfers.beginUpload(uploadSlot(caller), request.ContentLength)
+	release, admitted := handler.transfers.beginUpload(caller.OwnerKey, caller.TokenDeviceID, request.ContentLength)
 	release, ok = startTransfer(response, release, admitted)
 	if !ok {
 		return

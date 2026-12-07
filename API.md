@@ -737,9 +737,14 @@ into any Sync handler.
   `409 sync_conflict` means another device got there first, and a client never
   retries by overwriting. Before it reads the body, the service checks the
   signature header's form, its timestamp and nonce, and that the device is
-  approved and has activated the current epoch, and answers with the same code
-  it would give after the body. Each device can run one upload at a time, so
-  another device on the account keeps uploading while one transfer waits.
+  approved and has activated the current epoch, and refuses at once when one
+  of these fails. The signature itself covers the body, so it is checked after
+  the body is read, and a forged request from a device that has not activated
+  answers `403 sync_forbidden` rather than `401 sync_signature_invalid`. Each
+  device can run one upload at a time, so another device on the account keeps
+  uploading while one transfer waits. The uploads of one account together take
+  at most half of the server's upload budget, and an upload past that answers
+  `503 sync_unavailable` with `Retry-After` before its body is read.
 - `GET /v1/sync/headers?after=N` and `GET /v1/sync/snapshot` return signed
   headers with receipts, and the newest ciphertext.
 - `POST /v1/sync/checkpoints` stores the newest signed checkpoint of the calling

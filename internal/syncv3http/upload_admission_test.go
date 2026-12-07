@@ -232,3 +232,28 @@ func TestAnUploadWhoseCheckCannotReadStorageTakesNoSlot(t *testing.T) {
 		})
 	}
 }
+
+func TestTwoDevicesOfOneAccountCannotTakeMoreThanHalfTheUploadBudget(t *testing.T) {
+	f := newFixture(t)
+	owner := newDevice(deviceAID, "a")
+	other := newDevice(deviceBID, "b")
+	f.createVault(owner)
+	f.approve(owner, other)
+	f.activate(other)
+
+	slow := f.startSlowUpload(owner, f.sign(owner.key, owner.token, http.MethodPost, snapshotsTarget, nil))
+	slow.holding(t)
+
+	large := &countingBody{reader: bytes.NewReader(f.uploadBody(other, 1))}
+	busy := f.serve(other, http.MethodPost, snapshotsTarget, large, f.sign(other.key, other.token, http.MethodPost, snapshotsTarget, nil))
+	expectError(t, busy, http.StatusServiceUnavailable, "sync_unavailable")
+	if large.read != 0 {
+		t.Fatal("a second full upload from the same account read its body")
+	}
+
+	if accepted := f.signed(other, http.MethodPost, snapshotsTarget, f.uploadBody(other, 1)); accepted.Code != http.StatusCreated {
+		t.Fatalf("a small upload from another device on the account was refused while the account had room: %d %s", accepted.Code, accepted.Body.String())
+	}
+	close(slow.body.release)
+	expectError(t, <-slow.done, http.StatusBadRequest, "sync_invalid")
+}
