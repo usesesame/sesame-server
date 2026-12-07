@@ -126,14 +126,18 @@ export function rewriteEnvImages(text, images) {
 // The rehearsal resolves the production API environment through `compose config`.
 // `docker run --env-file` takes literal `NAME=value` lines, so a value that spans
 // lines cannot be represented and must fail loudly instead of being truncated.
+const REHEARSAL_DROPPED_PREFIXES = ['SESAME_STRIPE_', 'SESAME_SMTP_', 'SESAME_BILLING_']
+
 export function rehearsalEnvFile(apiEnvironment, scratchURL) {
   const lines = []
   for (const [name, value] of Object.entries(apiEnvironment ?? {})) {
-    if (name === 'DATABASE_URL' || value === null || value === undefined) continue
+    if (name === 'DATABASE_URL' || name === 'SESAME_BACKGROUND_JOBS' || value === null || value === undefined) continue
+    if (REHEARSAL_DROPPED_PREFIXES.some((prefix) => name.startsWith(prefix))) continue
     const text = String(value)
     if (text.includes('\n') || text.includes('\r')) throw new Error(`The API environment variable ${name} spans multiple lines and cannot be rehearsed through an env file.`)
     lines.push(`${name}=${text}`)
   }
+  lines.push('SESAME_BACKGROUND_JOBS=off')
   lines.push(`DATABASE_URL=${scratchURL}`)
   return `${lines.join('\n')}\n`
 }

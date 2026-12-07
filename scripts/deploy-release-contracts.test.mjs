@@ -704,10 +704,18 @@ test('the rehearsal env file carries the API environment and only the scratch da
     DATABASE_URL: 'postgres://production',
     SESAME_ADMIN_ENCRYPTION_KEY: 'secret-value',
     SESAME_SMTP_FROM: 'Sesame <accounts@example.test>',
+    SESAME_SMTP_ADDR: 'smtp.example.test:587',
+    SESAME_SMTP_PASSWORD: 'fictional-smtp-password',
+    SESAME_STRIPE_SECRET_KEY: 'sk_live_fictional',
+    SESAME_STRIPE_WEBHOOK_SECRET: 'whsec_fictional',
+    SESAME_BILLING_LIVE: 'fictional live phrase',
+    SESAME_BACKGROUND_JOBS: 'on',
     SESAME_EMPTY: null,
   }, scratchURL)
   assert.ok(text.includes('SESAME_ADMIN_ENCRYPTION_KEY=secret-value'))
-  assert.ok(text.includes('SESAME_SMTP_FROM=Sesame <accounts@example.test>'))
+  assert.ok(!/SESAME_SMTP_|SESAME_STRIPE_|SESAME_BILLING_|fictional-smtp-password|sk_live_fictional|whsec_fictional|fictional live phrase/.test(text), 'the rehearsal passes payment or email settings to the previous release')
+  assert.equal(text.match(/SESAME_BACKGROUND_JOBS=/g).length, 1)
+  assert.ok(text.includes('SESAME_BACKGROUND_JOBS=off\n'))
   assert.ok(!text.includes('SESAME_EMPTY'))
   assert.equal(text.match(/DATABASE_URL=/g).length, 1)
   assert.ok(text.endsWith(`DATABASE_URL=${scratchURL}\n`))
@@ -718,6 +726,20 @@ test('the rehearsal passes the API environment through an env file, never argv',
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'deploy-release.mjs'), 'utf8')
   assert.ok(source.includes('rehearsalEnvFile(apiEnvironment'))
   assert.ok(!/flatMap\(\(\[name, value\]\) => \['-e'/.test(source))
+})
+
+test('the rehearsal never starts the previous release with the raw production env file', () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'deploy-release.mjs'), 'utf8')
+  const rehearsal = source.slice(source.indexOf('async function rehearseMigrations'), source.indexOf('async function waitFor'))
+  assert.ok(rehearsal.length > 0, 'the rehearsal function was not found')
+  assert.ok(!rehearsal.includes('prodEnvPath'), 'the rehearsal reads the production env file directly')
+  assert.match(rehearsal, /if \(!apiEnvironment\) return \{ ok: false/)
+})
+
+test('the candidate check runs no background job and gets no payment or email settings', () => {
+  const candidate = stackFile('deploy', 'compose', 'compose.candidate-check.yaml')
+  assert.match(candidate, /^\s+SESAME_BACKGROUND_JOBS: "off"$/m)
+  assert.ok(!/SESAME_SMTP_|SESAME_STRIPE_|SESAME_BILLING_/.test(candidate), 'the candidate check passes payment or email settings')
 })
 
 test('the deploy tool encrypts backups with age and reads the operator recipients', () => {

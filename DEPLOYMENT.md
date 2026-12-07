@@ -119,6 +119,11 @@ These settings are optional or have a default:
   and `SESAME_RELEASE_CANDIDATE_TOKEN` open `POST /v1/release-candidates` for
   the desktop repository's CI. The route exists only under the `project`
   profile. Leave them empty to keep it closed.
+- `SESAME_BACKGROUND_JOBS` set to `off` stops billing maintenance, the email
+  worker, Sync and security record maintenance, and the project activity
+  refresh, while the API still serves requests. Leave it unset in production.
+  The deploy tool sets it for the candidate check and the rehearsal. Any value
+  other than `on` or `off` stops the API.
 - `SESAME_CAPABILITY_SIGNING_KEY_FILE` names a file that holds the capability
   signing key, used instead of `SESAME_CAPABILITY_SIGNING_KEY`. The API
   refuses to start when it is given both. The production stack still passes
@@ -197,7 +202,11 @@ These settings are optional or have a default:
   a test key to a live key, or after Stripe deletes all test data, test mode
   subscriptions stop counting: their licences end on the next maintenance
   pass, they no longer block a live checkout, and a first live subscription is
-  not refunded as a second one. Switching back counts the old rows again. A price that should stop granting Sync goes in
+  not refunded as a second one. Switching back counts the old rows again.
+  An API with no Stripe key never ends licences of the other mode. It logs an
+  error and keeps them, and still ends licences whose period or grace period
+  is over, so removing the key by mistake does not end paid live licences.
+  A price that should stop granting Sync goes in
   `SESAME_STRIPE_RETIRED_PRICES`, a comma-separated list of Stripe price ids
   that are not the two configured prices.
   Once billing has been on, keep it configured until every subscription has
@@ -423,11 +432,17 @@ an interruption:
 2. Take a `pg_dump` backup and encrypt it to the age recipients.
 3. Stream a fresh copy of the live database into a scratch database and run
    the candidate migration and the previous revision's API against it. This
-   is the rehearsal. The host holds no age identity, so the encrypted backup
-   from step 2 cannot be read here.
+   is the rehearsal. The previous revision gets the production settings
+   without the Stripe, billing and SMTP values and with
+   `SESAME_BACKGROUND_JOBS=off`, so it can neither send mail nor change
+   licences from the copy. The rehearsal stops when the production API
+   settings cannot be resolved. The host holds no age identity, so the
+   encrypted backup from step 2 cannot be read here.
 4. Apply the migration to the production database.
 5. Start the candidate API beside the live stack on a port Caddy does not
-   route, and probe `/livez` and `/readyz`.
+   route, and probe `/livez` and `/readyz`. The candidate runs on the
+   production database with `SESAME_BACKGROUND_JOBS=off` and with no Stripe
+   or SMTP settings, so it runs no maintenance and sends no mail.
 6. Rename the staged env file over `.env.production` and bring the
    production stack up with a bounded readiness wait.
 7. Probe the live endpoints and both portals, then record the deployment.
