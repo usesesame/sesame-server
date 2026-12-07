@@ -701,7 +701,7 @@ into any Sync handler.
 - `GET /v1/sync/state` returns the vault epoch, the device list head, the
   current revision and the state of the calling device.
 - `POST /v1/sync/vault` creates the vault from a signed `create` device list
-  entry.
+  entry, and emails the account that a device was added.
 - `GET /v1/sync/device-list?after=N` returns signed device list entries.
 - `GET /v1/sync/devices` returns device states and open pairings.
 - `POST /v1/sync/pairings`, `GET /v1/sync/pairings/mine`,
