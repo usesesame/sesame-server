@@ -123,21 +123,8 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 
 	eligible := input.AllowPublic
 	uniform := false
-	if !eligible {
-		var status string
-		err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, input.Email).Scan(&status)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return User{}, err
-		case status == "registered", status == "revoked":
-			uniform = true
-		default:
-			eligible = status == "eligible"
-		}
-	}
-	inviteUsed := false
-	if !eligible && !uniform && len(input.InviteHash) > 0 {
+	inviteUsable := false
+	if !eligible && len(input.InviteHash) > 0 {
 		var inviteEmail sql.NullString
 		var exhausted, expired, revoked bool
 		err = tx.QueryRowContext(ctx, `
@@ -153,14 +140,29 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 			return User{}, err
 		case expired || revoked:
 			return User{}, ErrNotEligible
-		case exhausted:
-			uniform = true
-		case !inviteEmail.Valid || inviteEmail.String == input.Email:
-			eligible = true
-			inviteUsed = true
-		default:
+		case inviteEmail.Valid && inviteEmail.String != input.Email:
 			return User{}, ErrNotEligible
+		default:
+			inviteUsable = !exhausted
 		}
+	}
+	if !eligible {
+		var status string
+		err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, input.Email).Scan(&status)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return User{}, err
+		case status == "registered", status == "revoked":
+			uniform = true
+		default:
+			eligible = status == "eligible"
+		}
+	}
+	inviteUsed := false
+	if !eligible && !uniform && inviteUsable {
+		eligible = true
+		inviteUsed = true
 	}
 	if uniform || !eligible {
 		return User{}, ErrRegistrationNotCreated

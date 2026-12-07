@@ -331,14 +331,48 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 		})
 		revokedWithCode := registerRequest(handler, client, registrationBody(revoked, openCode))
 		assertUniformResponse(t, "a revoked address with an open invite", eligible, revokedWithCode)
-		unknownCode := registerRequest(handler, client, registrationBody(unlisted, "fictional-unknown-invite"))
-		if unknownCode.Code != http.StatusForbidden || !strings.Contains(unknownCode.Body.String(), "registration_not_eligible") {
-			t.Fatalf("an unknown invite code = %d %s, want 403 registration_not_eligible", unknownCode.Code, unknownCode.Body.String())
+		listedLater := fixture("listed-later")
+		clearEnumerationFixtures(t, store, client, listedLater)
+		boundCode := fmt.Sprintf("fictional-bound-invite-%d", seed)
+		expiredCode := fmt.Sprintf("fictional-expired-list-invite-%d", seed)
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status) VALUES ($1, 'eligible')`, listedLater); err != nil {
+			t.Fatalf("seed eligibility: %v", err)
 		}
-		if *calls != 6 {
-			t.Fatalf("password hashes = %d, want one for each of the six registrations", *calls)
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_beta_invites (code_hash, email, max_uses, uses, expires_at) VALUES ($1, 'someone-else@example.invalid', 1, 0, NOW() + INTERVAL '1 hour'), ($2, NULL, 1, 0, NOW() - INTERVAL '1 minute')`, accounts.HashSessionToken(boundCode), accounts.HashSessionToken(expiredCode)); err != nil {
+			t.Fatalf("seed invites: %v", err)
 		}
-		for _, email := range []string{unlisted, revoked} {
+		t.Cleanup(func() {
+			_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_beta_invites WHERE code_hash = ANY($1)`, [][]byte{accounts.HashSessionToken(boundCode), accounts.HashSessionToken(expiredCode)})
+		})
+		var refusal *httptest.ResponseRecorder
+		badCodeRequests := 0
+		badCodes := []struct{ email, code string }{
+			{unlisted, expiredCode},
+			{listedLater, "fictional-unknown-invite"},
+			{listedLater, boundCode},
+			{listed, boundCode},
+			{revoked, expiredCode},
+		}
+		for _, attempt := range badCodes {
+			{
+				email := attempt.email
+				response := registerRequest(handler, client, registrationBody(email, attempt.code))
+				badCodeRequests++
+				if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "registration_not_eligible") {
+					t.Fatalf("a bad invite code for %s = %d %s, want 403 registration_not_eligible", email, response.Code, response.Body.String())
+				}
+				if refusal == nil {
+					refusal = response
+				}
+				if !bytes.Equal(refusal.Body.Bytes(), response.Body.Bytes()) {
+					t.Fatalf("a bad invite code for %s answered %q, another answered %q", email, response.Body.String(), refusal.Body.String())
+				}
+			}
+		}
+		if *calls != 5+badCodeRequests {
+			t.Fatalf("password hashes = %d, want one for each of the %d registrations", *calls, 5+badCodeRequests)
+		}
+		for _, email := range []string{unlisted, revoked, listedLater} {
 			var created int
 			if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_accounts WHERE email = $1`, email).Scan(&created); err != nil {
 				t.Fatalf("count accounts for %s: %v", email, err)
