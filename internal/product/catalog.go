@@ -1,7 +1,17 @@
 package product
 
+const (
+	ProductSync = "sync"
+	ProductMail = "mail"
+)
+
+func ValidProduct(id string) bool {
+	return id == ProductSync || id == ProductMail
+}
+
 type Plan struct {
 	ID          string   `json:"id"`
+	Product     string   `json:"product,omitempty"`
 	Name        string   `json:"name"`
 	Price       string   `json:"price"`
 	AnnualPrice string   `json:"annualPrice,omitempty"`
@@ -20,7 +30,7 @@ func Plans() []Plan {
 			Includes:    []string{"Encrypted local vault", "Import from 15 formats", "Nine item types", "2FA codes and recovery details", "Windows Hello and PIN unlock", "Backup, restore, and export", "Sync with your own server"},
 		},
 		{
-			ID: "sync", Name: "Sesame Sync", Price: "1.00", AnnualPrice: "10.00", Currency: "EUR", Billing: "monthly", Available: false,
+			ID: "sync", Product: ProductSync, Name: "Sesame Sync", Price: "1.00", AnnualPrice: "10.00", Currency: "EUR", Billing: "monthly", Available: false,
 			Description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
 			Includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review", "Local access if you cancel"},
 		},

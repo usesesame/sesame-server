@@ -109,9 +109,11 @@ test('signIn surfaces the API error for rejected credentials', async () => {
 })
 
 test('register posts the legal acceptance without expecting an account back', async () => {
-  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
-    ? jsonResponse({ token: 'csrf-test' })
-    : new Response(null, { status: 202 }))
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: false })
+    return new Response(null, { status: 202 })
+  })
   const { register } = await import('../src/lib/auth')
   await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, {
     termsAccepted: true,
@@ -119,7 +121,7 @@ test('register posts the legal acceptance without expecting an account back', as
     privacyAcknowledged: true,
     privacyVersion: '2026-12-06',
   })).resolves.toBeUndefined()
-  const [url, init] = fetchMock.mock.calls[1]
+  const [url, init] = fetchMock.mock.calls[2]
   expect(url).toBe('https://api.test.invalid/v1/auth/register')
   expect(init.method).toBe('POST')
   expect(JSON.parse(init.body)).toEqual({
@@ -210,4 +212,54 @@ test('sets the first password and reports a refusal', async () => {
   await expect(setupPassword('fictional-first-password')).resolves.toBeUndefined()
   expect(fetchMock).toHaveBeenLastCalledWith('https://api.test.invalid/v1/account/password/setup', expect.objectContaining({ method: 'POST', body: JSON.stringify({ newPassword: 'fictional-first-password' }) }))
   await expect(setupPassword('fictional-second-password')).rejects.toMatchObject({ code: 'password_already_set', status: 409 })
+})
+
+async function zeroBits(text: string): Promise<number> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+  let count = 0
+  for (const value of bytes) {
+    if (value === 0) { count += 8; continue }
+    return count + Math.clz32(value) - 24
+  }
+  return count
+}
+
+test('register solves a fresh proof of work for every attempt', async () => {
+  let issued = 0
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ purpose: 'register' })
+      issued++
+      return jsonResponse({ required: true, challenge: `v1.register.fixture-${issued}`, bits: 6 })
+    }
+    return issued === 1
+      ? jsonResponse({ error: { code: 'work_required', message: 'Refresh the page and try again.' } }, 400)
+      : new Response(null, { status: 202 })
+  })
+  const { register } = await import('../src/lib/auth')
+  const legal = { termsAccepted: true, termsVersion: '2026-08-18', privacyAcknowledged: true, privacyVersion: '2026-08-18' }
+  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, legal)).rejects.toMatchObject({ code: 'work_required' })
+  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, legal)).resolves.toBeUndefined()
+  const bodies = fetchMock.mock.calls
+    .filter(([url]) => String(url).endsWith('/v1/auth/register'))
+    .map(([, init]) => JSON.parse(String(init.body)).work as { challenge: string; counter: string })
+  expect(bodies.map((work) => work.challenge)).toEqual(['v1.register.fixture-1', 'v1.register.fixture-2'])
+  for (const work of bodies) {
+    expect(work.counter).toMatch(/^(0|[1-9][0-9]*)$/)
+    expect(await zeroBits(`${work.challenge}.${work.counter}`)).toBeGreaterThanOrEqual(6)
+  }
+})
+
+test('register stops before posting when the check cannot start', async () => {
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: true, challenge: 'v1.register.fixture', bits: 99 })
+    return new Response(null, { status: 202 })
+  })
+  const { register } = await import('../src/lib/auth')
+  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, {
+    termsAccepted: true, termsVersion: '2026-08-18', privacyAcknowledged: true, privacyVersion: '2026-08-18',
+  })).rejects.toThrow()
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/register'))).toBe(false)
 })

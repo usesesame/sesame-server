@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sort"
 	"time"
 )
 
@@ -21,17 +22,17 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, provider, accountID str
 	if err != nil {
 		return err
 	}
-	if view.Status == StatusActive && s.entitles(view.PriceID) {
-		if err := recordPrice(ctx, tx, provider, view.PriceID); err != nil {
+	if product, ok := s.productFor(view.PriceID); view.Status == StatusActive && ok {
+		if err := recordPrice(ctx, tx, provider, view.PriceID, product); err != nil {
 			return err
 		}
 	}
-	entitled, err := s.priceRule(ctx, tx, provider)
+	entitledProduct, products, err := s.priceRules(ctx, tx, provider)
 	if err != nil {
 		return err
 	}
-	if live(view.Status) && !entitled(view.PriceID) {
-		slog.Warn("Sesame billing stored a subscription whose price is not a Sesame Sync price, so it grants nothing", "provider", provider)
+	if _, ok := entitledProduct(view.PriceID); live(view.Status) && !ok {
+		slog.Warn("Sesame billing stored a subscription whose price is not a configured Sesame product price, so it grants nothing", "provider", provider)
 	}
 	if view.CustomerID != "" {
 		owner, err := customerOwner(ctx, tx, provider, view.CustomerID)
@@ -56,7 +57,7 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, provider, accountID str
 	if err := upsertSubscription(ctx, tx, provider, accountID, view, now, s.live); err != nil {
 		return err
 	}
-	return reconcileLicence(ctx, tx, accountID, now, reason, provider+":"+view.SubscriptionID, entitled, s.live)
+	return reconcileAllLicences(ctx, tx, accountID, now, reason, provider+":"+view.SubscriptionID, products, entitledProduct, s.live)
 }
 
 func bindCustomer(ctx context.Context, tx *sql.Tx, provider, accountID, customerID string, live bool) error {
@@ -141,38 +142,63 @@ type desiredLicence struct {
 	graceEnds time.Time
 }
 
-func recordPrice(ctx context.Context, q querier, provider, priceID string) error {
-	if priceID == "" {
+func recordPrice(ctx context.Context, q querier, provider, priceID, product string) error {
+	if priceID == "" || product == "" {
 		return nil
 	}
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO sesame_billing_prices (provider, price_id) VALUES ($1, $2)
+		INSERT INTO sesame_billing_prices (provider, price_id, product) VALUES ($1, $2, $3)
 		ON CONFLICT (provider, price_id) DO NOTHING
-	`, provider, priceID)
+	`, provider, priceID, product)
 	return err
 }
 
-func (s *Store) priceRule(ctx context.Context, q querier, provider string) (func(string) bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT price_id FROM sesame_billing_prices WHERE provider = $1 OR $1 = ''`, provider)
+func (s *Store) priceRules(ctx context.Context, q querier, provider string) (func(string) (string, bool), []string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT price_id, product FROM sesame_billing_prices WHERE provider = $1 OR $1 = ''`, provider)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	recorded := map[string]bool{}
-	for rows.Next() {
-		var price string
-		if err := rows.Scan(&price); err != nil {
-			return nil, err
+	recorded := map[string]string{}
+	productSet := map[string]bool{syncProduct: true}
+	for _, product := range s.prices {
+		if product != "" {
+			productSet[product] = true
 		}
-		recorded[price] = true
+	}
+	for rows.Next() {
+		var price, product string
+		if err := rows.Scan(&price, &product); err != nil {
+			return nil, nil, err
+		}
+		if product == "" {
+			product = syncProduct
+		}
+		recorded[price] = product
+		productSet[product] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(price string) bool { return !s.retired[price] && (s.entitles(price) || recorded[price]) }, nil
+	products := make([]string, 0, len(productSet))
+	for product := range productSet {
+		products = append(products, product)
+	}
+	sort.Strings(products)
+	lookup := func(price string) (string, bool) {
+		if s.retired[price] {
+			return "", false
+		}
+		if product, ok := s.productFor(price); ok {
+			return product, true
+		}
+		product, ok := recorded[price]
+		return product, ok && product != ""
+	}
+	return lookup, products, nil
 }
 
-func desiredFor(ctx context.Context, tx *sql.Tx, accountID string, entitles func(string) bool, live bool) (desiredLicence, error) {
+func desiredForProduct(ctx context.Context, tx *sql.Tx, accountID, product string, productOf func(string) (string, bool), live bool) (desiredLicence, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT status, price_id, current_period_end, first_failure_at FROM sesame_billing_subscriptions WHERE account_id = $1 AND livemode = $2`, accountID, live)
 	if err != nil {
 		return desiredLicence{}, err
@@ -186,7 +212,8 @@ func desiredFor(ctx context.Context, tx *sql.Tx, accountID string, entitles func
 		if err := rows.Scan(&status, &priceID, &periodEnd, &firstFailure); err != nil {
 			return desiredLicence{}, err
 		}
-		if !entitles(priceID) {
+		matched, ok := productOf(priceID)
+		if !ok || matched != product {
 			continue
 		}
 		switch {
@@ -211,8 +238,58 @@ func desiredFor(ctx context.Context, tx *sql.Tx, accountID string, entitles func
 	return desired, nil
 }
 
-func reconcileLicence(ctx context.Context, tx *sql.Tx, accountID string, now time.Time, reason, reference string, entitles func(string) bool, live bool) error {
-	desired, err := desiredFor(ctx, tx, accountID, entitles, live)
+func liveBillingProducts(ctx context.Context, tx *sql.Tx, accountID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT product FROM sesame_licences
+		WHERE account_id = $1 AND source = 'billing' AND status IN ('pending', 'active', 'grace_period')
+	`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var products []string
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			return nil, err
+		}
+		if existing != "" {
+			products = append(products, existing)
+		}
+	}
+	return products, rows.Err()
+}
+
+func reconcileAllLicences(ctx context.Context, tx *sql.Tx, accountID string, now time.Time, reason, reference string, products []string, productOf func(string) (string, bool), live bool) error {
+	productSet := make(map[string]bool, len(products)+1)
+	for _, product := range products {
+		if product != "" {
+			productSet[product] = true
+		}
+	}
+	existingProducts, err := liveBillingProducts(ctx, tx, accountID)
+	if err != nil {
+		return err
+	}
+	for _, existing := range existingProducts {
+		productSet[existing] = true
+	}
+
+	ordered := make([]string, 0, len(productSet))
+	for product := range productSet {
+		ordered = append(ordered, product)
+	}
+	sort.Strings(ordered)
+	for _, product := range ordered {
+		if err := reconcileLicenceForProduct(ctx, tx, accountID, product, now, reason, reference, productOf, live); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reconcileLicenceForProduct(ctx context.Context, tx *sql.Tx, accountID, product string, now time.Time, reason, reference string, productOf func(string) (string, bool), live bool) error {
+	desired, err := desiredForProduct(ctx, tx, accountID, product, productOf, live)
 	if err != nil {
 		return err
 	}
@@ -222,7 +299,7 @@ func reconcileLicence(ctx context.Context, tx *sql.Tx, accountID string, now tim
 		SELECT id, status, expires_at, grace_ends_at FROM sesame_licences
 		WHERE account_id = $1 AND product = $2 AND source = 'billing' AND status IN ('pending', 'active', 'grace_period')
 		FOR UPDATE
-	`, accountID, syncProduct).Scan(&licenceID, &status, &expiresAt, &graceEnds)
+	`, accountID, product).Scan(&licenceID, &status, &expiresAt, &graceEnds)
 	current := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -236,7 +313,7 @@ func reconcileLicence(ctx context.Context, tx *sql.Tx, accountID string, now tim
 	switch desired.state {
 	case "active":
 		if !current {
-			return insertLicence(ctx, tx, accountID, "active", desired.expiresAt, nil, reference)
+			return insertLicence(ctx, tx, accountID, product, "active", desired.expiresAt, nil, reference)
 		}
 		if status == "active" && sameTime(expiresAt, desired.expiresAt) {
 			return nil
@@ -248,7 +325,7 @@ func reconcileLicence(ctx context.Context, tx *sql.Tx, accountID string, now tim
 			if !desired.graceEnds.After(now) {
 				return nil
 			}
-			return insertLicence(ctx, tx, accountID, "grace_period", desired.graceEnds, &desired.graceEnds, reference)
+			return insertLicence(ctx, tx, accountID, product, "grace_period", desired.graceEnds, &desired.graceEnds, reference)
 		}
 		if status == "grace_period" && sameTime(graceEnds, desired.graceEnds) {
 			return nil
@@ -264,7 +341,7 @@ func reconcileLicence(ctx context.Context, tx *sql.Tx, accountID string, now tim
 	}
 }
 
-func insertLicence(ctx context.Context, tx *sql.Tx, accountID, status string, expiresAt time.Time, graceEnds *time.Time, reference string) error {
+func insertLicence(ctx context.Context, tx *sql.Tx, accountID, product, status string, expiresAt time.Time, graceEnds *time.Time, reference string) error {
 	id, err := newID()
 	if err != nil {
 		return err
@@ -272,6 +349,6 @@ func insertLicence(ctx context.Context, tx *sql.Tx, accountID, status string, ex
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_licences (id, account_id, product, status, source, expires_at, grace_ends_at, receipt_reference)
 		VALUES ($1, $2, $3, $4, 'billing', $5, $6, $7)
-	`, id, accountID, syncProduct, status, expiresAt, graceEnds, reference)
+	`, id, accountID, product, status, expiresAt, graceEnds, reference)
 	return err
 }

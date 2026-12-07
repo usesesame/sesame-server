@@ -70,9 +70,30 @@ var linkKinds = map[string]linkCopy{
 }
 
 var actionLabels = map[string]string{
+	"abuse-decision":       "Contact support",
+	"abuse-warning":        "Contact support",
+	"statement-of-reasons": "Contact support",
 	"support-receipt":      "Open support",
 	"support-reply":        "Read the reply",
 	"support-staff-notify": "Open the admin console",
+}
+
+func isMultiParagraphKind(kind string) bool {
+	return kind == "abuse-decision" || kind == "statement-of-reasons"
+}
+
+func splitEmailParagraphs(body string) []string {
+	parts := strings.Split(body, "\n\n")
+	paragraphs := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			paragraphs = append(paragraphs, trimmed)
+		}
+	}
+	if len(paragraphs) == 0 {
+		return []string{body}
+	}
+	return paragraphs
 }
 
 func safeActionURL(raw string) bool {
@@ -88,7 +109,11 @@ func emailContentFor(message httpapi.AccountEmail) (emailContent, error) {
 	if message.Subject != "" && message.Body != "" {
 		content.Subject = message.Subject
 		content.Heading = message.Subject
-		content.Paragraphs = []string{message.Body}
+		if isMultiParagraphKind(message.Kind) {
+			content.Paragraphs = splitEmailParagraphs(message.Body)
+		} else {
+			content.Paragraphs = []string{message.Body}
+		}
 		if strings.HasPrefix(message.Kind, "security-") {
 			content.Closing = securityClosing(message.Kind)
 			return content, nil

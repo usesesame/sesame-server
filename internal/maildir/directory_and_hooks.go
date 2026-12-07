@@ -1,0 +1,890 @@
+package maildir
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"usesesame.app/backend/internal/accounts"
+)
+
+const (
+	complaintPauseThreshold    int64 = 2
+	hardBounceAbsoluteCeiling  int64 = 5
+	hardBounceRatioMinSent     int64 = 10
+	hardBounceRatioPercent     int64 = 5
+	rampNewAccountMaxAge             = 7 * 24 * time.Hour
+	rampGrowingAccountMaxAge         = 30 * 24 * time.Hour
+	rampNewHourlyLimit         int64 = 20
+	rampNewDailyLimit          int64 = 50
+	rampGrowingHourlyLimit     int64 = 50
+	rampGrowingDailyLimit      int64 = 200
+	rampEstablishedHourlyLimit int64 = 100
+	rampEstablishedDailyLimit  int64 = 500
+	outboundFeedbackWindow           = 24 * time.Hour
+)
+
+func (s *Service) LookupDirectoryBySubject(ctx context.Context, subjectOrAddress string) (DirectoryRecord, error) {
+	now := s.now()
+	raw := strings.TrimSpace(subjectOrAddress)
+	if raw == "" {
+		return DirectoryRecord{}, ErrNotFound
+	}
+	lowered := strings.ToLower(raw)
+	var accountID, mailboxID string
+	var matchedAliasDomain sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+			mb.account_id,
+			mb.id,
+			CASE
+				WHEN mb.oidc_sub = $1 OR lower(mb.primary_address) = $2 THEN NULL
+				ELSE (
+					SELECT al.domain FROM sesame_mail_aliases al
+					WHERE al.mailbox_id = mb.id AND al.active = TRUE AND lower(al.address) = $2
+					LIMIT 1
+				)
+			END
+		FROM sesame_mail_mailboxes mb
+		WHERE mb.oidc_sub = $1
+			OR lower(mb.primary_address) = $2
+			OR EXISTS (
+				SELECT 1 FROM sesame_mail_aliases al
+				WHERE al.mailbox_id = mb.id AND al.active = TRUE AND lower(al.address) = $2
+			)
+		LIMIT 1
+	`, raw, lowered).Scan(&accountID, &mailboxID, &matchedAliasDomain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DirectoryRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return DirectoryRecord{}, fmt.Errorf("lookup directory by subject: %w", err)
+	}
+	if matchedAliasDomain.Valid {
+		usable, err := s.aliasDomainUsable(ctx, s.db, mailboxID, matchedAliasDomain.String)
+		if err != nil {
+			return DirectoryRecord{}, err
+		}
+		if !usable {
+			return DirectoryRecord{}, ErrNotFound
+		}
+	}
+	return s.loadDirectoryRecordByAccountID(ctx, accountID, now)
+}
+
+func (s *Service) LookupDirectoryByRecipient(ctx context.Context, rawAddress string) (DirectoryRecord, error) {
+	now := s.now()
+	address := normalizeEmailAddress(rawAddress)
+	if address == "" {
+		return DirectoryRecord{}, ErrNotFound
+	}
+	var accountID, mailboxID, domain string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT mb.account_id, mb.id, al.domain
+		FROM sesame_mail_aliases al
+		JOIN sesame_mail_mailboxes mb ON mb.id = al.mailbox_id
+		WHERE lower(al.address) = $1 AND al.active = TRUE
+	`, address).Scan(&accountID, &mailboxID, &domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DirectoryRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return DirectoryRecord{}, fmt.Errorf("lookup directory by recipient: %w", err)
+	}
+	if !s.isSystemDomain(domain) {
+		var verified bool
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM sesame_mail_custom_domains
+				WHERE mailbox_id = $1 AND domain = $2 AND status = 'verified'
+			)
+		`, mailboxID, domain).Scan(&verified); err != nil {
+			return DirectoryRecord{}, fmt.Errorf("verify recipient custom domain: %w", err)
+		}
+		if !verified {
+			return DirectoryRecord{}, ErrNotFound
+		}
+	}
+	return s.loadDirectoryRecordByAccountID(ctx, accountID, now)
+}
+
+func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID string, now time.Time) (DirectoryRecord, error) {
+	state, err := s.loadAccountState(ctx, s.db, accountID, now)
+	if err != nil {
+		return DirectoryRecord{}, err
+	}
+	if state.Suspended {
+		return DirectoryRecord{}, ErrAccountSuspended
+	}
+	if !state.EmailVerified {
+		return DirectoryRecord{}, ErrEmailUnverified
+	}
+	var rec DirectoryRecord
+	var fp, armor, pausedReason sql.NullString
+	var pgpExpires sql.NullTime
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			id, oidc_sub, primary_address, mail_shard,
+			used_bytes, pgp_fingerprint, pgp_public_key_armor, pgp_expires_at,
+			outbound_enabled, outbound_paused_reason
+		FROM sesame_mail_mailboxes
+		WHERE account_id = $1
+	`, accountID).Scan(
+		&rec.MailboxID, &rec.Subject, &rec.PrimaryAddress, &rec.MailShard,
+		&rec.UsedBytes, &fp, &armor, &pgpExpires,
+		&rec.OutboundEnabled, &pausedReason,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DirectoryRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return DirectoryRecord{}, fmt.Errorf("load directory record: %w", err)
+	}
+	rec.Active = true
+	rec.PlanTier = planTierString(state.PaidMail)
+	rec.QuotaBytes = s.quotaForPlan(state.PaidMail)
+	if pausedReason.Valid {
+		rec.OutboundPausedReason = pausedReason.String
+	}
+	if fp.Valid && armor.Valid && (!pgpExpires.Valid || pgpExpires.Time.After(now)) {
+		rec.PGPFingerprint = fp.String
+		rec.PGPPublicKeyArmor = armor.String
+		if pgpExpires.Valid {
+			t := pgpExpires.Time.UTC()
+			rec.PGPExpiresAt = &t
+		}
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT al.address, al.domain
+		FROM sesame_mail_aliases al
+		WHERE al.mailbox_id = $1 AND al.active = TRUE
+			AND (
+				NOT EXISTS (
+					SELECT 1 FROM sesame_mail_custom_domains cd
+					WHERE cd.mailbox_id = al.mailbox_id AND cd.domain = al.domain
+				)
+				OR EXISTS (
+					SELECT 1 FROM sesame_mail_custom_domains cd
+					WHERE cd.mailbox_id = al.mailbox_id AND cd.domain = al.domain AND cd.status = 'verified'
+				)
+			)
+		ORDER BY al.created_at ASC, al.id ASC
+	`, rec.MailboxID)
+	if err != nil {
+		return DirectoryRecord{}, fmt.Errorf("list directory emails: %w", err)
+	}
+	defer rows.Close()
+	emails := []string{}
+	for rows.Next() {
+		var addr, domain string
+		if err := rows.Scan(&addr, &domain); err != nil {
+			return DirectoryRecord{}, fmt.Errorf("scan directory email: %w", err)
+		}
+		if !s.isSystemDomain(domain) {
+			var verified bool
+			if err := s.db.QueryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM sesame_mail_custom_domains
+					WHERE mailbox_id = $1 AND domain = $2 AND status = 'verified'
+				)
+			`, rec.MailboxID, domain).Scan(&verified); err != nil {
+				return DirectoryRecord{}, fmt.Errorf("verify alias domain: %w", err)
+			}
+			if !verified {
+				continue
+			}
+		}
+		emails = append(emails, addr)
+	}
+	if err := rows.Err(); err != nil {
+		return DirectoryRecord{}, fmt.Errorf("iterate directory emails: %w", err)
+	}
+	rec.Emails = emails
+	return rec, nil
+}
+
+func (s *Service) LookupWKDKey(ctx context.Context, rawDomain, rawHash string) ([]byte, error) {
+	now := s.now()
+	domain := normalizeDomain(rawDomain)
+	wkdHash := strings.ToLower(strings.TrimSpace(rawHash))
+	if !isValidDomain(domain) || len(wkdHash) != 32 {
+		return nil, ErrNotFound
+	}
+	var keyBytes []byte
+	var pgpExpires sql.NullTime
+	var mailboxID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT mb.id, mb.pgp_public_key_binary, mb.pgp_expires_at
+		FROM sesame_mail_aliases al
+		JOIN sesame_mail_mailboxes mb ON mb.id = al.mailbox_id
+		JOIN sesame_accounts a ON a.id = mb.account_id
+		WHERE al.domain = $1
+			AND al.wkd_hash = $2
+			AND al.active = TRUE
+			AND a.suspended_at IS NULL
+			AND a.email_verified_at IS NOT NULL
+			AND mb.pgp_public_key_binary IS NOT NULL
+		LIMIT 1
+	`, domain, wkdHash).Scan(&mailboxID, &keyBytes, &pgpExpires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lookup wkd key: %w", err)
+	}
+	if len(keyBytes) == 0 || (pgpExpires.Valid && !pgpExpires.Time.After(now)) {
+		return nil, ErrNotFound
+	}
+	if !s.isSystemDomain(domain) {
+		var verified bool
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM sesame_mail_custom_domains
+				WHERE mailbox_id = $1 AND domain = $2 AND status = 'verified'
+			)
+		`, mailboxID, domain).Scan(&verified); err != nil {
+			return nil, fmt.Errorf("verify wkd custom domain: %w", err)
+		}
+		if !verified {
+			return nil, ErrNotFound
+		}
+	}
+	return keyBytes, nil
+}
+
+type recipientMailState struct {
+	MailboxID       string
+	AccountID       string
+	Suspended       bool
+	EmailVerified   bool
+	PaidMail        bool
+	HasPGPKey       bool
+	PGPExpiresAt    *time.Time
+	UsedBytes       int64
+	QuotaBytes      int64
+	OutboundEnabled bool
+	CreatedAt       time.Time
+}
+
+func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, address string, now time.Time) (recipientMailState, bool, error) {
+	var st recipientMailState
+	var pgpExpires sql.NullTime
+	var aliasDomain string
+	err := q.QueryRowContext(ctx, `
+		SELECT
+			mb.id,
+			mb.account_id,
+			al.domain,
+			a.suspended_at IS NOT NULL,
+			a.email_verified_at IS NOT NULL,
+			EXISTS (
+				SELECT 1 FROM sesame_licences l
+				WHERE l.account_id = a.id
+					AND l.product = $2
+					AND (
+						(l.status = 'active' AND (l.expires_at IS NULL OR l.expires_at > $3))
+						OR (l.status = 'grace_period' AND l.grace_ends_at IS NOT NULL AND l.grace_ends_at > $3)
+					)
+			),
+			mb.pgp_public_key_binary IS NOT NULL AND octet_length(mb.pgp_public_key_binary) > 0,
+			mb.pgp_expires_at,
+			mb.used_bytes,
+			mb.outbound_enabled,
+			mb.created_at
+		FROM sesame_mail_aliases al
+		JOIN sesame_mail_mailboxes mb ON mb.id = al.mailbox_id
+		JOIN sesame_accounts a ON a.id = mb.account_id
+		WHERE lower(al.address) = $1 AND al.active = TRUE
+		LIMIT 1
+	`, address, accounts.MailProduct, now).Scan(
+		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.EmailVerified, &st.PaidMail,
+		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return recipientMailState{}, false, nil
+	}
+	if err != nil {
+		return recipientMailState{}, false, fmt.Errorf("lookup recipient mail state: %w", err)
+	}
+	if !s.isSystemDomain(aliasDomain) {
+		var verified bool
+		if err := q.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM sesame_mail_custom_domains
+				WHERE mailbox_id = $1 AND domain = $2 AND status = 'verified'
+			)
+		`, st.MailboxID, aliasDomain).Scan(&verified); err != nil {
+			return recipientMailState{}, false, fmt.Errorf("verify recipient custom domain: %w", err)
+		}
+		if !verified {
+			return recipientMailState{}, false, nil
+		}
+	}
+	if pgpExpires.Valid {
+		t := pgpExpires.Time.UTC()
+		st.PGPExpiresAt = &t
+	}
+	st.QuotaBytes = s.quotaForPlan(st.PaidMail)
+	return st, true, nil
+}
+
+func (s *Service) lookupSenderState(ctx context.Context, q queryRower, saslLogin string, now time.Time) (recipientMailState, bool, error) {
+	raw := strings.TrimSpace(saslLogin)
+	if raw == "" {
+		return recipientMailState{}, false, nil
+	}
+	lowered := strings.ToLower(raw)
+	var st recipientMailState
+	var pgpExpires sql.NullTime
+	var matchedAliasDomain sql.NullString
+	err := q.QueryRowContext(ctx, `
+		SELECT
+			mb.id,
+			mb.account_id,
+			a.suspended_at IS NOT NULL,
+			a.email_verified_at IS NOT NULL,
+			EXISTS (
+				SELECT 1 FROM sesame_licences l
+				WHERE l.account_id = a.id
+					AND l.product = $3
+					AND (
+						(l.status = 'active' AND (l.expires_at IS NULL OR l.expires_at > $4))
+						OR (l.status = 'grace_period' AND l.grace_ends_at IS NOT NULL AND l.grace_ends_at > $4)
+					)
+			),
+			mb.pgp_public_key_binary IS NOT NULL AND octet_length(mb.pgp_public_key_binary) > 0,
+			mb.pgp_expires_at,
+			mb.used_bytes,
+			mb.outbound_enabled,
+			mb.created_at,
+			CASE
+				WHEN mb.oidc_sub = $1 OR lower(mb.primary_address) = $2 THEN NULL
+				ELSE (
+					SELECT al.domain FROM sesame_mail_aliases al
+					WHERE al.mailbox_id = mb.id AND al.active = TRUE AND lower(al.address) = $2
+					LIMIT 1
+				)
+			END
+		FROM sesame_mail_mailboxes mb
+		JOIN sesame_accounts a ON a.id = mb.account_id
+		WHERE mb.oidc_sub = $1
+			OR lower(mb.primary_address) = $2
+			OR EXISTS (
+				SELECT 1 FROM sesame_mail_aliases al
+				WHERE al.mailbox_id = mb.id AND al.active = TRUE AND lower(al.address) = $2
+			)
+		LIMIT 1
+	`, raw, lowered, accounts.MailProduct, now).Scan(
+		&st.MailboxID, &st.AccountID, &st.Suspended, &st.EmailVerified, &st.PaidMail,
+		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
+		&matchedAliasDomain,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return recipientMailState{}, false, nil
+	}
+	if err != nil {
+		return recipientMailState{}, false, fmt.Errorf("lookup sender mail state: %w", err)
+	}
+	if matchedAliasDomain.Valid {
+		usable, err := s.aliasDomainUsable(ctx, q, st.MailboxID, matchedAliasDomain.String)
+		if err != nil {
+			return recipientMailState{}, false, err
+		}
+		if !usable {
+			return recipientMailState{}, false, nil
+		}
+	}
+	if pgpExpires.Valid {
+		t := pgpExpires.Time.UTC()
+		st.PGPExpiresAt = &t
+	}
+	st.QuotaBytes = s.quotaForPlan(st.PaidMail)
+	return st, true, nil
+}
+
+func (s *Service) EvaluateMTAHook(ctx context.Context, req MTAHookRequest) (MTAHookResponse, error) {
+	now := s.now()
+	stage := strings.ToUpper(strings.TrimSpace(req.Context.Stage))
+	switch stage {
+	case "MAIL", "RCPT", "DATA":
+	default:
+		return rejectHook(550, "5.7.1", "Unsupported MTA hook stage"), nil
+	}
+
+	var msgSize int64
+	if stage == "DATA" {
+		if req.Message == nil || req.Message.Size < 0 {
+			return rejectHook(550, "5.7.1", "Message size is missing or invalid"), nil
+		}
+		msgSize = req.Message.Size
+	}
+
+	authenticated := req.Context.SASL != nil && strings.TrimSpace(req.Context.SASL.Login) != ""
+	if authenticated {
+		return s.evaluateAuthenticatedSubmission(ctx, stage, req.Context.SASL.Login, req.Envelope.From, req.Envelope.To, msgSize, now)
+	}
+	if stage == "MAIL" {
+		return acceptHook(), nil
+	}
+	return s.evaluateInboundDelivery(ctx, stage, req.Envelope.To, msgSize, now)
+}
+
+func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, recipients []MTAHookAddress, msgSize int64, now time.Time) (MTAHookResponse, error) {
+	if len(recipients) == 0 {
+		return rejectHook(550, "5.1.1", "Recipient required"), nil
+	}
+	for _, rcpt := range recipients {
+		addr := normalizeEmailAddress(rcpt.Address)
+		if addr == "" {
+			return rejectHook(550, "5.1.1", "Invalid recipient address"), nil
+		}
+		st, found, err := s.lookupRecipientState(ctx, s.db, addr, now)
+		if err != nil {
+			return MTAHookResponse{}, err
+		}
+		if !found || st.Suspended || !st.EmailVerified {
+			return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+		}
+		if resp, blocked := s.checkRecipientEncryptionAndQuota(st, stage, msgSize, now); blocked {
+			return resp, nil
+		}
+	}
+	return acceptHook(), nil
+}
+
+func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, saslLogin string, from *MTAHookAddress, recipients []MTAHookAddress, msgSize int64, now time.Time) (MTAHookResponse, error) {
+	sender, found, err := s.lookupSenderState(ctx, s.db, saslLogin, now)
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if !found || sender.Suspended || !sender.EmailVerified {
+		return rejectHook(550, "5.7.1", "Sender account is not eligible to submit mail"), nil
+	}
+	if from == nil || strings.TrimSpace(from.Address) == "" {
+		return rejectHook(550, "5.7.1", "Sender address is required for authenticated submission"), nil
+	}
+	fromAddr := normalizeEmailAddress(from.Address)
+	if fromAddr == "" {
+		return rejectHook(550, "5.7.1", "Sender address is invalid"), nil
+	}
+	var fromDomain string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT domain FROM sesame_mail_aliases
+		WHERE mailbox_id = $1 AND active = TRUE AND lower(address) = $2
+	`, sender.MailboxID, fromAddr).Scan(&fromDomain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rejectHook(550, "5.7.1", "Sender address is not owned by the authenticated mailbox"), nil
+	}
+	if err != nil {
+		return MTAHookResponse{}, fmt.Errorf("verify sender from address: %w", err)
+	}
+	usableFrom, err := s.aliasDomainUsable(ctx, s.db, sender.MailboxID, fromDomain)
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if !usableFrom {
+		return rejectHook(550, "5.7.1", "Sender domain is not verified or active"), nil
+	}
+	if !sender.OutboundEnabled {
+		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
+	}
+	if stage == "MAIL" {
+		return acceptHook(), nil
+	}
+	if len(recipients) == 0 {
+		return rejectHook(550, "5.1.1", "Recipient required"), nil
+	}
+
+	externalCount := 0
+	for _, rcpt := range recipients {
+		addr := normalizeEmailAddress(rcpt.Address)
+		if addr == "" {
+			return rejectHook(550, "5.1.1", "Invalid recipient address"), nil
+		}
+		localRec, isLocal, err := s.lookupRecipientState(ctx, s.db, addr, now)
+		if err != nil {
+			return MTAHookResponse{}, err
+		}
+		if isLocal {
+			if localRec.Suspended || !localRec.EmailVerified {
+				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+			}
+			if resp, blocked := s.checkRecipientEncryptionAndQuota(localRec, stage, msgSize, now); blocked {
+				return resp, nil
+			}
+			continue
+		}
+		_, rcptDomain, hasAt := strings.Cut(addr, "@")
+		if hasAt {
+			hosted, err := s.IsHostedWKDPolicyDomain(ctx, rcptDomain)
+			if err != nil {
+				return MTAHookResponse{}, err
+			}
+			if hosted {
+				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+			}
+		}
+		externalCount++
+	}
+
+	if externalCount == 0 {
+		return acceptHook(), nil
+	}
+	if !sender.PaidMail {
+		return rejectHook(550, "5.7.1", "External outbound mail requires a paid Sesame Mail plan"), nil
+	}
+	if stage != "DATA" {
+		return acceptHook(), nil
+	}
+	if externalCount > math.MaxInt32 {
+		return rejectHook(550, "5.7.1", "Recipient count exceeds limit"), nil
+	}
+
+	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount, now)
+}
+
+func (s *Service) checkRecipientEncryptionAndQuota(rec recipientMailState, stage string, msgSize int64, now time.Time) (MTAHookResponse, bool) {
+	keyValid := rec.HasPGPKey && (rec.PGPExpiresAt == nil || rec.PGPExpiresAt.After(now))
+	if !keyValid {
+		if s.cfg.InboundMissingKeyAction == InboundActionReject {
+			return rejectHook(550, "5.7.1", "Recipient has no active OpenPGP encryption key"), true
+		}
+		return tempFailHook(451, "4.7.1", "Recipient has no active OpenPGP encryption key"), true
+	}
+	if stage == "DATA" {
+		if isOverQuota(rec.UsedBytes, rec.QuotaBytes, msgSize) {
+			return rejectHook(552, "5.2.2", "Recipient mailbox quota exceeded"), true
+		}
+	}
+	return MTAHookResponse{}, false
+}
+
+func isOverQuota(usedBytes, quotaBytes, deltaBytes int64) bool {
+	if quotaBytes <= 0 || usedBytes < 0 || deltaBytes < 0 {
+		return true
+	}
+	if usedBytes >= quotaBytes {
+		return true
+	}
+	return deltaBytes > quotaBytes-usedBytes
+}
+
+func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender recipientMailState, externalCount int, now time.Time) (MTAHookResponse, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return MTAHookResponse{}, fmt.Errorf("begin outbound burst check: %w", err)
+	}
+	defer tx.Rollback()
+
+	var outboundEnabled bool
+	var createdAt time.Time
+	var resumedAt sql.NullTime
+	err = tx.QueryRowContext(ctx, `
+		SELECT outbound_enabled, created_at, outbound_resumed_at
+		FROM sesame_mail_mailboxes
+		WHERE id = $1
+		FOR UPDATE
+	`, sender.MailboxID).Scan(&outboundEnabled, &createdAt, &resumedAt)
+	if err != nil {
+		return MTAHookResponse{}, fmt.Errorf("lock mailbox for outbound check: %w", err)
+	}
+	if !outboundEnabled {
+		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
+	}
+
+	var sentHour, sentDay int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $2), 0)::BIGINT,
+			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $3), 0)::BIGINT
+		FROM sesame_mail_outbound_events
+		WHERE mailbox_id = $1 AND event_type = 'sent'
+	`, sender.MailboxID, windowStart(now, time.Hour, resumedAt), windowStart(now, 24*time.Hour, resumedAt)).Scan(&sentHour, &sentDay); err != nil {
+		return MTAHookResponse{}, fmt.Errorf("sum outbound recipients: %w", err)
+	}
+
+	hourlyLimit, dailyLimit := rampLimitsForAge(now.Sub(createdAt))
+	delta := int64(externalCount)
+	exceededHour := sentHour >= hourlyLimit || delta > hourlyLimit-sentHour
+	exceededDay := sentDay >= dailyLimit || delta > dailyLimit-sentDay
+
+	if exceededHour || exceededDay {
+		reason := "burst_rate_exceeded"
+		if err := pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after crossing hourly or daily ramp limit", now); err != nil {
+			return MTAHookResponse{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return MTAHookResponse{}, fmt.Errorf("commit outbound burst pause: %w", err)
+		}
+		return rejectHook(550, "5.7.1", "Outbound sending paused due to rate limit"), nil
+	}
+
+	eventID, err := randomID("ev")
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_mail_outbound_events (id, mailbox_id, event_type, recipient_count, occurred_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, eventID, sender.MailboxID, EventSent, externalCount, now); err != nil {
+		return MTAHookResponse{}, fmt.Errorf("record outbound sent event: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return MTAHookResponse{}, fmt.Errorf("commit outbound sent event: %w", err)
+	}
+	return acceptHook(), nil
+}
+
+func rampLimitsForAge(age time.Duration) (int64, int64) {
+	switch {
+	case age < rampNewAccountMaxAge:
+		return rampNewHourlyLimit, rampNewDailyLimit
+	case age < rampGrowingAccountMaxAge:
+		return rampGrowingHourlyLimit, rampGrowingDailyLimit
+	default:
+		return rampEstablishedHourlyLimit, rampEstablishedDailyLimit
+	}
+}
+
+func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeedback) (FeedbackResult, error) {
+	now := s.now()
+	switch input.EventType {
+	case EventBounceHard, EventBounceSoft, EventComplaint:
+	default:
+		return FeedbackResult{}, ErrInvalidInput
+	}
+	if input.RecipientCount <= 0 || input.RecipientCount > math.MaxInt32 {
+		return FeedbackResult{}, ErrInvalidInput
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FeedbackResult{}, fmt.Errorf("begin delivery feedback: %w", err)
+	}
+	defer tx.Rollback()
+
+	mailboxID, err := s.resolveMailboxIDTx(ctx, tx, input.MailboxID, input.Subject, input.Address)
+	if err != nil {
+		return FeedbackResult{}, err
+	}
+
+	var currentlyEnabled bool
+	var existingReason sql.NullString
+	var resumedAt sql.NullTime
+	if err := tx.QueryRowContext(ctx, `
+		SELECT outbound_enabled, outbound_paused_reason, outbound_resumed_at
+		FROM sesame_mail_mailboxes
+		WHERE id = $1
+		FOR UPDATE
+	`, mailboxID).Scan(&currentlyEnabled, &existingReason, &resumedAt); err != nil {
+		return FeedbackResult{}, fmt.Errorf("lock mailbox for feedback: %w", err)
+	}
+
+	eventID, err := randomID("ev")
+	if err != nil {
+		return FeedbackResult{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_mail_outbound_events (id, mailbox_id, event_type, recipient_count, occurred_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, eventID, mailboxID, input.EventType, input.RecipientCount, now); err != nil {
+		return FeedbackResult{}, fmt.Errorf("insert delivery feedback event: %w", err)
+	}
+
+	var sent24h, hardBounces24h, complaints24h int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(recipient_count) FILTER (WHERE event_type = 'sent'), 0)::BIGINT,
+			COALESCE(SUM(recipient_count) FILTER (WHERE event_type = 'bounce_hard'), 0)::BIGINT,
+			COALESCE(SUM(recipient_count) FILTER (WHERE event_type = 'complaint'), 0)::BIGINT
+		FROM sesame_mail_outbound_events
+		WHERE mailbox_id = $1 AND occurred_at > $2
+	`, mailboxID, windowStart(now, outboundFeedbackWindow, resumedAt)).Scan(&sent24h, &hardBounces24h, &complaints24h); err != nil {
+		return FeedbackResult{}, fmt.Errorf("sum feedback window: %w", err)
+	}
+
+	pauseReason := ""
+	alertMessage := ""
+	switch {
+	case complaints24h >= complaintPauseThreshold:
+		pauseReason = "complaint_threshold_exceeded"
+		alertMessage = "Outbound mail paused after crossing 24h spam complaint threshold"
+	case hardBounces24h >= hardBounceAbsoluteCeiling:
+		pauseReason = "hard_bounce_threshold_exceeded"
+		alertMessage = "Outbound mail paused after crossing 24h absolute hard-bounce ceiling"
+	case hardBounceRatioExceeded(sent24h, hardBounces24h):
+		pauseReason = "hard_bounce_threshold_exceeded"
+		alertMessage = "Outbound mail paused after crossing 24h hard-bounce ratio threshold"
+	}
+
+	result := FeedbackResult{
+		Recorded:       true,
+		OutboundPaused: !currentlyEnabled,
+	}
+	if existingReason.Valid {
+		result.PauseReason = existingReason.String
+	}
+	if pauseReason != "" && currentlyEnabled {
+		if err := pauseMailboxAndAlertTx(ctx, tx, mailboxID, "critical", pauseReason, alertMessage, now); err != nil {
+			return FeedbackResult{}, err
+		}
+		result.OutboundPaused = true
+		result.PauseReason = pauseReason
+	}
+	if err := tx.Commit(); err != nil {
+		return FeedbackResult{}, fmt.Errorf("commit delivery feedback: %w", err)
+	}
+	return result, nil
+}
+
+func windowStart(now time.Time, window time.Duration, resumedAt sql.NullTime) time.Time {
+	start := now.Add(-window)
+	if resumedAt.Valid && resumedAt.Time.After(start) {
+		return resumedAt.Time
+	}
+	return start
+}
+
+func hardBounceRatioExceeded(sent24h, hardBounces24h int64) bool {
+	if sent24h < hardBounceRatioMinSent || hardBounces24h <= 0 {
+		return false
+	}
+	if hardBounces24h > math.MaxInt64/100 {
+		return true
+	}
+	if sent24h > math.MaxInt64/hardBounceRatioPercent {
+		return false
+	}
+	return hardBounces24h*100 >= sent24h*hardBounceRatioPercent
+}
+
+func (s *Service) resolveMailboxIDTx(ctx context.Context, tx *sql.Tx, mailboxID, subject, address string) (string, error) {
+	if id := strings.TrimSpace(mailboxID); id != "" {
+		var found string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM sesame_mail_mailboxes WHERE id = $1`, id).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return found, err
+	}
+	if sub := strings.TrimSpace(subject); sub != "" {
+		var found string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM sesame_mail_mailboxes WHERE oidc_sub = $1`, sub).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return found, err
+	}
+	if addr := normalizeEmailAddress(address); addr != "" {
+		var found string
+		err := tx.QueryRowContext(ctx, `
+			SELECT mb.id
+			FROM sesame_mail_aliases al
+			JOIN sesame_mail_mailboxes mb ON mb.id = al.mailbox_id
+			WHERE lower(al.address) = $1
+			LIMIT 1
+		`, addr).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return found, err
+	}
+	return "", ErrInvalidInput
+}
+
+func pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sesame_mail_mailboxes
+		SET outbound_enabled = FALSE,
+			outbound_paused_reason = $2,
+			outbound_paused_at = $3,
+			updated_at = $3
+		WHERE id = $1
+	`, mailboxID, code, now); err != nil {
+		return fmt.Errorf("pause mailbox outbound: %w", err)
+	}
+	alertID, err := randomID("alrt")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_mail_operator_alerts (id, mailbox_id, severity, code, message, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, alertID, mailboxID, severity, code, message, now); err != nil {
+		return fmt.Errorf("insert operator alert: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) ListOperatorAlerts(ctx context.Context, mailboxID string) ([]OperatorAlert, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, mailbox_id, severity, code, message, created_at, acknowledged_at
+		FROM sesame_mail_operator_alerts
+		WHERE mailbox_id = $1
+		ORDER BY created_at DESC, id DESC
+	`, mailboxID)
+	if err != nil {
+		return nil, fmt.Errorf("list operator alerts: %w", err)
+	}
+	defer rows.Close()
+	out := []OperatorAlert{}
+	for rows.Next() {
+		var a OperatorAlert
+		var ack sql.NullTime
+		if err := rows.Scan(&a.ID, &a.MailboxID, &a.Severity, &a.Code, &a.Message, &a.CreatedAt, &ack); err != nil {
+			return nil, fmt.Errorf("scan operator alert: %w", err)
+		}
+		if ack.Valid {
+			t := ack.Time.UTC()
+			a.AcknowledgedAt = &t
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate operator alerts: %w", err)
+	}
+	return out, nil
+}
+
+func normalizeEmailAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.TrimPrefix(trimmed, "<")
+	trimmed = strings.TrimSuffix(trimmed, ">")
+	trimmed = strings.ToLower(strings.TrimSpace(trimmed))
+	at := strings.IndexByte(trimmed, '@')
+	if at <= 0 || at >= len(trimmed)-1 || strings.IndexByte(trimmed[at+1:], '@') >= 0 {
+		return ""
+	}
+	return trimmed
+}
+
+func acceptHook() MTAHookResponse {
+	return MTAHookResponse{Action: "accept"}
+}
+
+func rejectHook(status int, enhanced, message string) MTAHookResponse {
+	return MTAHookResponse{
+		Action: "reject",
+		Response: &MTAHookSMTPResponse{
+			Status:   status,
+			Enhanced: enhanced,
+			Message:  message,
+		},
+	}
+}
+
+func tempFailHook(status int, enhanced, message string) MTAHookResponse {
+	return MTAHookResponse{
+		Action: "reject",
+		Response: &MTAHookSMTPResponse{
+			Status:   status,
+			Enhanced: enhanced,
+			Message:  message,
+		},
+	}
+}

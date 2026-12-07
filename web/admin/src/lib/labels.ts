@@ -72,6 +72,39 @@ export const SUSPEND_REASON_LABELS: Record<string, string> = {
   person_asked: 'The person asked',
 }
 
+export const OUTBOUND_PAUSE_REASON_LABELS: Record<string, string> = {
+  abuse: 'Abuse of the service',
+  account_takeover: 'Account looks taken over',
+  legal_order: 'Legal order',
+  person_asked: 'The person asked',
+}
+
+export const WARNING_REASON_LABELS: Record<string, string> = {
+  spam: 'Spam',
+  phishing: 'Phishing',
+  malware: 'Malware',
+  harassment: 'Harassment',
+  terms: 'Broke the Terms of Use',
+}
+
+export const ABUSE_DECISION_OUTCOME_LABELS: Record<string, string> = {
+  action_taken: 'Action taken',
+  no_action: 'No action taken',
+  referred: 'Referred to authorities',
+}
+
+export const STATEMENT_SOURCE_LABELS: Record<string, string> = {
+  own_initiative: 'Sesame review',
+  notice: 'User abuse report',
+}
+
+export function outboundState(enabled: boolean, reason = ''): string {
+  if (enabled) return 'Sending'
+  if (reason.startsWith('staff_')) return `Paused by staff, ${OUTBOUND_PAUSE_REASON_LABELS[reason.slice(6)] ?? 'other reason'}`
+  if (reason) return 'Paused by the sending limits'
+  return 'Paused'
+}
+
 const zeroDecimalCurrencies = new Set(['bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'])
 const threeDecimalCurrencies = new Set(['bhd', 'jod', 'kwd', 'omr', 'tnd'])
 

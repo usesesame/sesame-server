@@ -9,7 +9,7 @@ const outputPaths = {
   project: join(backendRoot, 'openapi', 'openapi.json'),
   operator: join(backendRoot, 'openapi', 'openapi.operator.json'),
 }
-const registrationFiles = ['server.go', 'admin_auth.go', 'sync_routes.go', 'billing_routes.go']
+const registrationFiles = ['server.go', 'admin_auth.go', 'sync_routes.go', 'billing_routes.go', 'oidc_routes.go', 'maildir_routes.go']
 
 // Query and header parameters the handlers read from the request rather than
 // from the registration string, keyed by "METHOD /path".
@@ -57,6 +57,9 @@ const queryParameters = {
   'DELETE /v1/account/passkeys': [
     { name: 'id', required: true, schema: { type: 'string' }, description: 'Hex-encoded credential id to remove.' },
   ],
+  'GET /v1/internal/mail/directory/recipient': [
+    { name: 'address', required: true, schema: { type: 'string', maxLength: 320 }, description: 'Recipient email address to resolve.' },
+  ],
 }
 
 const headerParameters = {
@@ -72,7 +75,7 @@ const headerParameters = {
 
 function registeredHandlers() {
   const routes = []
-  const pattern = /(?:service|a)[.](route|projectRoute|billingRoute)\(mux, [^,]+, "([^"]+)", (?:service|a)[.]([A-Za-z0-9_]+)(?:[(][^)]*[)])?\)/g
+  const pattern = /(?:service|a)[.](route|projectRoute|billingRoute|oidcRoute|mailRoute)\(mux, [^,]+, "([^"]+)", (?:service|a)[.]([A-Za-z0-9_]+)(?:[(][^)]*[)])?\)/g
   for (const name of registrationFiles) {
     const source = readFileSync(join(httpRoot, name), 'utf8')
     for (const match of source.matchAll(pattern)) {
@@ -80,16 +83,20 @@ function registeredHandlers() {
       if (!/^[A-Z]+$/.test(method) || !registration) {
         throw new Error(`${name} registers "${match[2]}" without an HTTP method.`)
       }
-      routes.push({ registration, handler: match[3], method, projectOnly: match[1] !== 'route' })
+      routes.push({ registration, handler: match[3], method, projectOnly: match[1] === 'projectRoute' || match[1] === 'billingRoute' })
     }
   }
   return routes
 }
 
 function tagFor(path) {
+  if (path === '/.well-known/openid-configuration' || path.startsWith('/oauth/')) return 'oidc'
+  if (path.startsWith('/.well-known/openpgpkey/')) return 'wkd'
   if (!path.startsWith('/v1/')) return 'health'
   if (path.startsWith('/v1/admin/')) return 'admin'
   if (path.startsWith('/v1/sync/')) return 'sync'
+  if (path.startsWith('/v1/internal/mail/')) return 'mail-internal'
+  if (path.startsWith('/v1/mail/')) return 'mail'
   if (path.startsWith('/v1/account/') || path.startsWith('/v1/auth/') || path.startsWith('/v1/downloads/')) return 'account'
   if (path.startsWith('/v1/desktop/')) return 'desktop'
   if (path === '/v1/release-candidates') return 'release-pipeline'
@@ -142,6 +149,16 @@ function authFor(path, method) {
       {},
     ]]
   }
+  if (path.startsWith('/v1/internal/mail/')) return ['mail-internal-secret', [{ mailInternalSecret: [] }]]
+  if (path.startsWith('/v1/mail/')) {
+    return isMutation(method)
+      ? ['oidc-bearer-or-browser-session-csrf', [{ oidcBearer: [] }, { browserSession: [], browserCsrfCookie: [], browserCsrfHeader: [] }]]
+      : ['oidc-bearer-or-browser-session', [{ oidcBearer: [] }, { browserSession: [] }]]
+  }
+  if (path.startsWith('/.well-known/openpgpkey/')) return ['public', []]
+  if (path === '/.well-known/openid-configuration' || path === '/oauth/keys' || path === '/oauth/authorize') return ['public', []]
+  if (path === '/oauth/authorize/callback') return ['browser-session', [{ browserSession: [] }]]
+  if (path === '/oauth/token' || path === '/oauth/userinfo' || path === '/oauth/introspect' || path === '/oauth/revoke') return ['oidc-client-or-bearer', []]
   if (path === '/v1/support/requests' || path.startsWith('/v1/support/access')) {
     return ['browser-csrf', [{ browserCsrfCookie: [], browserCsrfHeader: [] }]]
   }
@@ -158,6 +175,8 @@ function operationId(method, path) {
 }
 
 function availability(path) {
+  if (path === '/.well-known/openid-configuration' || path.startsWith('/oauth/') || path.startsWith('/v1/account/oidc/')) return 'configured-oidc-only'
+  if (path.startsWith('/v1/mail/') || path.startsWith('/v1/internal/mail/') || path.startsWith('/.well-known/openpgpkey/')) return 'configured-mail-only'
   if (path.startsWith('/v1/sync/')) return 'operator-enabled'
   if (path.startsWith('/v1/billing/') || path.startsWith('/v1/account/billing') || /^\/v1\/admin\/users\/[^/]+\/billing\//.test(path)) return 'configured-billing-only'
   if (path.startsWith('/v1/admin/')) return 'configured-admin-only'
@@ -234,6 +253,10 @@ function build(profile) {
       ['billing-provider', 'Signed payment provider webhooks. Registered only when billing is configured.'],
       ['admin', 'Separate-origin administrator control plane.'],
       ['sync', 'Ciphertext-only Sync. Off until the operator turns it on. Changing requests carry a device signature.'],
+      ['oidc', 'Optional OpenID Connect provider for Sesame apps. Off until configured.'],
+      ['mail', 'Unified Sesame Mail directory, alias, custom domain, OpenPGP key, and app password management. Off until configured.'],
+      ['mail-internal', 'Internal Sesame Mail directory, app-password verification, MTA hook, and delivery feedback endpoints for the mail engine. Off until configured.'],
+      ['wkd', 'Public OpenPGP Web Key Directory endpoints for Sesame Mail domains. Off until configured.'],
     ].map(([name, description]) => ({ name, description })),
     paths: Object.fromEntries(Object.entries(paths).sort(([left], [right]) => left.localeCompare(right))),
     components: {
@@ -253,6 +276,8 @@ function build(profile) {
         desktopToken: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'Exact form: Sesame <opaque device token>.' },
         releasePipelineToken: { type: 'apiKey', in: 'header', name: 'Authorization', description: 'Protected release-pipeline bearer credential.' },
         stripeSignature: { type: 'apiKey', in: 'header', name: 'Stripe-Signature', description: 'HMAC SHA-256 over the timestamp and the raw body with the endpoint secret, checked before the body is parsed.' },
+        oidcBearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'Audience-scoped Sesame OIDC access token.' },
+        mailInternalSecret: { type: 'apiKey', in: 'header', name: 'X-Sesame-Mail-Secret', description: 'Shared secret authenticating the Sesame Mail engine to internal directory and MTA hook endpoints.' },
       },
       schemas: {
         ErrorEnvelope: {

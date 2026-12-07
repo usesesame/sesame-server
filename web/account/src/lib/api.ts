@@ -29,6 +29,8 @@ export const API_ROUTES = {
   logout: '/v1/auth/logout',
   registration: '/v1/auth/registration',
   register: '/v1/auth/register',
+  workChallenge: '/v1/auth/work-challenge',
+  abuseReports: '/v1/abuse/reports',
   requestEmailVerification: '/v1/auth/email/verification/request',
   confirmEmailVerification: '/v1/auth/email/verification/confirm',
   requestPasswordRecovery: '/v1/auth/password/recovery/request',

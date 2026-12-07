@@ -108,6 +108,12 @@ func (audience routeAudience) label() string {
 		return "release"
 	case audienceBillingProvider:
 		return "billing"
+	case audienceOIDCProvider:
+		return "oidc"
+	case audienceMailAPI:
+		return "mail"
+	case audienceMailInternal:
+		return "mail_internal"
 	default:
 		return "unknown"
 	}

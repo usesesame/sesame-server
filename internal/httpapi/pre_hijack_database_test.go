@@ -102,7 +102,7 @@ func newPreHijackEnv(t *testing.T) *preHijackEnv {
 	}
 	env.handler = New(Config{
 		Accounts: store, AllowedOrigin: preHijackOrigin, WebBaseURL: preHijackOrigin,
-		RegistrationMode: "public", EmailSender: emails, Passkeys: wa,
+		RegistrationMode: "public", RegisterWorkBits: WorkProofOff, EmailSender: emails, Passkeys: wa,
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})
 	t.Cleanup(func() {

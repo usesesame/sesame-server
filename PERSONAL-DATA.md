@@ -18,6 +18,10 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
 | `sesame_rate_limits` | Attempt counters keyed by a peppered hash of the client address or email, or by an account or device id, never a raw address | 1 day after the last attempt | No, it expires |
+| `sesame_spent_work_challenges` | A SHA-256 digest of each sign-up or abuse report check that was used, so it works once. It holds no address or account | Until the hourly clean-up after the check expires, about 1 hour and 12 minutes at most | No, it expires |
+| `sesame_oidc_auth_requests` | Pending OpenID Connect sign-in requests, PKCE challenges and hashed single-use authorization codes for Sesame apps | Until they expire | Yes |
+| `sesame_oidc_refresh_tokens` | Hashed rotating OpenID Connect refresh tokens, token family ids and granted scopes for Sesame apps | 30 days, or until revoked and expired | Yes |
+| `sesame_oidc_access_tokens` | OpenID Connect access token ids, token family ids, granted scopes and revocation times for Sesame apps | Until they expire | Yes |
 
 ## Desktops and downloads
 
@@ -45,6 +49,20 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_sync3_pairings` | Short pairing state between two devices | Until it expires | Yes |
 | `sesame_sync3_owner_key_check` | One check value for the server's owner key, with nothing about a person | Always | Not applicable |
 
+## Sesame Mail
+
+The server stores only mail directory metadata, verified OpenPGP public keys and abuse counters. It never stores decrypted email bodies or private keys.
+
+| Table | What it holds | How long it is kept | Deleted with the account |
+| --- | --- | --- | --- |
+| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state | While the mailbox exists | Yes |
+| `sesame_mail_aliases` | Email aliases, domains, Web Key Directory hashes and active flags | While the mailbox exists | Yes |
+| `sesame_mail_custom_domains` | Claimed custom domains, DNS verification tokens, DKIM selector and public key, verification status and pending expiry | Pending claims for 7 days; verified domains while configured | Yes |
+| `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
+| `sesame_mail_preferences` | Whether remote images load and whether summary cards show, with a version number and update time | While the mailbox exists | Yes |
+| `sesame_mail_outbound_events` | Counts and timestamps of outbound sends, bounces and complaints used for abuse tripwires, with no recipient addresses or email contents | 30 days | Yes |
+| `sesame_mail_operator_alerts` | Abuse tripwire alert codes, severity and messages tied to a mailbox | While the mailbox exists | Yes |
+
 ## Billing
 
 Stripe keeps the person's name, card details and invoices. The server keeps only Stripe ids, dates, states and the amount of each refund made from the console.
@@ -68,12 +86,12 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_support_requests` | The sender's email address, subject, message, category, app version and diagnostics code | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first | Yes, and also when it was sent while signed out from the account's verified address |
+| `sesame_support_requests` | The sender's email address, or blank for an anonymous child sexual abuse report, optional reporter name in the message body, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse, the good-faith confirmation, any message headers the reporter pasted, and any recorded abuse decision outcome and time | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first, except abuse reports marked `referred`, which stay open until staff close them | Yes, and also when it was sent while signed out from the account's verified address |
 | `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
 | `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
-| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies yes, other emails are still sent |
+| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
 
 ## Administration
 

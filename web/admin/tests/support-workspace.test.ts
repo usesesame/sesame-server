@@ -465,3 +465,102 @@ test('creates, edits, and deletes saved replies', async () => {
   expect(await screen.findByText('Saved reply deleted.')).toBeTruthy()
   expect(await screen.findByText('No saved replies yet.')).toBeTruthy()
 })
+
+test('handles anonymous abuse reports without a reply box and records abuse decisions', async () => {
+  const anonymousTicket = ticketDetail({
+    id: 'ticket-anon',
+    email: '',
+    subject: 'Abuse report: Child sexual abuse material',
+    category: 'abuse',
+    priority: 'urgent',
+    messages: [{ id: 'msg-1', authorRole: 'user', body: 'Reported address: bad@mail.example.invalid', sentViaEmail: false, createdAt: '2026-09-01T00:00:00Z' }],
+    notes: [],
+  })
+  const namedTicket = ticketDetail({
+    id: 'ticket-named-abuse',
+    email: 'reporter@example.invalid',
+    subject: 'Abuse report: Phishing',
+    category: 'abuse',
+    priority: 'high',
+    messages: [{ id: 'msg-2', authorRole: 'user', body: 'Reported address: bad@mail.example.invalid', sentViaEmail: false, createdAt: '2026-09-01T00:00:00Z' }],
+    notes: [],
+  })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [anonymousTicket, namedTicket], total: 2 }
+    if (path === '/v1/admin/support/ticket-anon') return { ticket: anonymousTicket }
+    if (path === '/v1/admin/support/ticket-named-abuse') return { ticket: namedTicket }
+    return {}
+  })
+  api.mutate.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/support/ticket-anon/decision') {
+      return {
+        ticket: {
+          ...anonymousTicket,
+          abuseDecisionOutcome: 'referred',
+          abuseDecidedAt: '2026-09-02T00:00:00Z',
+          messages: [
+            ...anonymousTicket.messages,
+            { id: 'msg-dec', authorRole: 'staff', adminEmail: 'ops@example.invalid', body: 'Decision recorded', sentViaEmail: false, emailDeliveryReason: 'anonymous', createdAt: '2026-09-02T00:00:00Z' },
+          ],
+        },
+        emailSent: false,
+      }
+    }
+    if (path === '/v1/admin/support/ticket-named-abuse/decision') return { ticket: { ...namedTicket, abuseDecisionOutcome: 'action_taken', abuseDecidedAt: '2026-09-02T00:00:00Z' }, emailSent: true }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Abuse report: Child sexual abuse material from Anonymous/ }))
+  expect(await screen.findByText(/Anonymous report\. No reporter email is on file/)).toBeTruthy()
+  expect(screen.getByText('Anonymous report')).toBeTruthy()
+  expect(screen.queryByText('Guest request')).toBeNull()
+  expect(screen.queryByLabelText('Reply to user')).toBeNull()
+  await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'referred' } })
+  await fireEvent.input(screen.getByLabelText('Decision explanation'), { target: { value: 'Referred to the Lithuanian Police under Article 18.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-anon/decision', 'POST', {
+    outcome: 'referred',
+    summary: 'Referred to the Lithuanian Police under Article 18.',
+  })
+  expect(await screen.findByText('Abuse decision recorded on this anonymous report.')).toBeTruthy()
+  expect(screen.getByText(/Anonymous report, no email/)).toBeTruthy()
+  expect(screen.getByText(/Decision recorded: Referred to authorities/)).toBeTruthy()
+  expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
+
+  await fireEvent.click(screen.getByRole('button', { name: /Abuse report: Phishing from reporter@example\.invalid/ }))
+  await fireEvent.change(await screen.findByLabelText('Abuse decision outcome'), { target: { value: 'action_taken' } })
+  await fireEvent.input(screen.getByLabelText('Decision explanation'), { target: { value: 'Paused outgoing mail on the reported account.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send decision' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-named-abuse/decision', 'POST', {
+    outcome: 'action_taken',
+    summary: 'Paused outgoing mail on the reported account.',
+  })
+  expect(await screen.findByText('Abuse decision recorded and emailed to the reporter.')).toBeTruthy()
+})
+
+test('shows a recorded abuse decision even when the ticket is closed', async () => {
+  const closedAbuse = ticketDetail({
+    id: 'ticket-closed-abuse',
+    email: 'reporter@example.invalid',
+    subject: 'Abuse report: Phishing',
+    category: 'abuse',
+    status: 'closed',
+    abuseDecisionOutcome: 'action_taken',
+    abuseDecidedAt: '2026-09-02T00:00:00Z',
+    messages: [],
+    notes: [],
+  })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [closedAbuse], total: 1 }
+    if (path === '/v1/admin/support/ticket-closed-abuse') return { ticket: closedAbuse }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Abuse report: Phishing from reporter@example\.invalid/ }))
+  expect(await screen.findByText(/Decision recorded: Action taken/)).toBeTruthy()
+  expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
+})

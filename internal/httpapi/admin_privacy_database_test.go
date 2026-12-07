@@ -133,7 +133,7 @@ func TestASuspensionTakesAReasonFromTheListOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var keys map[string]any
-	if err := json.Unmarshal([]byte(detail), &keys); err != nil || len(keys) != 2 || keys["reason"] != "payment_fraud" || keys["suspended"] != true {
+	if err := json.Unmarshal([]byte(detail), &keys); err != nil || len(keys) != 5 || keys["reason"] != "payment_fraud" || keys["suspended"] != true || keys["source"] != "own_initiative" || keys["hasDetails"] != false || keys["statementEmailed"] != false {
 		t.Fatalf("the suspension audit entry = %s", detail)
 	}
 	if recorder := env.adminCall(support, time.Now().UTC(), http.MethodDelete, path, nil); recorder.Code != http.StatusNoContent {

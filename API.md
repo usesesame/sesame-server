@@ -162,8 +162,20 @@ body.
 
 - `GET /v1/auth/registration` returns
   `{mode:"closed"|"invite"|"public",enabled,requiresInvite,emailDeliveryAvailable}`.
-- `POST /v1/auth/register` with `{email,password,inviteCode?}` returns `202`
-  with an empty body. The server enforces the registration mode and consumes
+- `POST /v1/auth/work-challenge` with `{purpose}`, where `purpose` is
+  `register` or `abuse-report`, returns `{required:false}` when the check is
+  off, or `{required:true,challenge,bits,expiresAt}`. The client finds a
+  decimal `counter` with no leading zero so that SHA-256 of
+  `challenge + "." + counter` starts with `bits` zero bits, then sends
+  `work:{challenge,counter}` with the request. A challenge lasts 10 minutes and
+  is spent on first use, even when the request then fails. A missing, wrong,
+  reused or expired proof answers `400 work_required`. Issuing is limited to 30
+  a minute per client and writes nothing to the database.
+  `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set the
+  difficulty, 18 and 16 by default, and `0` turns the check off.
+- `POST /v1/auth/register` with
+  `{email,password,inviteCode?,work?}` returns `202`
+  with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
   eligibility/invites transactionally. An address that already has an account,
   an invitation that was already used, an eligible new address, and an address
   that is not on the beta list or was taken off it all receive the same
@@ -527,6 +539,20 @@ normal authorization failure and must link again.
   ticket list and detail responses, all include the stored `category`. The
   admin ticket list additionally accepts a `category` query filter using the
   same allowlist.
+- `POST /v1/abuse/reports` takes
+  `{name?,email?,reportedAddress,kind,details,headers?,bonaFide,work?}` and returns
+  `202 {reference}`. `kind` is `spam`, `phishing`, `malware`, `harassment`,
+  `child_abuse` or `other`. `name` is optional, up to 120 characters with no
+  line breaks or control characters. `email` is required except when `kind` is
+  `child_abuse`, where it may be omitted to submit anonymously, though a
+  non-empty email is still validated. `bonaFide` must be `true`. `details` is
+  10 to 4,000 characters and `headers` up to 3,500. The report becomes a
+  support ticket in the `abuse` category, with `urgent` priority for
+  `child_abuse`, `high` for phishing, malware and harassment, and `normal`
+  otherwise. One client can send 5 reports an hour, and 5 a day for one
+  reporter email from one client. One email gets at most 5 receipts a day;
+  anonymous child abuse reports queue no receipt email.
+  The support form cannot file `abuse` tickets.
 - `GET /v1/account/support` lists requests owned by the signed-in account,
   including unread staff-reply counts and close/reopen eligibility.
 - `GET /v1/account/support/{id}` returns that account's user/staff conversation
@@ -942,11 +968,51 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `{users,total}` with at most that one account. Part of an email finds
   nothing, and an empty `query` answers `400 user_search_required`, so the
   console cannot list every account.
-- `POST /v1/admin/users/{accountID}/suspend` takes `{reason}`, one of
-  `abuse`, `account_takeover`, `payment_fraud`, `legal_order` or
-  `person_asked`. Any other reason answers `400 invalid_suspend_reason`, so
-  no free text reaches the audit log. `DELETE` on the same path unsuspends
-  and takes no reason.
+- `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
+  `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
+  `legal_order` or `person_asked`. Any other reason answers
+  `400 invalid_suspend_reason`, so no free text reaches the audit log. `source`
+  is `own_initiative` or `notice`, and `details` is up to 1,500 characters
+  with no secret-shaped text. When mail delivery is configured and `reason` is
+  not `legal_order`, it queues one `statement-of-reasons` email in the same
+  transaction as the suspension and its audit entry, or answers
+  `503 email_unavailable` when the email outbox cannot join that transaction.
+  Repeating a suspension with the same reason skips sending a duplicate email.
+  `DELETE` on the same path unsuspends and takes no reason.
+- `POST /v1/admin/users/{accountID}/mail-outbound` takes
+  `{reason,source?,details?}`, where `reason` is one of `abuse`,
+  `account_takeover`, `legal_order` or `person_asked`, and pauses the
+  mailbox's outgoing mail. Incoming mail still arrives. When mail delivery is
+  configured and `reason` is not `legal_order`, it queues one
+  `statement-of-reasons` email in the same transaction as the pause and its
+  audit entry, or answers `503 email_unavailable` when the email outbox cannot
+  join that transaction. Repeating a pause with the same staff reason skips
+  sending a duplicate email. `DELETE` on the same path resumes it, including
+  after an automatic pause, and the sending, bounce and complaint limits then
+  count only mail after the resume. The audit entry keeps the reason it replaced
+  or cleared. An account without a mailbox answers `404`. Both need step-up and
+  `users:manage`.
+- `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,
+  where `outcome` is `action_taken`, `no_action` or `referred` and `summary`
+  is 10 to 2,000 characters with no secret-shaped text. It requires
+  `support:manage` and an open abuse ticket, records the decision on the
+  ticket with an audit entry, and when the reporter gave an email address
+  queues one `abuse-decision` email with redress options in the same
+  transaction, or answers `503 email_unavailable` when mail delivery is not
+  configured. It answers `400 not_abuse_ticket` for non-abuse tickets,
+  `409 ticket_closed` for closed tickets, and `409 decision_already_recorded`
+  when a decision was already recorded. Tickets recorded as `referred` are
+  exempt from automatic closing until staff closes them. It returns
+  `200 {ticket,emailSent}`. Replying through
+  `POST /v1/admin/support/{ticketID}/reply` to an anonymous abuse ticket with
+  no reporter email answers `409 anonymous_ticket`.
+- `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
+  `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
+  in the same transaction as its audit entry. It answers `503` when the email
+  outbox cannot take part in that transaction. It needs step-up and
+  `users:manage`.
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
+  when the account has a mailbox.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is

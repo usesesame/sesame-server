@@ -516,6 +516,17 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	if err != nil {
 		return UserDetail{}, err
 	}
+	var mailbox UserMailbox
+	err = s.db.QueryRowContext(ctx, `
+		SELECT primary_address, outbound_enabled, COALESCE(outbound_paused_reason, '')
+		FROM sesame_mail_mailboxes WHERE account_id = $1
+	`, id).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason)
+	switch {
+	case err == nil:
+		user.Mailbox = &mailbox
+	case !errors.Is(err, sql.ErrNoRows):
+		return UserDetail{}, err
+	}
 	user.Sessions = []Session{}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, label, created_at, last_seen_at, expires_at FROM sesame_sessions WHERE account_id = $1 AND expires_at > NOW() ORDER BY last_seen_at DESC`, id)
 	if err != nil {
@@ -640,6 +651,10 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 }
 
 func (s *Store) SetSuspended(ctx context.Context, actor Account, accountID string, suspended bool, reason, ipHash string) error {
+	return s.SetSuspendedWithNotice(ctx, actor, accountID, suspended, reason, ipHash, RestrictionNotice{})
+}
+
+func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accountID string, suspended bool, reason, ipHash string, notice RestrictionNotice) error {
 	action := "user.unsuspend"
 	if suspended {
 		action = "user.suspend"
@@ -648,13 +663,47 @@ func (s *Store) SetSuspended(ctx context.Context, actor Account, accountID strin
 	if suspended && reason != "" {
 		detail["reason"] = reason
 	}
+	if suspended {
+		if notice.Source != "" {
+			detail["source"] = notice.Source
+		}
+		detail["hasDetails"] = notice.HasDetails
+		detail["statementEmailed"] = false
+	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
 		if suspended {
-			if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = $2, security_generation = security_generation + 1 WHERE id = $1`, accountID, reason)); err != nil {
+			var alreadySuspended bool
+			var previousReason string
+			var email string
+			if err := tx.QueryRowContext(ctx, `
+				SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), email
+				FROM sesame_accounts
+				WHERE id = $1
+				FOR UPDATE
+			`, accountID).Scan(&alreadySuspended, &previousReason, &email); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
-			return err
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE sesame_accounts
+				SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, security_generation = security_generation + 1
+				WHERE id = $1
+			`, accountID, reason); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+				return err
+			}
+			if err := accounts.RevokeOIDCForAccountTx(ctx, tx, accountID); err != nil {
+				return err
+			}
+			if notice.Send != nil && !(alreadySuspended && previousReason == reason) {
+				detail["statementEmailed"] = true
+				return notice.Send(tx, email)
+			}
+			return nil
 		}
 		return affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NULL, suspended_reason = NULL WHERE id = $1`, accountID))
 	})
@@ -665,8 +714,10 @@ func (s *Store) RevokeUserSessions(ctx context.Context, actor Account, accountID
 		if err := affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`, accountID)); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+			return err
+		}
+		return accounts.RevokeOIDCForAccountTx(ctx, tx, accountID)
 	})
 }
 

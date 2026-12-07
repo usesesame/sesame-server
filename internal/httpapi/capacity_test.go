@@ -100,7 +100,7 @@ func (s *passwordTestStore) VerifyEmail(context.Context, accounts.TokenSessionRo
 
 func newPasswordTestAPI(store *passwordTestStore) *api {
 	return &api{
-		config: Config{Accounts: store, AllowedOrigin: "https://account.example.invalid", RegistrationMode: "public", SessionDuration: time.Hour, RecentAuthDuration: time.Hour},
+		config: Config{Accounts: store, AllowedOrigin: "https://account.example.invalid", RegistrationMode: "public", RegisterWorkBits: WorkProofOff, SessionDuration: time.Hour, RecentAuthDuration: time.Hour},
 		limits: &authLimiter{attempts: map[string]*limitEntry{}, recency: list.New()},
 	}
 }

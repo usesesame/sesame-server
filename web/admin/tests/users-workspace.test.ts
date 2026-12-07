@@ -160,8 +160,8 @@ test('suspends with a reason from the list after the inline confirmation and uns
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
   expect(api.mutate).not.toHaveBeenCalled()
-  expect(screen.getByText('Suspend tester@example.invalid? Every website session ends now, and the account stays suspended until someone unsuspends it.')).toBeTruthy()
-  const reason = screen.getByLabelText('Reason, shown only to staff') as HTMLSelectElement
+  expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
+  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
   expect(reason.tagName).toBe('SELECT')
   expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'legal_order', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
@@ -220,9 +220,9 @@ test('cancelling a suspension sends nothing', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(screen.getByLabelText('Reason, shown only to staff'), { target: { value: 'abuse' } })
+  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'abuse' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(screen.queryByLabelText('Reason, shown only to staff')).toBeNull()
+  expect(screen.queryByLabelText('Reason')).toBeNull()
   expect(api.mutate).not.toHaveBeenCalled()
 })
 
@@ -446,4 +446,95 @@ test('a deletion staged while another account loads is dropped when that account
   expect(await screen.findByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Delete permanently' })).toBeNull()
   expect(api.mutate).not.toHaveBeenCalled()
+})
+
+test('warns a user with a reason from the list after the inline confirmation', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user() }
+    return {}
+  })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Warn' }))
+  expect(api.mutate).not.toHaveBeenCalled()
+  const reason = screen.getByLabelText('Reason, shown in the email') as HTMLSelectElement
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
+  const confirm = screen.getByRole('button', { name: 'Send warning' }) as HTMLButtonElement
+  expect(confirm.disabled).toBe(true)
+  await fireEvent.change(reason, { target: { value: 'phishing' } })
+  await fireEvent.click(confirm)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' })
+  expect(screen.queryByRole('button', { name: 'Pause outgoing mail' })).toBeNull()
+})
+
+test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
+  let enabled = true
+  const mailbox = () => ({ address: 'tester@mail.example.invalid', outboundEnabled: enabled, outboundPausedReason: enabled ? undefined : 'staff_abuse' })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user({ mailbox: mailbox() }) }
+    return {}
+  })
+  api.mutate.mockImplementation(async (path: string, method: string) => {
+    if (path.endsWith('/mail-outbound')) enabled = method === 'DELETE'
+    return {}
+  })
+  render(App)
+  await findUser()
+  expect(await screen.findByText('tester@mail.example.invalid')).toBeTruthy()
+  expect(screen.getByText('Sending')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
+  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'legal_order', 'person_asked'])
+  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
+  expect(await screen.findByText('Paused by staff, Abuse of the service')).toBeTruthy()
+  await waitFor(() => expect(screen.queryByLabelText('Reason')).toBeNull())
+  const calls = api.mutate.mock.calls.length
+  await fireEvent.click(screen.getByRole('button', { name: 'Resume outgoing mail' }))
+  expect(api.mutate.mock.calls.length).toBe(calls)
+  expect(screen.getByText('Paused by staff, Abuse of the service. Resume outgoing mail for tester@mail.example.invalid?')).toBeTruthy()
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Resume outgoing mail' }).at(-1)!)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined)
+})
+
+test('lets staff set statement of reasons source and facts and suppresses email for legal orders', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user({ mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: true } }) }
+    return {}
+  })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
+  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
+  await fireEvent.change(reason, { target: { value: 'legal_order' } })
+  expect(screen.getByText(/No email is sent for a legal order/)).toBeTruthy()
+  expect(screen.queryByLabelText('How this was found')).toBeNull()
+  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
+  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await fireEvent.input(screen.getByLabelText('Facts for the email, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+  const suspendReason = screen.getByLabelText('Reason') as HTMLSelectElement
+  await fireEvent.change(suspendReason, { target: { value: 'abuse' } })
+  expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
+  expect((screen.getByLabelText('Facts for the email, optional') as HTMLTextAreaElement).value).toBe('')
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
+  const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLSelectElement
+  await fireEvent.change(pauseReasonAgain, { target: { value: 'abuse' } })
+  expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
+  expect((screen.getByLabelText('Facts for the email, optional') as HTMLTextAreaElement).value).toBe('')
+  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await fireEvent.input(screen.getByLabelText('Facts for the email, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', {
+    reason: 'abuse',
+    source: 'notice',
+    details: 'Sent phishing links to external recipients.',
+  })
 })

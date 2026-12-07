@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { mustRun } from './selfhost-docker.mjs'
 import { expectStatus, request, sleep } from './selfhost-client.mjs'
 import { describeFailure, legalVersions, redact, reporter, repositoryRoot, startStack, webBrowser } from './hosted-stack.mjs'
+import { proveWork } from './work-proof.mjs'
 import { provisionAccount, turnSyncOn } from './hosted-journey.mjs'
 import { headerFor, randomBase64url, signDeviceListEntry, signHeader, signedCall, syncDevice } from './sync-client.mjs'
 import { deviceListDigest, headerDigest } from './sync-wire.mjs'
@@ -70,7 +71,7 @@ async function provisionLoadAccount(stack, binaries, legal, index) {
   const website = websiteFor(stack, address)
   await website.protect()
   expectStatus(await website.call('POST', '/v1/auth/register', {
-    json: { email, password: accountPassword, inviteCode: link.searchParams.get('invite'), termsAccepted: true, termsVersion: legal.terms, privacyAcknowledged: true, privacyVersion: legal.privacy },
+    json: { email, password: accountPassword, inviteCode: link.searchParams.get('invite'), termsAccepted: true, termsVersion: legal.terms, privacyAcknowledged: true, privacyVersion: legal.privacy, work: await proveWork(website) },
   }), 202, `register ${email}`)
   const message = await stack.mailbox.waitFor(email, 'Verify your Sesame account email', 180)
   expectStatus(await website.call('POST', '/v1/auth/email/verification/confirm', { json: { token: actionToken(message), password: accountPassword } }), 200, `verify ${email}`)

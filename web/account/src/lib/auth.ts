@@ -1,6 +1,7 @@
 import { API_ROUTES, ApiError, apiRequest, responseError } from './api'
 import { apiBaseURL } from './runtime-config'
 import { clearSupportDraft } from './support-help'
+import { proveWork } from './workproof'
 
 export interface Account {
   id: string
@@ -102,6 +103,7 @@ export type AccountBootstrap = {
   notificationCounts: { security: number; support: number; product: number }
   security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean }
   verificationEmail?: VerificationEmail
+  mail?: unknown
 }
 
 export type VerificationEmailState = 'none' | 'waiting' | 'sent' | 'delayed' | 'failed'
@@ -168,11 +170,12 @@ export async function getRegistrationStatus(): Promise<RegistrationStatus> {
   return await response.json() as RegistrationStatus
 }
 
-export async function register(email: string, password: string, inviteCode: string | undefined, legal: LegalAcceptance): Promise<void> {
+export async function register(email: string, password: string, inviteCode: string | undefined, legal: LegalAcceptance, signal?: AbortSignal): Promise<void> {
+  const work = await proveWork('register', signal)
   const response = await apiRequest(API_ROUTES.register, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, ...legal, ...(inviteCode ? { inviteCode } : {}) }),
+    body: JSON.stringify({ email, password, ...legal, ...(inviteCode ? { inviteCode } : {}), ...(work ? { work } : {}) }),
   })
   if (!response.ok) throw await requestError(response)
 }

@@ -191,13 +191,8 @@ func (s *Store) decide(ctx context.Context, tx *sql.Tx, provider Provider, event
 		reason = "refund_or_dispute"
 	}
 	if live(view.Status) {
-		var other bool
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM sesame_billing_subscriptions
-				WHERE account_id = $1 AND provider_subscription_id <> $2 AND livemode = $3 AND status IN ('active', 'trialing', 'past_due')
-			)
-		`, accountID, event.SubscriptionID, s.live).Scan(&other); err != nil {
+		other, err := s.hasOtherLiveSubscriptionForProduct(ctx, tx, provider.Name(), accountID, event.SubscriptionID, view.PriceID)
+		if err != nil {
 			return EventResult{}, err
 		}
 		if other {
