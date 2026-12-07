@@ -94,6 +94,46 @@ func TestAStaleCloseLeavesATicketThatGotAReplyAfterItWasPicked(t *testing.T) {
 	}
 }
 
+func TestPurgeExpiredKeepsReferredAbuseTicketsOpen(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	stale := now.Add(-65 * 24 * time.Hour)
+	seedMaintenanceTicket(t, db, "ticket-referred-open", "open", time.Time{}, stale)
+	seedMaintenanceTicket(t, db, "ticket-referred-waiting", "waiting", time.Time{}, stale)
+	seedMaintenanceTicket(t, db, "ticket-action-taken-open", "open", time.Time{}, stale)
+	for _, id := range []string{"ticket-referred-open", "ticket-referred-waiting"} {
+		if _, err := db.ExecContext(ctx, `UPDATE sesame_support_requests SET category = 'abuse', abuse_decision_outcome = 'referred', abuse_decided_at = $2, updated_at = $2 WHERE id = $1`, id, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_support_requests SET category = 'abuse', abuse_decision_outcome = 'action_taken', abuse_decided_at = $1, updated_at = $1 WHERE id = 'ticket-action-taken-open'`, stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PurgeExpired(ctx); err != nil {
+		t.Fatalf("purge expired: %v", err)
+	}
+	if status := readMaintenanceStatus(t, db, "ticket-referred-open"); status != "open" {
+		t.Fatalf("referred open ticket was auto-closed: %s", status)
+	}
+	if status := readMaintenanceStatus(t, db, "ticket-referred-waiting"); status != "waiting" {
+		t.Fatalf("referred waiting ticket was auto-closed: %s", status)
+	}
+	if status := readMaintenanceStatus(t, db, "ticket-action-taken-open"); status != "closed" {
+		t.Fatalf("action_taken stale open ticket = %s, want closed", status)
+	}
+	if res, err := support.CloseAutomatically(ctx, db, "ticket-referred-waiting", now, now); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 0 {
+		t.Fatalf("CloseAutomatically closed referred ticket (%d rows)", n)
+	}
+	if res, err := support.CloseStaleOpen(ctx, db, "ticket-referred-open", now, now); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 0 {
+		t.Fatalf("CloseStaleOpen closed referred ticket (%d rows)", n)
+	}
+}
+
 func TestPurgeExpiredRemovesExpiredDesktopUpdateTicketsOnly(t *testing.T) {
 	store, db := lifecycleTestStore(t)
 	ctx := context.Background()
@@ -134,12 +174,12 @@ func TestPurgeExpiredRemovesExpiredDesktopUpdateTicketsOnly(t *testing.T) {
 func TestTheForgetMigrationClearsTypedSuspensionReasons(t *testing.T) {
 	_, db := lifecycleTestStore(t)
 	ctx := context.Background()
-	cleanup := func() {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id IN ('account-typed-reason', 'account-coded-reason')`)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cleanup()
-	t.Cleanup(cleanup)
-	if _, err := db.ExecContext(ctx, `
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason) VALUES
 			('account-typed-reason', 'typed-reason@example.invalid', 'fictional-hash', NOW(), 'Chargeback from Casey, card ending 4242'),
 			('account-coded-reason', 'coded-reason@example.invalid', 'fictional-hash', NOW(), 'payment_fraud')
@@ -153,7 +193,7 @@ func TestTheForgetMigrationClearsTypedSuspensionReasons(t *testing.T) {
 	ran := false
 	for _, m := range migrations {
 		if m.version == "0063_forget_deleted_accounts" {
-			if _, err := db.ExecContext(ctx, m.sql); err != nil {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 				t.Fatal(err)
 			}
 			ran = true
@@ -165,11 +205,147 @@ func TestTheForgetMigrationClearsTypedSuspensionReasons(t *testing.T) {
 	for id, want := range map[string]sql.NullString{"account-typed-reason": {}, "account-coded-reason": {String: "payment_fraud", Valid: true}} {
 		var reason sql.NullString
 		var suspended bool
-		if err := db.QueryRowContext(ctx, `SELECT suspended_reason, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, id).Scan(&reason, &suspended); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT suspended_reason, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, id).Scan(&reason, &suspended); err != nil {
 			t.Fatal(err)
 		}
 		if reason != want || !suspended {
 			t.Fatalf("%s = reason %v suspended %v, want %v and still suspended", id, reason, suspended, want)
 		}
 	}
+}
+
+func waitForLockWaiter(t *testing.T, db *sql.DB, needle string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		err := db.QueryRowContext(context.Background(), `
+			SELECT COUNT(*)
+			FROM pg_stat_activity
+			WHERE pid <> pg_backend_pid()
+			  AND wait_event_type = 'Lock'
+			  AND query LIKE $1
+		`, "%"+needle+"%").Scan(&waiting)
+		if err == nil && waiting > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for lock waiter matching %q", needle)
+}
+
+func TestForgetDeletedAccountAndSupportPurgeSerializeWithConcurrentOutboxEnqueue(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+
+	t.Run("account deletion locks support tickets before clearing outbox", func(t *testing.T) {
+		const accountID = "account-d25-race"
+		const ticketID = "ticket-d25-delete"
+		const email = "d25-delete@example.invalid"
+		cleanup := func() {
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, email)
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, ticketID)
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+		}
+		cleanup()
+		t.Cleanup(cleanup)
+		if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, email_verified_at, password_hash) VALUES ($1, $2, NOW(), 'fictional-hash')`, accountID, email); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, priority, status, created_at, updated_at)
+			VALUES ($1, $2, $3, 'Race ticket', 'Body', 'abuse', 'normal', 'open', NOW(), NOW())
+		`, ticketID, accountID, email); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var locked string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM sesame_support_requests WHERE id = $1 FOR UPDATE`, ticketID).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1 /* d25-account-delete-waiter */`, accountID)
+			done <- err
+		}()
+		waitForLockWaiter(t, db, "d25-account-delete-waiter")
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sesame_support_messages (id, ticket_id, author_role, body, sent_via_email)
+			VALUES ('msg-d25-delete', $1, 'staff', 'Decision summary', TRUE)
+		`, ticketID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sesame_email_outbox (kind, to_email, subject, body, action_url, support_message_id, expires_at)
+			VALUES ('abuse-decision', $1, 'Decision', 'Body', '', 'msg-d25-delete', NOW() + INTERVAL '1 hour')
+		`, email); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("delete account: %v", err)
+		}
+		if got := countRows(t, db, `SELECT COUNT(*) FROM sesame_email_outbox WHERE to_email = $1`, email); got != 0 {
+			t.Fatalf("outbox rows left after concurrent account delete = %d, want 0", got)
+		}
+	})
+
+	t.Run("support retention purge locks retired tickets before clearing outbox", func(t *testing.T) {
+		const ticketID = "ticket-d25-purge"
+		const email = "d25-purge@example.invalid"
+		cleanup := func() {
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, email)
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, ticketID)
+		}
+		cleanup()
+		t.Cleanup(cleanup)
+		retired := time.Now().UTC().Add(-support.RetentionAfter - time.Hour)
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sesame_support_requests (id, email, subject, message, category, priority, status, created_at, updated_at, closed_at)
+			VALUES ($1, $2, 'Retired ticket', 'Body', 'abuse', 'normal', 'closed', $3, $3, $3)
+		`, ticketID, email, retired); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var locked string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM sesame_support_requests WHERE id = $1 FOR UPDATE`, ticketID).Scan(&locked); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- store.PurgeExpired(ctx)
+		}()
+		waitForLockWaiter(t, db, "sesame_support_requests")
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sesame_support_messages (id, ticket_id, author_role, body, sent_via_email)
+			VALUES ('msg-d25-purge', $1, 'staff', 'Late reply', TRUE)
+		`, ticketID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sesame_email_outbox (kind, to_email, subject, body, action_url, support_message_id, expires_at)
+			VALUES ('support-reply', $1, 'Reply', 'Body', '', 'msg-d25-purge', NOW() + INTERVAL '1 hour')
+		`, email); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("purge expired: %v", err)
+		}
+		if got := countRows(t, db, `SELECT COUNT(*) FROM sesame_email_outbox WHERE to_email = $1`, email); got != 0 {
+			t.Fatalf("outbox rows left after concurrent retention purge = %d, want 0", got)
+		}
+	})
 }

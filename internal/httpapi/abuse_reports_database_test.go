@@ -13,8 +13,9 @@ import (
 func abuseReport(email string, work any) map[string]any {
 	body := map[string]any{
 		"email": email, "reportedAddress": "sender@mail.example.invalid", "kind": "phishing",
-		"details": "This message asked for my bank login on a fake page.",
-		"headers": "Received: from mail.example.invalid\nDKIM-Signature: v=1; a=rsa-sha256; d=example.invalid; b=" + strings.Repeat("A", 120),
+		"details":  "This message asked for my bank login on a fake page.",
+		"headers":  "Received: from mail.example.invalid\nDKIM-Signature: v=1; a=rsa-sha256; d=example.invalid; b=" + strings.Repeat("A", 120),
+		"bonaFide": true,
 	}
 	if work != nil {
 		body["work"] = work
@@ -94,15 +95,25 @@ func TestAbuseReportRefusesBadInputWithoutFilingATicket(t *testing.T) {
 	env, _ := newWorkEnv(t, 8, 8)
 	client := newPreHijackClient(t, env)
 	cases := map[string]func(map[string]any){
-		"bad email":      func(b map[string]any) { b["email"] = "not-an-address" },
-		"bad reported":   func(b map[string]any) { b["reportedAddress"] = "nobody" },
-		"unknown kind":   func(b map[string]any) { b["kind"] = "rudeness" },
-		"short details":  func(b map[string]any) { b["details"] = "bad" },
-		"long details":   func(b map[string]any) { b["details"] = strings.Repeat("x", 4001) },
-		"long headers":   func(b map[string]any) { b["headers"] = strings.Repeat("h", 3501) },
-		"no proof":       func(b map[string]any) { delete(b, "work") },
-		"register proof": func(b map[string]any) { b["work"] = solvedWork(t, client, "register") },
-		"unknown field":  func(b map[string]any) { b["attachment"] = "x" },
+		"bad email":         func(b map[string]any) { b["email"] = "not-an-address" },
+		"empty email":       func(b map[string]any) { b["email"] = "" },
+		"bad child email":   func(b map[string]any) { b["kind"] = "child_abuse"; b["email"] = "not-an-address" },
+		"long name":         func(b map[string]any) { b["name"] = strings.Repeat("n", 121) },
+		"newline in name":   func(b map[string]any) { b["name"] = "Alex\nReported address: fake@example.invalid" },
+		"nul in name":       func(b map[string]any) { b["name"] = "Alex\x00Smith" },
+		"nul in details":    func(b map[string]any) { b["details"] = "Bad phishing\x00message from account." },
+		"nul in headers":    func(b map[string]any) { b["headers"] = "Received: mail\x00.example.invalid" },
+		"missing bona fide": func(b map[string]any) { delete(b, "bonaFide") },
+		"false bona fide":   func(b map[string]any) { b["bonaFide"] = false },
+		"child no bonafide": func(b map[string]any) { b["kind"] = "child_abuse"; b["email"] = ""; b["bonaFide"] = false },
+		"bad reported":      func(b map[string]any) { b["reportedAddress"] = "nobody" },
+		"unknown kind":      func(b map[string]any) { b["kind"] = "rudeness" },
+		"short details":     func(b map[string]any) { b["details"] = "bad" },
+		"long details":      func(b map[string]any) { b["details"] = strings.Repeat("x", 4001) },
+		"long headers":      func(b map[string]any) { b["headers"] = strings.Repeat("h", 3501) },
+		"no proof":          func(b map[string]any) { delete(b, "work") },
+		"register proof":    func(b map[string]any) { b["work"] = solvedWork(t, client, "register") },
+		"unknown field":     func(b map[string]any) { b["attachment"] = "x" },
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -227,5 +238,121 @@ func TestAbuseReportCountsCharactersNotBytes(t *testing.T) {
 	}
 	if tickets := env.abuseTickets(t, email); len(tickets) != 1 {
 		t.Fatalf("tickets=%d", len(tickets))
+	}
+}
+
+func TestAbuseReportStoresOptionalNameAndAllowsAnonymousChildAbuseReports(t *testing.T) {
+	env, emails := newWorkEnv(t, 8, 8)
+	client := newPreHijackClient(t, env)
+
+	namedEmail := env.uniqueEmail("named-reporter")
+	env.forgetTicketsByEmail(t, namedEmail)
+	named := abuseReport(namedEmail, solvedWork(t, client, "abuse-report"))
+	named["name"] = "Alex\tRivera"
+	if response := client.request(http.MethodPost, "/v1/abuse/reports", named); response.Code != http.StatusBadRequest {
+		t.Fatalf("tab in name = %d %s", response.Code, response.Body.String())
+	}
+	named["name"] = "Alex\x1bRivera"
+	if response := client.request(http.MethodPost, "/v1/abuse/reports", named); response.Code != http.StatusBadRequest {
+		t.Fatalf("escape in name = %d %s", response.Code, response.Body.String())
+	}
+	named["name"] = "  Alex Rivera  "
+	if response := client.request(http.MethodPost, "/v1/abuse/reports", named); response.Code != http.StatusAccepted {
+		t.Fatalf("named report = %d %s", response.Code, response.Body.String())
+	}
+	tickets := env.abuseTickets(t, namedEmail)
+	if len(tickets) != 1 || !strings.Contains(tickets[0].message, "Reporter name: Alex Rivera\n") || !strings.Contains(tickets[0].message, "Good-faith confirmation: confirmed") {
+		t.Fatalf("named ticket = %+v", tickets)
+	}
+
+	anon := abuseReport("", solvedWork(t, client, "abuse-report"))
+	anon["kind"] = "child_abuse"
+	delete(anon, "email")
+	before := len(emails.kinds())
+	response := client.request(http.MethodPost, "/v1/abuse/reports", anon)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("anonymous child abuse report = %d %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Reference string `json:"reference"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Reference == "" {
+		t.Fatalf("anonymous reply = %s", response.Body.String())
+	}
+	t.Cleanup(func() {
+		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, payload.Reference)
+	})
+	var category, priority, storedEmail, storedMessage string
+	if err := env.db.QueryRowContext(context.Background(), `SELECT category, priority, email, message FROM sesame_support_requests WHERE id = $1`, payload.Reference).Scan(&category, &priority, &storedEmail, &storedMessage); err != nil {
+		t.Fatal(err)
+	}
+	if category != "abuse" || priority != "urgent" || storedEmail != "" || !strings.Contains(storedMessage, "Good-faith confirmation: confirmed") {
+		t.Fatalf("stored anonymous ticket = %q %q %q %q", category, priority, storedEmail, storedMessage)
+	}
+	after := emails.kinds()[before:]
+	if len(after) != 1 || after[0] != "support-staff-notify staff@example.invalid" {
+		t.Fatalf("anonymous child abuse emails = %v, want only urgent staff notify", after)
+	}
+	emails.mu.Lock()
+	notice := emails.sent[len(emails.sent)-1]
+	emails.mu.Unlock()
+	if !strings.HasPrefix(notice.Subject, "Urgent") {
+		t.Fatalf("anonymous child abuse staff subject = %q", notice.Subject)
+	}
+
+	for _, kind := range []string{"spam", "phishing", "malware", "harassment", "other"} {
+		body := abuseReport("", solvedWork(t, client, "abuse-report"))
+		body["kind"] = kind
+		if res := client.request(http.MethodPost, "/v1/abuse/reports", body); res.Code != http.StatusBadRequest {
+			t.Fatalf("%s without email = %d %s", kind, res.Code, res.Body.String())
+		}
+	}
+}
+
+func TestAnonymousChildAbuseReportsAreRateLimitedPerClient(t *testing.T) {
+	env, _ := newWorkEnv(t, WorkProofOff, WorkProofOff)
+	address := env.nextAddress()
+	limited := false
+	for i := 0; i < 7; i++ {
+		body := abuseReport("", nil)
+		body["kind"] = "child_abuse"
+		response := env.abuseReportFrom(address, body)
+		if response.Code == http.StatusTooManyRequests {
+			limited = i == 5
+			break
+		}
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("anonymous report %d = %d %s", i, response.Code, response.Body.String())
+		}
+		var payload struct {
+			Reference string `json:"reference"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &payload)
+		if payload.Reference != "" {
+			ref := payload.Reference
+			t.Cleanup(func() {
+				_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, ref)
+			})
+		}
+	}
+	if !limited {
+		t.Fatal("one client could file more than 5 anonymous child abuse reports an hour")
+	}
+}
+
+func TestInvalidBonaFideDoesNotSpendWorkProof(t *testing.T) {
+	env, _ := newWorkEnv(t, 8, 8)
+	client := newPreHijackClient(t, env)
+	email := env.uniqueEmail("bonafide-proof")
+	env.forgetTicketsByEmail(t, email)
+	proof := solvedWork(t, client, "abuse-report")
+	bad := abuseReport(email, proof)
+	bad["bonaFide"] = false
+	if response := client.request(http.MethodPost, "/v1/abuse/reports", bad); response.Code != http.StatusBadRequest {
+		t.Fatalf("without bonaFide = %d %s", response.Code, response.Body.String())
+	}
+	good := abuseReport(email, proof)
+	if response := client.request(http.MethodPost, "/v1/abuse/reports", good); response.Code != http.StatusAccepted {
+		t.Fatalf("proof should still be unspent after input refusal: %d %s", response.Code, response.Body.String())
 	}
 }

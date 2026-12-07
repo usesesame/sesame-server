@@ -35,7 +35,7 @@ export type ChromeListingState = { listingUrl: string; visible: boolean; public:
 export type TicketStatus = 'open' | 'in_progress' | 'waiting' | 'closed'
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
 export type TicketCategory = 'general' | 'account' | 'import' | 'sync' | 'browser_helper' | 'billing' | 'bug' | 'abuse'
-export type EmailDeliveryReason = 'delivered' | 'pending' | 'failed' | 'guest' | 'mail-off' | 'opted-out' | 'not-queued'
+export type EmailDeliveryReason = 'delivered' | 'pending' | 'failed' | 'guest' | 'anonymous' | 'mail-off' | 'opted-out' | 'not-queued'
 
 export const TICKET_CATEGORY_LABELS: Record<TicketCategory, string> = {
   general: 'General',
@@ -53,6 +53,7 @@ export const TICKET_DELIVERY_REASON_LABELS: Record<EmailDeliveryReason, string> 
   pending: 'Reply email waiting to send',
   failed: 'Reply email failed',
   guest: 'Guest request, no reply email',
+  anonymous: 'Anonymous report, no email',
   'mail-off': 'Mail is not configured, so no reply email was sent',
   'opted-out': 'Reply email turned off by the account',
   'not-queued': 'Reply email not queued',
@@ -85,7 +86,7 @@ export type SavedReply = {
 }
 
 export type TicketDetail = TicketSummary & {
-  accountId?: string; diagnosticReportCode?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
+  accountId?: string; diagnosticReportCode?: string; abuseDecisionOutcome?: string; abuseDecidedAt?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
 }
 
 export type DiagnosticsEvent = { timestamp: number; session: string; operation: string; code: string; level: 'error' | 'warn' | 'info'; crashSite?: string }

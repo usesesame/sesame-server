@@ -32,6 +32,7 @@ func TestSupportDeliveryReasonMapping(t *testing.T) {
 		name         string
 		outboxStatus string
 		accountID    string
+		category     adminstore.TicketCategory
 		sender       EmailSender
 		store        accounts.Store
 		want         string
@@ -41,6 +42,7 @@ func TestSupportDeliveryReasonMapping(t *testing.T) {
 		{name: "processing", outboxStatus: "processing", want: "pending"},
 		{name: "failed", outboxStatus: "failed", want: "failed"},
 		{name: "guest ticket", accountID: "", want: "guest"},
+		{name: "anonymous abuse ticket", accountID: "", category: adminstore.CategoryAbuse, want: "anonymous"},
 		{name: "mail not configured", accountID: "account-1", want: "mail-off"},
 		{
 			name: "account opted out", accountID: "account-1", sender: sender,
@@ -61,7 +63,8 @@ func TestSupportDeliveryReasonMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &api{config: Config{EmailSender: tc.sender, Accounts: tc.store}}
 			ticket := adminstore.TicketDetail{
-				AccountID: tc.accountID,
+				TicketSummary: adminstore.TicketSummary{Category: tc.category},
+				AccountID:     tc.accountID,
 				Messages: []adminstore.TicketMessage{
 					{ID: "message-user", AuthorRole: "user"},
 					{ID: "message-staff", AuthorRole: "staff", EmailDeliveryStatus: tc.outboxStatus},

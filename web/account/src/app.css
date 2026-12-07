@@ -229,6 +229,9 @@ textarea::placeholder { color: var(--text-faint); opacity: 1; }
 
 .check-rows { display: grid; border-radius: var(--radius-xl); padding: var(--space-2) var(--space-4); background: var(--surface); box-shadow: var(--shadow-raised); }
 .check-row { position: relative; display: flex; min-height: 48px; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-soft); padding: var(--space-3) 0; color: var(--text); font-size: var(--type-3); line-height: 1.35; cursor: pointer; }
+.support-form label.check-row { display: flex; align-items: flex-start; gap: 10px; border-bottom: 0; padding: var(--space-2) 0; color: var(--text); font-size: var(--type-2); font-weight: var(--weight-regular); line-height: 1.45; }
+.support-form label.check-row .check-input { top: var(--space-2); }
+.support-form label.check-row .check-box { margin-top: 1px; }
 .check-input { position: absolute; top: calc(50% - var(--portal-check) / 2); left: 0; width: var(--portal-check); height: var(--portal-check); margin: 0; opacity: 0; cursor: pointer; }
 .check-box { display: grid; width: var(--portal-check); height: var(--portal-check); flex: none; place-items: center; border: 1px solid var(--border-input); border-radius: var(--radius-sm); color: var(--on-accent); background: var(--surface); transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
 .check-box .icon { opacity: 0; }

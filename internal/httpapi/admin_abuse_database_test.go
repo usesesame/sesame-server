@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,5 +231,426 @@ func TestAdminWarningIsAllOrNothing(t *testing.T) {
 				t.Fatalf("a failed warning queued %v", queued)
 			}
 		})
+	}
+}
+
+func (e *syncHostEnv) seedTicket(id, email, category, status string) {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(context.Background(), `
+		INSERT INTO sesame_support_requests (id, email, subject, message, category, priority, status)
+		VALUES ($1, $2, 'Abuse report: Phishing', 'Reported address: sender@mail.example.invalid', $3, 'high', $4)
+	`, id, email, category, status); err != nil {
+		e.t.Fatalf("seed ticket %s: %v", id, err)
+	}
+	e.t.Cleanup(func() {
+		_, _ = e.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, id)
+	})
+}
+
+func TestAdminReplyRefusedOnAnonymousAbuseTicket(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	env.seedTicket("ticket-anon-reply", "", "abuse", "open")
+	support := env.seedAdmin("anon-reply-admin", adminstore.RoleSupport)
+
+	recorder := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-anon-reply/reply", map[string]any{"body": "Thank you for reporting."})
+	if recorder.Code != http.StatusConflict || errorCode(t, recorder) != "anonymous_ticket" {
+		t.Fatalf("reply on anonymous ticket = %d %s, want 409 anonymous_ticket", recorder.Code, recorder.Body.String())
+	}
+	var messages int
+	if err := env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_support_messages WHERE ticket_id = 'ticket-anon-reply'`).Scan(&messages); err != nil || messages != 0 {
+		t.Fatalf("messages = %d err=%v", messages, err)
+	}
+	var links int
+	if err := env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_support_access_links WHERE ticket_id = 'ticket-anon-reply'`).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("access links = %d err=%v", links, err)
+	}
+}
+
+func TestAdminAbuseDecisionValidationAuthAndEmailWithRedress(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	started := time.Now().UTC().Add(-time.Second)
+
+	reporterEmail := "decision-reporter@example.invalid"
+	env.forgetOutbox(reporterEmail)
+	env.seedTicket("ticket-abuse-open", reporterEmail, "abuse", "open")
+	env.seedTicket("ticket-abuse-closed", reporterEmail, "abuse", "closed")
+	env.seedTicket("ticket-general-open", reporterEmail, "general", "open")
+	support := env.seedAdmin("decision-support", adminstore.RoleSupport)
+	viewer := env.seedAdmin("decision-viewer", adminstore.RoleReadonly)
+
+	if rec := env.adminCall(viewer, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-abuse-open/decision", map[string]any{"outcome": "action_taken", "summary": "We suspended the reported mailbox."}); rec.Code != http.StatusForbidden {
+		t.Fatalf("readonly decision = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-missing/decision", map[string]any{"outcome": "action_taken", "summary": "We suspended the reported mailbox."}); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing ticket = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-general-open/decision", map[string]any{"outcome": "action_taken", "summary": "We suspended the reported mailbox."}); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "not_abuse_ticket" {
+		t.Fatalf("non-abuse ticket = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-abuse-closed/decision", map[string]any{"outcome": "action_taken", "summary": "We suspended the reported mailbox."}); rec.Code != http.StatusConflict || errorCode(t, rec) != "ticket_closed" {
+		t.Fatalf("closed abuse ticket = %d %s", rec.Code, rec.Body.String())
+	}
+	for name, body := range map[string]map[string]any{
+		"bad outcome":   {"outcome": "banned", "summary": "We suspended the reported mailbox."},
+		"short summary": {"outcome": "no_action", "summary": "Too short"},
+		"long summary":  {"outcome": "no_action", "summary": strings.Repeat("a", 2001)},
+		"nul summary":   {"outcome": "no_action", "summary": "Reviewed headers\x00and took no action."},
+		"secret shaped": {"outcome": "action_taken", "summary": "Found -----BEGIN PRIVATE KEY----- in the pasted text."},
+	} {
+		rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-abuse-open/decision", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	if sent := env.outboxRows(reporterEmail); len(sent) != 0 {
+		t.Fatalf("refused decisions queued %v", sent)
+	}
+
+	rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-abuse-open/decision", map[string]any{
+		"outcome": "action_taken",
+		"summary": "We paused outgoing mail on the reported account\nafter reviewing the headers.",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid decision = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Ticket struct {
+			AbuseDecisionOutcome string `json:"abuseDecisionOutcome"`
+			AbuseDecidedAt       string `json:"abuseDecidedAt"`
+		} `json:"ticket"`
+		EmailSent bool `json:"emailSent"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || !payload.EmailSent || payload.Ticket.AbuseDecisionOutcome != "action_taken" || payload.Ticket.AbuseDecidedAt == "" {
+		t.Fatalf("decision response = %s", rec.Body.String())
+	}
+	sent := env.outboxRows(reporterEmail)
+	if len(sent) != 1 || !strings.HasPrefix(sent[0], "abuse-decision ") {
+		t.Fatalf("decision outbox = %v", sent)
+	}
+	for _, want := range []string{
+		"ticket-abuse-open",
+		"We took action after reviewing your abuse report.",
+		"We paused outgoing mail on the reported account after reviewing the headers.",
+		"without automated decision-making",
+		"Communications Regulatory Authority of the Republic of Lithuania (RRT)",
+		"judicial redress",
+	} {
+		if !strings.Contains(sent[0], want) {
+			t.Fatalf("decision email missing %q: %s", want, sent[0])
+		}
+	}
+	if strings.ContainsRune(sent[0], '\r') || !strings.Contains(sent[0], "\n\n") {
+		t.Fatalf("decision email body should use paragraph breaks without CR: %q", sent[0])
+	}
+	var firstResp sql.NullTime
+	if err := env.db.QueryRowContext(context.Background(), `SELECT first_response_at FROM sesame_support_requests WHERE id = 'ticket-abuse-open'`).Scan(&firstResp); err != nil || !firstResp.Valid {
+		t.Fatalf("first_response_at not set: %v %v", firstResp, err)
+	}
+	var auditDetail string
+	if err := env.db.QueryRowContext(context.Background(), `SELECT detail::text FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'ticket.abuse_decision' AND target_id = 'ticket-abuse-open'`, started).Scan(&auditDetail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(auditDetail, `"outcome": "action_taken"`) || !strings.Contains(auditDetail, `"summaryLength": 76`) || strings.Contains(auditDetail, reporterEmail) || strings.Contains(auditDetail, "headers") {
+		t.Fatalf("unexpected audit detail: %s", auditDetail)
+	}
+	if dup := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-abuse-open/decision", map[string]any{
+		"outcome": "no_action",
+		"summary": "Second attempt should be refused without another email.",
+	}); dup.Code != http.StatusConflict || errorCode(t, dup) != "decision_already_recorded" {
+		t.Fatalf("duplicate decision = %d %s, want 409 decision_already_recorded", dup.Code, dup.Body.String())
+	}
+	if len(env.outboxRows(reporterEmail)) != 1 {
+		t.Fatalf("duplicate decision queued another email: %v", env.outboxRows(reporterEmail))
+	}
+}
+
+func TestAdminAbuseDecisionAtomicityAndAnonymousRecording(t *testing.T) {
+	for name, sender := range map[string]EmailSender{"nil sender": nil, "non-transactional": &workEmails{}, "failing enqueue": supportFailingEmail{}} {
+		wantCode := "email_unavailable"
+		if name == "failing enqueue" {
+			wantCode = "admin_action_unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = sender })
+			started := time.Now().UTC().Add(-time.Second)
+			ticketID := "ticket-dec-fail-" + strings.ReplaceAll(name, " ", "-")
+			env.seedTicket(ticketID, "fail-reporter@example.invalid", "abuse", "open")
+			env.forgetOutbox("fail-reporter@example.invalid")
+			support := env.seedAdmin("dec-fail-"+strings.ReplaceAll(name, " ", "-"), adminstore.RoleSupport)
+			rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/"+ticketID+"/decision", map[string]any{
+				"outcome": "referred",
+				"summary": "We referred this report to the Lithuanian Police.",
+			})
+			if rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != wantCode {
+				t.Fatalf("got %d %s, want 503 %s", rec.Code, rec.Body.String(), wantCode)
+			}
+			var msgs int
+			if err := env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_support_messages WHERE ticket_id = $1`, ticketID).Scan(&msgs); err != nil || msgs != 0 {
+				t.Fatalf("rolled back decision left %d messages", msgs)
+			}
+			if audits := env.countSince(started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'ticket.abuse_decision' AND target_id = '`+ticketID+`'`); audits != 0 {
+				t.Fatalf("rolled back decision left %d audits", audits)
+			}
+		})
+	}
+
+	env := newSyncHostEnv(t)
+	env.seedTicket("ticket-anon-decision", "", "abuse", "open")
+	support := env.seedAdmin("anon-dec-support", adminstore.RoleSupport)
+	rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-anon-decision/decision", map[string]any{
+		"outcome": "referred",
+		"summary": "Referred to Lithuanian Police under DSA Article 18.",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("anonymous decision = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		EmailSent bool `json:"emailSent"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || payload.EmailSent {
+		t.Fatalf("anonymous decision payload = %s", rec.Body.String())
+	}
+	var sentViaEmail bool
+	if err := env.db.QueryRowContext(context.Background(), `SELECT sent_via_email FROM sesame_support_messages WHERE ticket_id = 'ticket-anon-decision'`).Scan(&sentViaEmail); err != nil || sentViaEmail {
+		t.Fatalf("sent_via_email = %v err=%v", sentViaEmail, err)
+	}
+}
+
+func TestAdminAbuseDecisionAndCloseRaceRespectsRowLock(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	reporterEmail := "race-decision@example.invalid"
+	env.forgetOutbox(reporterEmail)
+	env.seedTicket("ticket-race-dec", reporterEmail, "abuse", "open")
+	support := env.seedAdmin("race-dec-support", adminstore.RoleSupport)
+	supportTwo := env.seedAdmin("race-dec-support-2", adminstore.RoleSupport)
+
+	var wg sync.WaitGroup
+	var decCode, closeCode int
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		decCode = env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-race-dec/decision", map[string]any{
+			"outcome": "no_action",
+			"summary": "No violation found after checking the reported address.",
+		}).Code
+	}()
+	go func() {
+		defer wg.Done()
+		closeCode = env.adminCall(supportTwo, time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-race-dec/status", map[string]any{
+			"status": "closed",
+		}).Code
+	}()
+	wg.Wait()
+	if closeCode != http.StatusNoContent {
+		t.Fatalf("close status = %d", closeCode)
+	}
+	sent := env.outboxRows(reporterEmail)
+	if decCode == http.StatusOK && len(sent) != 1 {
+		t.Fatalf("decision succeeded but queued %d emails", len(sent))
+	}
+	if decCode == http.StatusConflict && len(sent) != 0 {
+		t.Fatalf("decision saw closed ticket but still queued %d emails", len(sent))
+	}
+	if decCode != http.StatusOK && decCode != http.StatusConflict {
+		t.Fatalf("unexpected decision status = %d", decCode)
+	}
+
+	dupEmail := "race-dup-decision@example.invalid"
+	env.forgetOutbox(dupEmail)
+	env.seedTicket("ticket-race-dup", dupEmail, "abuse", "open")
+	actors := []adminstore.Account{support, supportTwo}
+	var wg2 sync.WaitGroup
+	codes := make([]int, 2)
+	wg2.Add(2)
+	for i := 0; i < 2; i++ {
+		go func(idx int) {
+			defer wg2.Done()
+			codes[idx] = env.adminCall(actors[idx], time.Now().UTC(), http.MethodPost, "/v1/admin/support/ticket-race-dup/decision", map[string]any{
+				"outcome": "action_taken",
+				"summary": "Concurrent decision click should send only one email.",
+			}).Code
+		}(i)
+	}
+	wg2.Wait()
+	if !((codes[0] == http.StatusOK && codes[1] == http.StatusConflict) || (codes[0] == http.StatusConflict && codes[1] == http.StatusOK)) {
+		t.Fatalf("concurrent duplicate decisions = %v, want one 200 and one 409", codes)
+	}
+	if got := env.outboxRows(dupEmail); len(got) != 1 {
+		t.Fatalf("concurrent duplicate decisions queued %d emails", len(got))
+	}
+}
+
+func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	env.seedAccount("dsa-user", false)
+	env.seedMailbox("dsa-user")
+	email := "dsa-user@example.invalid"
+	env.forgetOutbox(email)
+	support := env.seedAdmin("dsa-user-admin", adminstore.RoleSupport)
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{
+		"reason":  "abuse",
+		"source":  "notice",
+		"details": "Repeated phishing links sent to outside recipients.\nBlocked after review.",
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("pause = %d %s", rec.Code, rec.Body.String())
+	}
+	sent := env.outboxRows(email)
+	if len(sent) != 1 || !strings.HasPrefix(sent[0], "statement-of-reasons ") {
+		t.Fatalf("pause outbox = %v", sent)
+	}
+	for _, want := range []string{
+		"paused outgoing mail",
+		"Mail sent to you still arrives.",
+		"applies worldwide",
+		"until we review your account and lift it",
+		"abuse notice submitted to Sesame under Article 16",
+		"Repeated phishing links sent to outside recipients. Blocked after review.",
+		"without automated decision-making",
+		"Communications Regulatory Authority of the Republic of Lithuania (RRT)",
+		"judicial redress",
+	} {
+		if !strings.Contains(sent[0], want) {
+			t.Fatalf("pause statement missing %q: %s", want, sent[0])
+		}
+	}
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{
+		"reason": "abuse",
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("repeat pause = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(env.outboxRows(email)) != 1 {
+		t.Fatalf("repeat pause with same staff reason should not queue duplicate email: %v", env.outboxRows(email))
+	}
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodDelete, "/v1/admin/users/dsa-user/mail-outbound", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("resume = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(env.outboxRows(email)) != 1 {
+		t.Fatalf("resume should not queue a statement of reasons: %v", env.outboxRows(email))
+	}
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{
+		"reason": "payment_fraud",
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("suspend = %d %s", rec.Code, rec.Body.String())
+	}
+	sent = env.outboxRows(email)
+	if len(sent) != 2 || !strings.Contains(sent[1], "suspended your Sesame account") || !strings.Contains(sent[1], "payment fraud") || !strings.Contains(sent[1], "our own review") || !strings.Contains(sent[1], "\n\n") || strings.ContainsRune(sent[1], '\r') {
+		t.Fatalf("suspend statement = %v", sent)
+	}
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{
+		"reason": "payment_fraud",
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("repeat suspend = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(env.outboxRows(email)) != 2 {
+		t.Fatalf("repeat suspend should not queue duplicate statement of reasons: %v", env.outboxRows(email))
+	}
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodDelete, "/v1/admin/users/dsa-user/suspend", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("unsuspend = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(env.outboxRows(email)) != 2 {
+		t.Fatalf("unsuspend should not queue a statement of reasons: %v", env.outboxRows(email))
+	}
+
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("legal_order pause = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("legal_order suspend = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(env.outboxRows(email)) != 2 {
+		t.Fatalf("legal_order should queue no email, got %d rows", len(env.outboxRows(email)))
+	}
+}
+
+func TestAdminStatementOfReasonsValidation(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	env.seedAccount("dsa-val", false)
+	env.seedMailbox("dsa-val")
+	env.forgetOutbox("dsa-val@example.invalid")
+	support := env.seedAdmin("dsa-val-admin", adminstore.RoleSupport)
+
+	for _, path := range []string{"/v1/admin/users/dsa-val/suspend", "/v1/admin/users/dsa-val/mail-outbound"} {
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse", "source": "rumour"}); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_statement_source" {
+			t.Fatalf("%s bad source = %d %s", path, rec.Code, rec.Body.String())
+		}
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse", "details": strings.Repeat("d", 1501)}); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_statement_details" {
+			t.Fatalf("%s long details = %d %s", path, rec.Code, rec.Body.String())
+		}
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse", "details": "Facts with\x00nul byte."}); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_statement_details" {
+			t.Fatalf("%s nul details = %d %s", path, rec.Code, rec.Body.String())
+		}
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse", "details": "Found -----BEGIN PRIVATE KEY----- in evidence."}); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "secret_shaped_content" {
+			t.Fatalf("%s secret details = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestAdminStatementOfReasonsIsAllOrNothing(t *testing.T) {
+	for name, sender := range map[string]EmailSender{"non-transactional": &workEmails{}, "failing enqueue": supportFailingEmail{}} {
+		wantCode := "email_unavailable"
+		if name == "failing enqueue" {
+			wantCode = "admin_action_unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			fenv := newSyncHostEnv(t, func(config *Config) { config.EmailSender = sender })
+			started := time.Now().UTC().Add(-time.Second)
+			acct := "dsa-atomic-" + strings.ReplaceAll(name, " ", "-")
+			fenv.seedAccount(acct, false)
+			fenv.seedMailbox(acct)
+			adm := fenv.seedAdmin("adm-"+acct, adminstore.RoleSupport)
+			if rec := fenv.adminCall(adm, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+acct+"/suspend", map[string]any{"reason": "abuse"}); rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != wantCode {
+				t.Fatalf("suspend = %d %s, want 503 %s", rec.Code, rec.Body.String(), wantCode)
+			}
+			var suspendedAt sql.NullTime
+			if err := fenv.db.QueryRowContext(context.Background(), `SELECT suspended_at FROM sesame_accounts WHERE id = $1`, acct).Scan(&suspendedAt); err != nil || suspendedAt.Valid {
+				t.Fatalf("failed suspend still suspended account: %v %v", suspendedAt, err)
+			}
+			if audits := fenv.countSince(started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'user.suspend' AND target_id = '`+acct+`'`); audits != 0 {
+				t.Fatalf("failed suspend wrote %d audits", audits)
+			}
+			if rec := fenv.adminCall(adm, time.Now().UTC(), http.MethodPost, "/v1/admin/users/"+acct+"/mail-outbound", map[string]any{"reason": "abuse"}); rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != wantCode {
+				t.Fatalf("pause = %d %s, want 503 %s", rec.Code, rec.Body.String(), wantCode)
+			}
+			if audits := fenv.countSince(started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'mail.outbound.pause' AND target_id = '`+acct+`'`); audits != 0 {
+				t.Fatalf("failed pause wrote %d audits", audits)
+			}
+		})
+	}
+}
+
+func TestEmailOutboxConstraintAllowsSyncAndDSAEmailKinds(t *testing.T) {
+	env := newSyncHostEnv(t)
+	ctx := context.Background()
+	for _, kind := range []string{"security-sync-device-added", "abuse-warning", "abuse-decision", "statement-of-reasons"} {
+		var id string
+		if err := env.db.QueryRowContext(ctx, `
+			INSERT INTO sesame_email_outbox (kind, to_email, subject, body, action_url, expires_at)
+			VALUES ($1, 'kind-check@example.invalid', 'Subject', 'Body', '', NOW() + INTERVAL '1 hour')
+			RETURNING id
+		`, kind).Scan(&id); err != nil {
+			t.Fatalf("outbox refused allowed kind %q: %v", kind, err)
+		}
+		_, _ = env.db.ExecContext(ctx, `DELETE FROM sesame_email_outbox WHERE id = $1`, id)
+	}
+	if _, err := env.db.ExecContext(ctx, `
+		INSERT INTO sesame_email_outbox (kind, to_email, subject, body, action_url, expires_at)
+		VALUES ('unknown-kind', 'kind-check@example.invalid', 'Subject', 'Body', '', NOW() + INTERVAL '1 hour')
+	`); err == nil {
+		t.Fatal("outbox accepted an unknown kind")
 	}
 }

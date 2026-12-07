@@ -263,6 +263,7 @@ func TestComposeRefusesHeaderBreaksUnknownKindsAndLinkEmailsWithoutALink(t *test
 		"recipient break":   {Kind: "security-sign-in", To: "river@example.invalid\r\nBcc: other@example.invalid", Subject: "Hi", Body: "Body."},
 		"subject break":     {Kind: "security-sign-in", To: "river@example.invalid", Subject: "Hi\r\nBcc: other@example.invalid", Body: "Body."},
 		"body break":        {Kind: "security-sign-in", To: "river@example.invalid", Subject: "Hi", Body: "Body\r\nBcc: other@example.invalid"},
+		"body bare newline": {Kind: "security-sign-in", To: "river@example.invalid", Subject: "Hi", Body: "Body\nSecond line"},
 		"action URL break":  {Kind: "verify-email", To: "river@example.invalid", ActionURL: "https://example.invalid/\r\nBcc: x"},
 		"unknown kind":      {Kind: "mystery", To: "river@example.invalid"},
 		"link without link": {Kind: "recover-password", To: "river@example.invalid"},
@@ -299,5 +300,47 @@ func TestAbuseWarningButtonSaysContactSupport(t *testing.T) {
 	email := composeForTest(t, httpapi.AccountEmail{Kind: "abuse-warning", To: "river@example.invalid", Subject: "A warning about your Sesame account", Body: "We received reports that your Sesame account sent spam.", ActionURL: "https://account.example.invalid/support", ExpiresAt: time.Now().Add(time.Hour)})
 	if !strings.Contains(email.html, "Contact support") || !strings.Contains(email.text, "Contact support") || strings.Contains(email.text, "Open Sesame") {
 		t.Fatalf("warning email button:\n%s", email.text)
+	}
+}
+
+func TestDSADecisionAndStatementOfReasonsEmailsComposeAndEscapeHTML(t *testing.T) {
+	sender, err := NewSMTPForLocalDevelopment("127.0.0.1:2525", "Sesame <accounts@example.invalid>")
+	if err != nil {
+		t.Fatalf("new SMTP sender: %v", err)
+	}
+	for _, kind := range []string{"abuse-decision", "statement-of-reasons"} {
+		t.Run(kind, func(t *testing.T) {
+			email := composeForTest(t, httpapi.AccountEmail{
+				Kind:      kind,
+				To:        "river@example.invalid",
+				Subject:   "Sesame notice for <script>alert(1)</script>",
+				Body:      "First summary sentence.\n\nReviewed without automated decision-making. Facts: <img src=x onerror=alert(1)> & RRT redress.\n\nContact Sesame support.",
+				ActionURL: "https://account.example.invalid/support",
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			if !strings.Contains(email.html, "Contact support") || !strings.Contains(email.text, "Contact support") {
+				t.Fatalf("%s missing Contact support button:\n%s", kind, email.text)
+			}
+			if got := strings.Count(email.html, `<p class="text"`); got != 3 {
+				t.Fatalf("%s HTML paragraphs = %d, want 3:\n%s", kind, got, email.html)
+			}
+			if !strings.Contains(email.html, `mso-hide:all;">First summary sentence.</div>`) {
+				t.Fatalf("%s HTML preheader should hold only the first paragraph:\n%s", kind, email.html)
+			}
+			if !strings.Contains(email.text, "First summary sentence.\n\nReviewed without automated decision-making.") {
+				t.Fatalf("%s plain text missing paragraph break:\n%s", kind, email.text)
+			}
+			if strings.Contains(email.html, "<script>") || strings.Contains(email.html, "<img src=x") {
+				t.Fatalf("%s left raw HTML unescaped:\n%s", kind, email.html)
+			}
+			if !strings.Contains(email.html, "&lt;img src=x onerror=alert(1)&gt; &amp; RRT redress.") {
+				t.Fatalf("%s missing escaped body:\n%s", kind, email.html)
+			}
+			if _, err := sender.composeAccountEmail(httpapi.AccountEmail{
+				Kind: kind, To: "river@example.invalid", Subject: "Hi", Body: "Line1\r\nBcc: evil@example.invalid",
+			}); err == nil {
+				t.Fatalf("%s accepted CR in body", kind)
+			}
+		})
 	}
 }
