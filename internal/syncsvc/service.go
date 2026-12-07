@@ -125,15 +125,39 @@ func (s *Service) verifyRequest(tx Tx, scope, signingKey string, caller Caller, 
 	return nil
 }
 
+func nonceScope(actor Actor) string {
+	return actor.Vault.ID + "/" + actor.Device.DeviceID
+}
+
 func (s *Service) signedActor(tx Tx, caller Caller, request SignedRequest) (Actor, error) {
 	actor, err := s.actorFor(tx, caller)
 	if err != nil {
 		return Actor{}, err
 	}
-	if err := s.verifyRequest(tx, actor.Vault.ID+"/"+actor.Device.DeviceID, actor.Device.SigningKey, caller, request); err != nil {
+	if err := s.verifyRequest(tx, nonceScope(actor), actor.Device.SigningKey, caller, request); err != nil {
 		return Actor{}, err
 	}
 	return actor, nil
+}
+
+func (s *Service) AdmitUpload(ctx context.Context, caller Caller, request SignedRequest) error {
+	return s.storage.View(ctx, func(tx Tx) error {
+		actor, err := s.actorFor(tx, caller)
+		if err != nil {
+			return err
+		}
+		if !syncproto.WithinRequestSkew(request.Timestamp, s.unix()) {
+			return ErrSignature
+		}
+		spent, err := tx.NonceRecorded(nonceScope(actor), request.Nonce, s.now())
+		if err != nil {
+			return err
+		}
+		if spent {
+			return ErrReplay
+		}
+		return requireActivated(actor)
+	})
 }
 
 func (s *Service) requireListRoom(index uint64) error {

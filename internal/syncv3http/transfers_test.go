@@ -6,43 +6,80 @@ import (
 	"testing"
 )
 
-func TestOneOwnerUploadsOneSnapshotAtATime(t *testing.T) {
+func TestOneDeviceUploadsOneSnapshotAtATime(t *testing.T) {
 	gate := newTransferGate(defaultUploadBudgetBytes, defaultDownloadLimit)
-	release, ok := gate.beginUpload("owner-a", 1<<20)
+	release, ok := gate.beginUpload("owner-a", "device-a", 1<<20)
 	if !ok {
 		t.Fatal("the first upload was refused")
 	}
-	if _, ok := gate.beginUpload("owner-a", 1<<20); ok {
-		t.Fatal("the same owner started a second upload")
+	if _, ok := gate.beginUpload("owner-a", "device-a", 1<<20); ok {
+		t.Fatal("the same device started a second upload")
 	}
-	if _, ok := gate.beginUpload("owner-b", 1<<20); !ok {
+	if _, ok := gate.beginUpload("owner-b", "device-a", 1<<20); !ok {
 		t.Fatal("another owner was refused while the budget had room")
 	}
 	release()
-	if _, ok := gate.beginUpload("owner-a", 1<<20); !ok {
-		t.Fatal("the owner could not upload after the first upload finished")
+	if _, ok := gate.beginUpload("owner-a", "device-a", 1<<20); !ok {
+		t.Fatal("the device could not upload after the first upload finished")
+	}
+}
+
+func TestOneOwnerCannotTakeMoreThanHalfTheUploadBudget(t *testing.T) {
+	gate := newTransferGate(defaultUploadBudgetBytes, defaultDownloadLimit)
+	releaseFirst, ok := gate.beginUpload("owner-a", "device-1", snapshotBodyBytes)
+	if !ok {
+		t.Fatal("the owner's first snapshot was refused")
+	}
+	if _, ok := gate.beginUpload("owner-a", "device-2", snapshotBodyBytes); ok {
+		t.Fatal("a second device of the same owner took more than half the upload budget")
+	}
+	if _, ok := gate.beginUpload("owner-a", "device-3", -1); ok {
+		t.Fatal("an upload of unknown length from the same owner took more than half the upload budget")
+	}
+	if _, ok := gate.beginUpload("owner-a", "device-2", 1); !ok {
+		t.Fatal("a small upload from another device of the owner was refused while the owner had room")
+	}
+	if _, ok := gate.beginUpload("owner-b", "device-1", snapshotBodyBytes); !ok {
+		t.Fatal("another owner was refused while the budget had room")
+	}
+	releaseFirst()
+	if _, ok := gate.beginUpload("owner-a", "device-4", snapshotBodyBytes); !ok {
+		t.Fatal("the owner could not upload a snapshot after its first one finished")
+	}
+}
+
+func TestASmallUploadBudgetStillAdmitsOneSnapshot(t *testing.T) {
+	gate := newTransferGate(snapshotBodyBytes+smallBodyBytes, defaultDownloadLimit)
+	if _, ok := gate.beginUpload("owner-a", "device-1", snapshotBodyBytes); !ok {
+		t.Fatal("a budget that fits one snapshot refused it")
+	}
+	if _, ok := gate.beginUpload("owner-a", "device-2", 1); ok {
+		t.Fatal("an owner went past the whole snapshot it was allowed")
+	}
+	if _, ok := gate.beginUpload("owner-b", "device-1", 1); !ok {
+		t.Fatal("another owner was refused while the budget had room")
 	}
 }
 
 func TestUploadsShareAByteBudget(t *testing.T) {
 	gate := newTransferGate(2*snapshotBodyBytes, defaultDownloadLimit)
-	releaseA, ok := gate.beginUpload("owner-a", snapshotBodyBytes)
+	releaseA, ok := gate.beginUpload("owner-a", "device-a", snapshotBodyBytes)
 	if !ok {
 		t.Fatal("the first full upload was refused")
 	}
-	if _, ok := gate.beginUpload("owner-b", -1); !ok {
+	if _, ok := gate.beginUpload("owner-b", "device-a", -1); !ok {
 		t.Fatal("an upload of unknown length did not fit the remaining budget")
 	}
-	if _, ok := gate.beginUpload("owner-c", 1); ok {
+	if _, ok := gate.beginUpload("owner-c", "device-a", 1); ok {
 		t.Fatal("an upload was admitted past the budget")
 	}
 	releaseA()
 	for index := range snapshotBodyBytes / smallBodyBytes {
-		if _, ok := gate.beginUpload(string(rune('d'+index)), 1); !ok {
+		if _, ok := gate.beginUpload(string(rune('d'+index)), "device-a", 1); !ok {
 			t.Fatalf("small upload %d did not fit the freed budget", index)
 		}
 	}
-	if _, ok := gate.beginUpload("owner-z", 1); ok {
+	if _, ok := gate.beginUpload("owner-z", "device-a", 1); ok {
 		t.Fatal("a small upload was admitted past the budget")
 	}
 }
@@ -92,14 +129,14 @@ func (recorder *markingRecorder) MarkRefusedAsBusy() { recorder.marked = true }
 
 func TestABusyTransferRefusalIsMarkedAndAnAdmittedTransferIsNot(t *testing.T) {
 	gate := newTransferGate(smallBodyBytes, 1)
-	release, admitted := gate.beginUpload("owner-fictional", 1024)
+	release, admitted := gate.beginUpload("owner-fictional", "device-a", 1024)
 	if !admitted {
 		t.Fatal("the first upload was refused")
 	}
 	defer release()
 
 	refused := &markingRecorder{ResponseRecorder: httptest.NewRecorder()}
-	_, refusedAdmitted := gate.beginUpload("owner-fictional", 1024)
+	_, refusedAdmitted := gate.beginUpload("owner-fictional", "device-a", 1024)
 	if _, ok := startTransfer(refused, nil, refusedAdmitted); ok {
 		t.Fatal("a second upload from the same owner was admitted")
 	}
