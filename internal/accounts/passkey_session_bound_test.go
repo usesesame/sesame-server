@@ -105,3 +105,32 @@ func TestAPasskeyFinishingDuringAResetWaitsForItAndIsRefused(t *testing.T) {
 		t.Fatal("a passkey that finished during the recovery survived it")
 	}
 }
+
+func TestAUsedOrExpiredResetTokenKeepsThePasskeys(t *testing.T) {
+	ctx := context.Background()
+	f := newPasskeyResetFixture(t, "acct-reset-stale-token", "fictional-old-hash", true)
+	f.addPasskey(163)
+	for _, tc := range []struct {
+		name   string
+		fill   byte
+		update string
+	}{
+		{"a used token", 161, `UPDATE sesame_account_tokens SET used_at = NOW() WHERE token_hash = $1`},
+		{"an expired token", 162, `UPDATE sesame_account_tokens SET expires_at = NOW() - INTERVAL '1 minute' WHERE token_hash = $1`},
+	} {
+		token := f.requestReset(tc.fill)
+		result, err := f.db.ExecContext(ctx, tc.update, token)
+		if err != nil {
+			t.Fatalf("make %s: %v", tc.name, err)
+		}
+		if changed, _ := result.RowsAffected(); changed != 1 {
+			t.Fatalf("make %s changed %d tokens, want 1", tc.name, changed)
+		}
+		if err := f.reset(token, bytes.Repeat([]byte{164}, 32)); !errors.Is(err, ErrTokenExpired) {
+			t.Fatalf("a reset with %s = %v, want ErrTokenExpired", tc.name, err)
+		}
+		if f.passkeys() != 1 || f.passwordHash() != "fictional-old-hash" {
+			t.Fatalf("a reset with %s changed the passkeys or the password", tc.name)
+		}
+	}
+}

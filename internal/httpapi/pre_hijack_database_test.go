@@ -30,15 +30,30 @@ import (
 const preHijackOrigin = passkeyTestOrigin
 
 type preHijackEmails struct {
-	mu    sync.Mutex
-	links map[string]string
+	mu     sync.Mutex
+	links  map[string]string
+	bodies map[string]string
 }
 
 func (e *preHijackEmails) SendAccountEmail(_ context.Context, message AccountEmail) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.links[message.Kind+"\x00"+strings.ToLower(message.To)] = message.ActionURL
+	e.bodies[message.Kind+"\x00"+strings.ToLower(message.To)] = message.Body
 	return nil
+}
+
+func (e *preHijackEmails) saysEveryPasskeyWasRemoved(t *testing.T, kind, address string) {
+	t.Helper()
+	e.mu.Lock()
+	body, sent := e.bodies[kind+"\x00"+strings.ToLower(address)]
+	e.mu.Unlock()
+	if !sent {
+		t.Fatalf("no %s notice for %s", kind, address)
+	}
+	if !strings.Contains(body, "every passkey on the account was removed") {
+		t.Fatalf("the %s notice for %s does not say every passkey was removed: %q", kind, address, body)
+	}
 }
 
 func (e *preHijackEmails) token(t *testing.T, kind, address string) string {
@@ -77,7 +92,7 @@ func newPreHijackEnv(t *testing.T) *preHijackEnv {
 	if err != nil {
 		t.Fatalf("configure passkeys: %v", err)
 	}
-	emails := &preHijackEmails{links: map[string]string{}}
+	emails := &preHijackEmails{links: map[string]string{}, bodies: map[string]string{}}
 	seed := time.Now().UnixNano()
 	env := &preHijackEnv{
 		store:    store,
@@ -498,6 +513,7 @@ func TestRecoveryRemovesAPasskeyRegisteredAfterVerification(t *testing.T) {
 	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 0 {
 		t.Fatalf("passkeys after recovery = %d, want 0", count)
 	}
+	env.emails.saysEveryPasskeyWasRemoved(t, "security-password-changed", email)
 }
 
 func TestEmailChangeThenRecoveryRemovesPasskeysAndRevokesDesktop(t *testing.T) {
@@ -536,6 +552,9 @@ func TestEmailChangeThenRecoveryRemovesPasskeysAndRevokesDesktop(t *testing.T) {
 	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_webauthn_credentials WHERE account_id = $1`, accountID); count != 0 {
 		t.Fatalf("passkeys after email change and recovery = %d, want 0", count)
 	}
+	env.emails.saysEveryPasskeyWasRemoved(t, "security-email-changed", changedEmail)
+	env.emails.saysEveryPasskeyWasRemoved(t, "security-email-changed", originalEmail)
+	env.emails.saysEveryPasskeyWasRemoved(t, "security-password-changed", changedEmail)
 	if count := env.countRows(t, `SELECT COUNT(*) FROM sesame_desktop_connections WHERE account_id = $1`, accountID); count != 0 {
 		t.Fatalf("desktop connections after email change and recovery = %d, want 0", count)
 	}
