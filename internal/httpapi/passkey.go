@@ -327,6 +327,9 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 		return
 	}
 	a.setSessionCookie(response, token)
+	signedIn := user
+	signedIn.SecurityGeneration = matchedGeneration
+	a.rememberBrowser(response, signedIn, time.Now())
 	a.recordAccountEvent(request.Context(), user.ID, "sign_in", "Passkey", map[string]string{"method": "passkey"})
 	a.sendSecurityNotification(request.Context(), user, "security-sign-in", "New Sesame account sign-in", "Someone signed in to your Sesame website account with a passkey.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})

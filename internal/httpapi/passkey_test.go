@@ -140,7 +140,7 @@ func newPasskeyTestClient(t *testing.T) *passkeyTestClient {
 	store := &passkeyTestStore{credential: webauthn.Credential{ID: []byte("fictional-credential"), PublicKey: key, AttestationType: "none"}}
 	address := [16]byte{0x20, 0x01, 0x0d, 0xb8}
 	copy(address[4:], public[:12])
-	return &passkeyTestClient{t: t, handler: New(Config{AllowedOrigin: passkeyTestOrigin, Accounts: store, Passkeys: wa}), store: store, private: private, cookies: map[string]*http.Cookie{}, peer: netip.AddrPortFrom(netip.AddrFrom16(address), 12345).String()}
+	return &passkeyTestClient{t: t, handler: New(Config{AllowedOrigin: passkeyTestOrigin, Accounts: store, Passkeys: wa, AdminIPPepper: knownBrowserTestPepper}), store: store, private: private, cookies: map[string]*http.Cookie{}, peer: netip.AddrPortFrom(netip.AddrFrom16(address), 12345).String()}
 }
 
 func (c *passkeyTestClient) request(path string, body []byte) *httptest.ResponseRecorder {
@@ -275,8 +275,11 @@ func TestPasskeyLoginRequiresCurrentUserVerification(t *testing.T) {
 				if c.store.sessions != 1 || c.cookies["sesame_session"] == nil {
 					t.Fatal("verified login must create a session")
 				}
-			} else if c.store.sessions != 0 || c.cookies["sesame_session"] != nil {
-				t.Fatal("rejected login created a session")
+				if c.cookies[knownBrowserCookieBase] == nil {
+					t.Fatal("verified passkey login did not remember the browser")
+				}
+			} else if c.store.sessions != 0 || c.cookies["sesame_session"] != nil || c.cookies[knownBrowserCookieBase] != nil {
+				t.Fatal("rejected login created a session or remembered the browser")
 			}
 		})
 	}
