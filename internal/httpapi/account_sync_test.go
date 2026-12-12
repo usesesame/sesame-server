@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -26,6 +27,28 @@ type accountSyncTestStore struct {
 	accounts.AccountSecurityStore
 	authenticatedAt time.Time
 	events          []accounts.AccountEvent
+	confirmations   int
+	confirmationErr error
+}
+
+func (s *accountSyncTestStore) ConfirmSession(context.Context, []byte, time.Time) error {
+	s.confirmations++
+	return nil
+}
+
+func (s *accountSyncTestStore) ConsumeSessionConfirmation(context.Context, []byte, time.Time, time.Duration) (bool, error) {
+	if s.confirmationErr != nil {
+		return false, s.confirmationErr
+	}
+	if s.confirmations == 0 {
+		return false, nil
+	}
+	s.confirmations--
+	return true, nil
+}
+
+func (s *accountSyncTestStore) CredentialSetupRequired(context.Context, string) (bool, error) {
+	return false, nil
 }
 
 func (s *accountSyncTestStore) SessionForToken(context.Context, []byte) (accounts.User, accounts.SessionInfo, error) {
@@ -94,6 +117,11 @@ func (c *accountSyncTestClient) read() *httptest.ResponseRecorder {
 }
 
 func (c *accountSyncTestClient) remove() *httptest.ResponseRecorder {
+	c.store.confirmations++
+	return c.removeUnconfirmed()
+}
+
+func (c *accountSyncTestClient) removeUnconfirmed() *httptest.ResponseRecorder {
 	return c.send(accountSyncRequest{method: http.MethodDelete, origin: accountSyncTestOrigin, csrf: accountSyncTestCSRF, cookie: true})
 }
 
@@ -230,6 +258,9 @@ func TestAccountSyncVaultRefusesRequestsOutsideTheWebsiteSessionPolicy(t *testin
 	if response := client.remove(); response.Code != http.StatusForbidden || errorCode(t, response) != "recent_auth_required" {
 		t.Fatalf("delete with a stale session = %d %s", response.Code, response.Body.String())
 	}
+	if client.store.confirmations != 1 {
+		t.Fatalf("a stale session spent the confirmation, %d left", client.store.confirmations)
+	}
 	if response := client.read(); response.Code != http.StatusOK {
 		t.Fatalf("reading needs no recent authentication: %d %s", response.Code, response.Body.String())
 	}
@@ -240,6 +271,7 @@ func TestAccountSyncVaultRefusesRequestsOutsideTheWebsiteSessionPolicy(t *testin
 
 func TestAccountSyncVaultDeleteIsRateLimitedPerAddressAndPerAccount(t *testing.T) {
 	client := newAccountSyncTestClient(t, newMemorySyncService(t), syncOwnerTestPepper)
+	client.store.confirmations = 100
 	address := "198.51.100.7:40000"
 	for attempt := 1; attempt <= accountSyncVaultDeleteAddressLimit; attempt++ {
 		request := accountSyncRequest{method: http.MethodDelete, origin: accountSyncTestOrigin, csrf: accountSyncTestCSRF, cookie: true, address: address}
@@ -251,10 +283,60 @@ func TestAccountSyncVaultDeleteIsRateLimitedPerAddressAndPerAccount(t *testing.T
 	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") == "" {
 		t.Fatalf("the address limit did not stop deletes: %d %s", limited.Code, limited.Body.String())
 	}
-	if response := client.remove(); response.Code != http.StatusTooManyRequests {
+	if response := client.removeUnconfirmed(); response.Code != http.StatusTooManyRequests {
 		t.Fatalf("the account limit did not stop a delete from a new address: %d %s", response.Code, response.Body.String())
+	}
+	if client.store.confirmations != 100-accountSyncVaultDeleteAddressLimit {
+		t.Fatalf("refused deletes spent confirmations, %d left", client.store.confirmations)
 	}
 	if response := client.read(); response.Code != http.StatusOK {
 		t.Fatalf("exhausting deletes also stopped reads: %d", response.Code)
+	}
+}
+
+func TestAccountSyncVaultDeleteNeedsAFreshConfirmation(t *testing.T) {
+	service, store := newMemorySyncServiceWithVault(t, func(store *memstore.Store) syncsvc.Storage { return store })
+	client := newAccountSyncTestClient(t, service, syncOwnerTestPepper)
+	vaultRemains := func(name string) {
+		t.Helper()
+		if exists, err := store.AnyVault(context.Background()); err != nil || !exists {
+			t.Fatalf("%s: the vault is gone: %v, %v", name, exists, err)
+		}
+		if len(client.store.events) != 0 {
+			t.Fatalf("%s: recorded %v", name, client.store.events)
+		}
+	}
+
+	if response := client.removeUnconfirmed(); response.Code != http.StatusForbidden || errorCode(t, response) != "confirmation_required" {
+		t.Fatalf("delete without a confirmation = %d %s", response.Code, response.Body.String())
+	}
+	vaultRemains("without a confirmation")
+
+	client.store.confirmations = 1
+	client.store.confirmationErr = errors.New("fictional confirmation store failure")
+	if response := client.removeUnconfirmed(); response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "confirmation_unavailable" {
+		t.Fatalf("delete while the confirmation store fails = %d %s", response.Code, response.Body.String())
+	}
+	vaultRemains("with the confirmation store down")
+	client.store.confirmationErr = nil
+
+	if response := client.removeUnconfirmed(); response.Code != http.StatusNoContent {
+		t.Fatalf("delete with a confirmation = %d %s", response.Code, response.Body.String())
+	}
+	if exists, err := store.AnyVault(context.Background()); err != nil || exists {
+		t.Fatalf("the vault survived a confirmed delete: %v, %v", exists, err)
+	}
+	if len(client.store.events) != 1 || client.store.confirmations != 0 {
+		t.Fatalf("events %v, confirmations left %d", client.store.events, client.store.confirmations)
+	}
+	if response := client.removeUnconfirmed(); response.Code != http.StatusForbidden || errorCode(t, response) != "confirmation_required" {
+		t.Fatalf("a second delete on the same confirmation = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAccountSyncVaultDeleteWithoutSyncStillNeedsAConfirmation(t *testing.T) {
+	client := newAccountSyncTestClient(t, nil, syncOwnerTestPepper)
+	if response := client.removeUnconfirmed(); response.Code != http.StatusForbidden || errorCode(t, response) != "confirmation_required" {
+		t.Fatalf("delete without Sync and without a confirmation = %d %s", response.Code, response.Body.String())
 	}
 }

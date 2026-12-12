@@ -519,7 +519,6 @@ func TestActionsThatNeedNoConfirmationClearTheOneTheSessionHolds(t *testing.T) {
 		{"desktop code cancel", http.MethodDelete, "/v1/account/desktop-link"},
 		{"desktop removal", http.MethodDelete, "/v1/account/devices/missing-desktop"},
 		{"desktop rename", http.MethodPatch, "/v1/account/devices/missing-desktop"},
-		{"synced vault deletion", http.MethodDelete, "/v1/account/sync-vault"},
 		{"session revoke", http.MethodDelete, "/v1/account/sessions/missing-session"},
 	} {
 		client.mustConfirmWithPassword(t)
