@@ -96,6 +96,22 @@ services:
       # The Chrome Web Store id of the published extension. Empty keeps the
       # store address out of GET /v1/extensions.
       SESAME_CHROME_EXTENSION_ID: ${SESAME_CHROME_EXTENSION_ID:-}
+      # Sign in with Sesame for other Sesame apps. All six stay empty, or are
+      # set together; the API refuses to boot with only some of them.
+      SESAME_OIDC_ISSUER: ${SESAME_OIDC_ISSUER:-}
+      SESAME_OIDC_SIGNING_KEY: ${SESAME_OIDC_SIGNING_KEY:-}
+      SESAME_OIDC_SIGNING_KEY_ID: ${SESAME_OIDC_SIGNING_KEY_ID:-}
+      SESAME_OIDC_SUBJECT_PEPPER: ${SESAME_OIDC_SUBJECT_PEPPER:-}
+      SESAME_OIDC_CRYPTO_KEY: ${SESAME_OIDC_CRYPTO_KEY:-}
+      SESAME_OIDC_CLIENTS_JSON: ${SESAME_OIDC_CLIENTS_JSON:-}
+      # Sesame Mail stays off while these are empty. It also needs the OIDC
+      # settings above, with the Mail client registered in the clients list.
+      SESAME_MAIL_PRIMARY_DOMAIN: ${SESAME_MAIL_PRIMARY_DOMAIN:-}
+      SESAME_MAIL_ALLOWED_DOMAINS: ${SESAME_MAIL_ALLOWED_DOMAINS:-}
+      SESAME_MAIL_INTERNAL_SECRET: ${SESAME_MAIL_INTERNAL_SECRET:-}
+      SESAME_MAIL_ORIGIN: ${SESAME_MAIL_ORIGIN:-}
+      SESAME_MAIL_OIDC_CLIENT_ID: ${SESAME_MAIL_OIDC_CLIENT_ID:-}
+      SESAME_MAIL_INBOUND_MISSING_KEY_ACTION: ${SESAME_MAIL_INBOUND_MISSING_KEY_ACTION:-}
       # Billing stays off while the key is empty. A live key also needs
       # SESAME_BILLING_LIVE set to the phrase in DEPLOYMENT.md.
       SESAME_STRIPE_SECRET_KEY: ${SESAME_STRIPE_SECRET_KEY:-}

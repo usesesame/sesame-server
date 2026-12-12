@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createWriteStream, readFileSync } from 'node:fs'
+import { createWriteStream, readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -1293,8 +1293,16 @@ test('every variable the production stack passes is in the env example and every
   }
 })
 
+function apiSources() {
+  const directory = join(dirname(fileURLToPath(import.meta.url)), '..', 'cmd', 'api')
+  return readdirSync(directory)
+    .filter((name) => name.endsWith('.go') && !name.endsWith('_test.go'))
+    .map((name) => readFileSync(join(directory, name), 'utf8'))
+    .join('\n')
+}
+
 test('the API template lists every variable cmd/api reads', () => {
-  const source = stackFile('cmd', 'api', 'main.go')
+  const source = apiSources()
   const template = stackFile('.env.example')
   const names = [...new Set([...source.matchAll(/"(SESAME_[A-Z0-9_]+|DATABASE_URL)"/g)].map((match) => match[1]))]
   assert.ok(names.length > 25)
@@ -1303,6 +1311,32 @@ test('the API template lists every variable cmd/api reads', () => {
   }
   assert.ok(!/^SESAME_API_VERSION=/m.test(template), 'SESAME_API_VERSION is read by nothing')
   assert.match(template, /^SESAME_WEB_ORIGIN=http:\/\/localhost:4175$/m, 'the account portal listens on 4175')
+})
+
+test('production passes every Mail and OIDC setting with an empty default, so Mail stays off until the operator sets them', () => {
+  const fallbackOnly = new Set(['SESAME_MAIL_SUBJECT_PEPPER'])
+  const names = [...new Set([...apiSources().matchAll(/"(SESAME_(?:OIDC|MAIL)_[A-Z0-9_]+)"/g)].map((match) => match[1]))]
+    .filter((name) => !fallbackOnly.has(name))
+  assert.ok(names.length >= 12, `found only ${names.join(', ')}`)
+  const compose = stackFile('deploy', 'compose', 'compose.prod.yaml')
+  const example = stackFile('deploy', 'compose', '.env.production.example')
+  const guide = stackFile('DEPLOYMENT.md')
+  for (const name of names) {
+    assert.ok(compose.includes(`${name}: \${${name}:-}`), `compose.prod.yaml must pass ${name} with an empty default`)
+    assert.match(example, new RegExp(`^${name}=$`, 'm'), `.env.production.example must leave ${name} empty`)
+    assert.ok(guide.includes(name), `DEPLOYMENT.md does not describe ${name}`)
+  }
+})
+
+test('the Caddyfile example keeps the internal mail routes away from the internet', () => {
+  const caddyfile = stackFile('deploy', 'caddy', 'Caddyfile.example')
+  const api = caddyfile.match(/^api\.usesesame\.app \{\n([\s\S]*?)^\}/m)?.[1]
+  assert.ok(api, 'the Caddyfile has no api.usesesame.app block')
+  assert.match(api, /@mailInternal \{\s*path \/v1\/internal\/\*\s*not remote_ip \{\$SESAME_MAIL_ENGINE_ADDRESSES:192\.0\.2\.1\/32\}\s*\}/)
+  assert.match(api, /handle @mailInternal \{\s*respond 404\s*\}/)
+  assert.match(api, /handle \{\s*reverse_proxy 127\.0\.0\.1:8787\s*\}/)
+  assert.doesNotMatch(api.replace(/handle \{\s*reverse_proxy 127\.0\.0\.1:8787\s*\}/, ''), /reverse_proxy/, 'the proxy must sit in the fallback handle, or it answers internal routes first')
+  assert.ok(stackFile('DEPLOYMENT.md').includes('SESAME_MAIL_ENGINE_ADDRESSES'), 'DEPLOYMENT.md must tell the operator to set SESAME_MAIL_ENGINE_ADDRESSES')
 })
 
 test('both compose stacks pass the proof of work settings to the API', () => {

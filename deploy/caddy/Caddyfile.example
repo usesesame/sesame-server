@@ -56,8 +56,27 @@ usesesame.app, www.usesesame.app {
 	file_server
 }
 
+# The API is also the issuer for Sign in with Sesame, so the OpenID routes,
+# /.well-known/openid-configuration and /oauth/*, are served here with
+# everything else. The sign-in finishes on this host because the account
+# session cookie belongs to it.
+#
+# The mail engine calls /v1/internal/mail/* for directory lookups and its
+# delivery hook. Set SESAME_MAIL_ENGINE_ADDRESSES in the Caddy service
+# environment to the mail host's public addresses, separated by spaces. Every
+# other address gets a 404 before the request reaches the API, and while it is
+# empty every address does.
 api.usesesame.app {
-	reverse_proxy 127.0.0.1:8787
+	@mailInternal {
+		path /v1/internal/*
+		not remote_ip {$SESAME_MAIL_ENGINE_ADDRESSES:192.0.2.1/32}
+	}
+	handle @mailInternal {
+		respond 404
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8787
+	}
 	header -Server
 	log
 }
