@@ -38,6 +38,21 @@ status code cannot reveal whether an address holds an account or recent
 activity. When the limiter itself cannot be checked, the route answers
 `503 rate_limit_unavailable` with `Retry-After`.
 
+A successful sign-in sets the HttpOnly cookie `sesame_browser`, named
+`__Host-sesame_browser` on HTTPS without a session domain. It marks the
+browser as known for that account for 90 days, and a browser holds one at a
+time. A known browser skips the email's shared sign-in ceiling and gets its
+own budget of 10 guesses every five minutes instead. It also skips the shared
+password recovery budget, and the limit of 2 recovery emails an hour for each
+email and client address still applies. Someone who spends the shared budgets
+from other addresses therefore cannot lock the owner out of their usual
+browser. Other browsers keep the shared budgets. The cookie stops counting
+when the account's security state changes, such as at email verification, a
+password change or signing out everywhere, and when the account is deleted. It
+is signed with a key derived from `SESAME_ADMIN_IP_PEPPER`, so changing that
+pepper ends every such cookie, and it is neither set nor accepted when that
+pepper is shorter than 32 characters.
+
 Password checks share a small number of hashing slots. When every slot stays
 busy for 2 seconds, a route that checks or sets a password answers
 `503 password_check_busy` with `Retry-After: 2` instead of judging the
@@ -49,8 +64,11 @@ confirmation, passkey sign-in, admin sign-in and the admin session check answer
 `503 service_unavailable` with
 `Retry-After` and the message "Sesame cannot check that right now. Try again
 shortly." instead of a `401`. A wrong password and an account or session that
-does not exist still get the `401` answer. Every budget above is spent before
-the lookup, and the answer is the same whether or not the email has an account.
+does not exist still get the `401` answer. The budgets for each client are
+spent before the lookup. A request with a known-browser cookie whose signature
+checks out is matched against the account before the email's budgets, and every
+other request spends those budgets before the lookup too. The answer is the
+same whether or not the email has an account.
 
 A request that fails inside the server before any part of the answer was sent
 answers `500 internal_error` with a fixed message, and that answer is never

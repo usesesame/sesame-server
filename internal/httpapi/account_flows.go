@@ -208,7 +208,12 @@ func (a *api) requestPasswordRecovery(response http.ResponseWriter, request *htt
 		return
 	}
 	// Keyed by the target address; a 429 here would disclose recent activity for that address.
-	if !a.identityWithinBudget(request, "password-recovery", email, identityMailLimit, identityMailWindow) {
+	if known, _, isKnown := a.knownBrowserForAccount(request, email, time.Now()); isKnown {
+		if !a.identityWithinBudget(request, "password-recovery-known-browser", known.budgetIdentity(), identityMailLimit, identityMailWindow) {
+			response.WriteHeader(http.StatusAccepted)
+			return
+		}
+	} else if !a.identityWithinBudget(request, "password-recovery", email, identityMailLimit, identityMailWindow) {
 		response.WriteHeader(http.StatusAccepted)
 		return
 	}

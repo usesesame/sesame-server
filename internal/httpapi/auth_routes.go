@@ -148,11 +148,22 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	// The budget is spent for an unregistered address too, so a refusal says nothing about whether the account exists.
-	if !a.allowIdentityFromClient(response, request, "login-client", email, identityGuessLimit, identityGuessWindow) ||
-		!a.allowIdentity(response, request, "login", email, identityCeilingLimit, identityCeilingWindow) {
+	if !a.allowIdentityFromClient(response, request, "login-client", email, identityGuessLimit, identityGuessWindow) {
 		return
 	}
-	user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
+	known, lookup, isKnown := a.knownBrowserForAccount(request, email, time.Now())
+	if isKnown {
+		if !a.allowIdentity(response, request, "login-known-browser", known.budgetIdentity(), identityGuessLimit, identityGuessWindow) {
+			return
+		}
+	} else if !a.allowIdentity(response, request, "login", email, identityCeilingLimit, identityCeilingWindow) {
+		return
+	}
+	if lookup == nil {
+		user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
+		lookup = &emailAccountLookup{user: user, passwordHash: passwordHash, err: err}
+	}
+	user, passwordHash, err := lookup.user, lookup.passwordHash, lookup.err
 	if err != nil && !errors.Is(err, accounts.ErrNotFound) {
 		writeLookupUnavailable(response, request, err)
 		return
@@ -194,6 +205,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	a.setSessionCookie(response, token)
+	a.rememberBrowser(response, user, time.Now())
 	a.recordAccountEvent(request.Context(), user.ID, "sign_in", browserLabel(request), nil)
 	a.sendSecurityNotification(request.Context(), user, "security-sign-in", "New Sesame account sign-in", "Someone signed in to your Sesame website account from "+browserLabel(request)+".")
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})

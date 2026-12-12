@@ -91,8 +91,9 @@ These values matter most. The comments in the example explain them as well.
   addresses in rate-limit rows, of admin addresses in audit entries, and of
   admin search terms. The API refuses to
   start when it is shorter than 32 characters, so make it with
-  `openssl rand -hex 32`. Changing it only resets rate limits and makes older
-  audit hashes stop matching new ones.
+  `openssl rand -hex 32`. Changing it only resets rate limits, makes older
+  audit hashes stop matching new ones and makes every browser sign in once
+  more before it counts as known again.
 - `SESAME_RP_ID` must be the account portal's registrable domain. Changing
   it later invalidates every passkey already registered.
 - `SESAME_TRUSTED_PROXIES` must name the proxy's network and nothing wider.
