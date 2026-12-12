@@ -59,6 +59,77 @@ jobs:
 
       - run: npm run vuln:check
 
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Scan the whole history for secrets
+        env:
+          GITLEAKS_CONFIG_TOML: |
+            title = "Sesame server reviewed secret-scan exceptions"
+
+            [extend]
+            useDefault = true
+
+            [[allowlists]]
+            description = "Fictional Stripe keys in tests"
+            targetRules = ["stripe-access-token"]
+            condition = "AND"
+            paths = ['''_test\.go$''']
+            regexes = ['''(?i)fictional''']
+
+            [[allowlists]]
+            description = "Fixture owner key in the owner key check tests"
+            targetRules = ["generic-api-key"]
+            condition = "AND"
+            paths = ['''internal/syncsvc/(pgstore/)?owner_key_check_test\.go$''']
+            regexes = ['''^owner-fixture-[0-9]+$''']
+
+            [[allowlists]]
+            description = "Name of the Argon2id key derivation function"
+            targetRules = ["generic-api-key"]
+            condition = "AND"
+            regexTarget = "line"
+            paths = ['''internal/authkit/password\.go$''']
+            regexes = ['''deriveKey\s*=\s*argon2\.IDKey''']
+
+            [[allowlists]]
+            description = "Private-key header literals used by the support intake rejection filter"
+            targetRules = ["private-key"]
+            condition = "AND"
+            regexTarget = "line"
+            paths = ['''internal/httpapi/support_intake\.go$''']
+            regexes = [
+              '''"otpauth://", "-{5}begin private key-{5}", "-{5}begin pgp private key block-{5}",''',
+              '''"-{5}begin rsa private key-{5}", "-{5}begin openssh private key-{5}",''',
+            ]
+
+            [[allowlists]]
+            description = "Public deterministic keys in the cross-language Sync fixtures"
+            targetRules = ["generic-api-key"]
+            condition = "AND"
+            regexTarget = "line"
+            paths = ['''internal/syncproto/testdata/(v3-fixture|envelope-signing-payload)\.json$''']
+            regexes = ['''"(subjectSigningKey|signerKey|verifyingKey)": "[A-Za-z0-9_-]{43}"''']
+
+            [[allowlists]]
+            description = "SHA-256 pins of the desktop design tokens"
+            targetRules = ["generic-api-key"]
+            condition = "AND"
+            paths = ['''web/(account|admin|console)/scripts/design-tokens-contract\.mjs$''']
+            regexes = ['''^[0-9a-f]{64}$''']
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --redact --verbose .
+
   # Both portals ship from this repository, so this workflow is the only thing
   # that can gate them. Their own nested workflow files never ran: GitHub reads
   # workflows from the repository root alone.
