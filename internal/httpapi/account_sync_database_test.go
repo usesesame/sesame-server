@@ -48,6 +48,18 @@ func (e *syncHostEnv) deleteSyncVault(session string) *httptest.ResponseRecorder
 	return e.portal(e.handler, http.MethodDelete, syncHostTestOrigin, accountSyncDatabaseCSRF, session)
 }
 
+func (e *syncHostEnv) confirmSession(session string) {
+	e.t.Helper()
+	if err := e.accounts.ConfirmSession(context.Background(), accounts.HashSessionToken(session), time.Now().UTC()); err != nil {
+		e.t.Fatalf("confirm session: %v", err)
+	}
+}
+
+func (e *syncHostEnv) confirmedDeleteSyncVault(session string) *httptest.ResponseRecorder {
+	e.confirmSession(session)
+	return e.deleteSyncVault(session)
+}
+
 func (e *syncHostEnv) syncVaultEvents(accountID string) int {
 	e.t.Helper()
 	var count int
@@ -92,7 +104,7 @@ func TestAccountPortalDeletesOnlyTheSignedInAccountsSyncVault(t *testing.T) {
 		t.Fatalf("GET returned unexpected fields: %s", read.Body.String())
 	}
 
-	if removed := env.deleteSyncVault(session); removed.Code != http.StatusNoContent {
+	if removed := env.confirmedDeleteSyncVault(session); removed.Code != http.StatusNoContent {
 		t.Fatalf("DELETE = %d %s", removed.Code, removed.Body.String())
 	}
 	if vaultCount(t, env.db, alpha.id) != 0 {
@@ -117,7 +129,7 @@ func TestAccountPortalDeletesOnlyTheSignedInAccountsSyncVault(t *testing.T) {
 		t.Fatalf("a former member's state after delete = %d %s", stale.Code, stale.Body.String())
 	}
 
-	if again := env.deleteSyncVault(session); again.Code != http.StatusNoContent {
+	if again := env.confirmedDeleteSyncVault(session); again.Code != http.StatusNoContent {
 		t.Fatalf("DELETE without a vault = %d %s", again.Code, again.Body.String())
 	}
 	if env.syncVaultEvents(alpha.id) != 1 {
@@ -153,11 +165,16 @@ func TestAccountPortalSyncVaultDeleteRefusesStaleSessionsAndForeignRequests(t *t
 		t.Fatalf("DELETE with an unknown session = %d %s", response.Code, response.Body.String())
 	}
 
+	env.confirmSession(session)
 	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_sessions SET authenticated_at = NOW() - INTERVAL '1 hour' WHERE account_id = $1`, alpha.id); err != nil {
 		t.Fatal(err)
 	}
 	if response := env.deleteSyncVault(session); response.Code != http.StatusForbidden || errorCode(t, response) != "recent_auth_required" {
 		t.Fatalf("DELETE with a stale session = %d %s", response.Code, response.Body.String())
+	}
+	var unspent bool
+	if err := env.db.QueryRowContext(context.Background(), `SELECT confirmed_at IS NOT NULL FROM sesame_sessions WHERE token_hash = $1`, accounts.HashSessionToken(session)).Scan(&unspent); err != nil || !unspent {
+		t.Fatalf("a stale session spent its confirmation: %v %v", unspent, err)
 	}
 	if vaultCount(t, env.db, alpha.id) != 1 || env.syncVaultEvents(alpha.id) != 0 {
 		t.Fatal("a refused request deleted the vault or recorded an event")
@@ -187,6 +204,7 @@ func TestAccountPortalSyncVaultAnswersRetryableWhenTheSyncStoreFails(t *testing.
 	})
 
 	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		env.confirmSession(session)
 		response := env.portal(failing, method, syncHostTestOrigin, accountSyncDatabaseCSRF, session)
 		if response.Code != http.StatusServiceUnavailable || errorCode(t, response) != "sync_vault_unavailable" || response.Header().Get("Retry-After") == "" {
 			t.Fatalf("%s with the Sync store down = %d %s", method, response.Code, response.Body.String())
@@ -194,5 +212,45 @@ func TestAccountPortalSyncVaultAnswersRetryableWhenTheSyncStoreFails(t *testing.
 	}
 	if vaultCount(t, env.db, alpha.id) != 1 || env.syncVaultEvents(alpha.id) != 0 {
 		t.Fatal("a failed delete removed the vault or recorded an event")
+	}
+}
+
+func TestAccountPortalSyncVaultDeleteNeedsAFreshConfirmationOnThatSession(t *testing.T) {
+	env := newSyncHostEnv(t)
+	alpha := env.newAccount("acct-portal-sync-confirm", true)
+	if created := env.createVault(alpha, "vaultPortalConfirm01"); created.Code != http.StatusCreated {
+		t.Fatalf("create vault: %d %s", created.Code, created.Body.String())
+	}
+	stolen := env.webSession(alpha.id)
+	owner := env.webSession(alpha.id)
+	refused := func(name string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusForbidden || errorCode(t, response) != "confirmation_required" {
+			t.Fatalf("%s = %d %s", name, response.Code, response.Body.String())
+		}
+		if vaultCount(t, env.db, alpha.id) != 1 || env.syncVaultEvents(alpha.id) != 0 {
+			t.Fatalf("%s deleted the vault or recorded an event", name)
+		}
+	}
+
+	refused("DELETE with a recent session alone", env.deleteSyncVault(stolen))
+
+	env.confirmSession(owner)
+	refused("DELETE with another session's confirmation", env.deleteSyncVault(stolen))
+
+	env.confirmSession(stolen)
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_sessions SET confirmed_at = confirmed_at - INTERVAL '6 minutes' WHERE token_hash = $1`, accounts.HashSessionToken(stolen)); err != nil {
+		t.Fatal(err)
+	}
+	refused("DELETE with an old confirmation", env.deleteSyncVault(stolen))
+
+	if response := env.deleteSyncVault(owner); response.Code != http.StatusNoContent {
+		t.Fatalf("DELETE with a fresh confirmation = %d %s", response.Code, response.Body.String())
+	}
+	if vaultCount(t, env.db, alpha.id) != 0 || env.syncVaultEvents(alpha.id) != 1 {
+		t.Fatal("a confirmed delete left the vault or recorded no event")
+	}
+	if again := env.deleteSyncVault(owner); again.Code != http.StatusForbidden || errorCode(t, again) != "confirmation_required" {
+		t.Fatalf("a second DELETE on one confirmation = %d %s", again.Code, again.Body.String())
 	}
 }

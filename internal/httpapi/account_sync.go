@@ -57,11 +57,14 @@ func (a *api) removeAccountSyncVault(response http.ResponseWriter, request *http
 		writeError(response, http.StatusUnsupportedMediaType, "request_body_not_supported", "Deleting the synced vault does not accept a request body.")
 		return
 	}
-	user, _, ok := a.recentSessionWithoutConfirmation(response, request)
+	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
 	if !a.allowKeyed(response, request, "account-sync-vault-delete:account:"+user.ID, accountSyncVaultDeleteAccountLimit, accountSyncVaultDeleteAccountWindow) {
+		return
+	}
+	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
 	if !a.accountSyncConfigured() {

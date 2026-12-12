@@ -303,17 +303,16 @@ and browser-session revocation. A stale request receives
 original operation once.
 
 An email change, the start of a passkey registration, passkey removal,
-desktop-link creation and setting a first password on an account that has a
-passkey need a confirmation instead, because a stolen cookie from a fresh
-sign-in would otherwise be enough. Either reauthenticate route sets the
-confirmation on that session. It lasts five minutes and covers one of these
-changes, and the change uses it only after its own input checks, rate limits
-and password hashing pass. Without one the request receives
+desktop-link creation, synced vault deletion and setting a first password on
+an account that has a passkey need a confirmation instead, because a stolen
+cookie from a fresh sign-in would otherwise be enough. Either reauthenticate
+route sets the confirmation on that session. It lasts five minutes and covers
+one of these changes, and the change uses it only after its own input checks,
+rate limits and password hashing pass. Without one the request receives
 `403 confirmation_required`. Desktop-link cancellation, connected-device
-removal or renaming, synced vault deletion and browser-session revocation clear
-a confirmation the session holds. An account with no password and no
-passkey can still start its first passkey registration or set its first
-password with a recent session.
+removal or renaming and browser-session revocation clear a confirmation the
+session holds. An account with no password and no passkey can still start its
+first passkey registration or set its first password with a recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and
@@ -378,8 +377,8 @@ refuses the sign-in instead of creating a session.
   device ids or keys.
 - `DELETE /v1/account/sync-vault` with no body deletes the account's synced
   vault and returns `204`, also when there was none. It requires recent
-  authentication, records a `sync_vault_deleted` activity event, emails the
-  account when a vault was deleted, and answers
+  authentication and a confirmation, records a `sync_vault_deleted` activity
+  event, emails the account when a vault was deleted, and answers
   `503 sync_vault_unavailable` with `Retry-After` when the Sync store fails, or
   when synced vaults exist while `SESAME_SYNC_OWNER_PEPPER` is missing, too
   short or different from the value they were saved with. Only the operator can

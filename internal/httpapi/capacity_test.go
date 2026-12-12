@@ -352,7 +352,7 @@ func TestRequestDeadlineAppliesOutsideStreamedRoutes(t *testing.T) {
 	}
 }
 
-func TestAnActionThatCannotClearTheConfirmationStops(t *testing.T) {
+func TestAnActionThatCannotReachTheConfirmationStore(t *testing.T) {
 	service := newPasswordTestAPI(&passwordTestStore{known: true, consumeErr: errors.New("fictional database failure")})
 	for name, call := range map[string]func(http.ResponseWriter, *http.Request){
 		"session revoke":        service.accountSession,
