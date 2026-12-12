@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"mime"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -426,7 +429,7 @@ func (s *Service) EvaluateMTAHook(ctx context.Context, req MTAHookRequest) (MTAH
 
 	authenticated := req.Context.SASL != nil && strings.TrimSpace(req.Context.SASL.Login) != ""
 	if authenticated {
-		return s.evaluateAuthenticatedSubmission(ctx, stage, req.Context.SASL.Login, req.Envelope.From, req.Envelope.To, msgSize, now)
+		return s.evaluateAuthenticatedSubmission(ctx, stage, req.Context.SASL.Login, req.Envelope.From, req.Envelope.To, req.Message, msgSize, now)
 	}
 	if stage == "MAIL" {
 		return acceptHook(), nil
@@ -457,7 +460,7 @@ func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, rec
 	return acceptHook(), nil
 }
 
-func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, saslLogin string, from *MTAHookAddress, recipients []MTAHookAddress, msgSize int64, now time.Time) (MTAHookResponse, error) {
+func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, saslLogin string, from *MTAHookAddress, recipients []MTAHookAddress, message *MTAHookMessage, msgSize int64, now time.Time) (MTAHookResponse, error) {
 	sender, found, err := s.lookupSenderState(ctx, s.db, saslLogin, now)
 	if err != nil {
 		return MTAHookResponse{}, err
@@ -472,23 +475,19 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 	if fromAddr == "" {
 		return rejectHook(550, "5.7.1", "Sender address is invalid"), nil
 	}
-	var fromDomain string
-	err = s.db.QueryRowContext(ctx, `
-		SELECT domain FROM sesame_mail_aliases
-		WHERE mailbox_id = $1 AND active = TRUE AND lower(address) = $2
-	`, sender.MailboxID, fromAddr).Scan(&fromDomain)
-	if errors.Is(err, sql.ErrNoRows) {
-		return rejectHook(550, "5.7.1", "Sender address is not owned by the authenticated mailbox"), nil
+	if resp, refused, err := s.checkSenderAddressOwned(ctx, sender.MailboxID, fromAddr, "Sender address"); err != nil || refused {
+		return resp, err
 	}
-	if err != nil {
-		return MTAHookResponse{}, fmt.Errorf("verify sender from address: %w", err)
-	}
-	usableFrom, err := s.aliasDomainUsable(ctx, s.db, sender.MailboxID, fromDomain)
-	if err != nil {
-		return MTAHookResponse{}, err
-	}
-	if !usableFrom {
-		return rejectHook(550, "5.7.1", "Sender domain is not verified or active"), nil
+	if stage == "DATA" {
+		headerSenders, problem := headerSenderAddresses(message)
+		if problem != "" {
+			return rejectHook(550, "5.7.1", problem), nil
+		}
+		for _, address := range headerSenders {
+			if resp, refused, err := s.checkSenderAddressOwned(ctx, sender.MailboxID, address, "Message sender header"); err != nil || refused {
+				return resp, err
+			}
+		}
 	}
 	if !sender.OutboundEnabled {
 		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
@@ -546,6 +545,67 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 	}
 
 	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount, now)
+}
+
+func (s *Service) checkSenderAddressOwned(ctx context.Context, mailboxID, address, label string) (MTAHookResponse, bool, error) {
+	var domain string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT domain FROM sesame_mail_aliases
+		WHERE mailbox_id = $1 AND active = TRUE AND lower(address) = $2
+	`, mailboxID, address).Scan(&domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rejectHook(550, "5.7.1", label+" is not owned by the authenticated mailbox"), true, nil
+	}
+	if err != nil {
+		return MTAHookResponse{}, true, fmt.Errorf("verify %s: %w", strings.ToLower(label), err)
+	}
+	usable, err := s.aliasDomainUsable(ctx, s.db, mailboxID, domain)
+	if err != nil {
+		return MTAHookResponse{}, true, err
+	}
+	if !usable {
+		return rejectHook(550, "5.7.1", "Sender domain is not verified or active"), true, nil
+	}
+	return MTAHookResponse{}, false, nil
+}
+
+const maxHeaderSenderAddresses = 16
+
+func headerSenderAddresses(message *MTAHookMessage) ([]string, string) {
+	if message == nil {
+		return nil, "Message sender headers are missing"
+	}
+	parser := mail.AddressParser{WordDecoder: &mime.WordDecoder{CharsetReader: keepEncodedName}}
+	var addresses []string
+	fromHeaders := 0
+	for _, header := range message.Headers {
+		name := strings.ToLower(strings.TrimSpace(header[0]))
+		if name != "from" && name != "sender" {
+			continue
+		}
+		if name == "from" {
+			fromHeaders++
+		}
+		value := strings.NewReplacer("\r\n", "", "\n", "", "\r", "").Replace(header[1])
+		list, err := parser.ParseList(strings.TrimSpace(value))
+		if err != nil || len(list) == 0 {
+			return nil, "Message sender header is invalid"
+		}
+		for _, entry := range list {
+			address := normalizeEmailAddress(entry.Address)
+			if address == "" {
+				return nil, "Message sender header is invalid"
+			}
+			addresses = append(addresses, address)
+		}
+	}
+	if fromHeaders == 0 {
+		return nil, "Message From header is missing"
+	}
+	if fromHeaders > 1 || len(addresses) > maxHeaderSenderAddresses {
+		return nil, "Message sender header is invalid"
+	}
+	return addresses, ""
 }
 
 func (s *Service) checkRecipientEncryptionAndQuota(rec recipientMailState, stage string, msgSize int64, now time.Time) (MTAHookResponse, bool) {
@@ -907,4 +967,8 @@ func tempFailHook(status int, enhanced, message string) MTAHookResponse {
 			Message:  message,
 		},
 	}
+}
+
+func keepEncodedName(_ string, input io.Reader) (io.Reader, error) {
+	return input, nil
 }

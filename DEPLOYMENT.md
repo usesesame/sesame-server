@@ -254,6 +254,49 @@ These settings are optional or have a default:
   variable to the `api` service in `compose.prod.yaml` if you need another
   value.
 
+### Sign in with Sesame and Sesame Mail
+
+Sesame Mail stays off while its settings are empty, and the production file
+passes all of them with empty defaults. Mail needs Sign in with Sesame, so
+turn both on together.
+
+- `SESAME_OIDC_ISSUER`, `SESAME_OIDC_SIGNING_KEY`,
+  `SESAME_OIDC_SIGNING_KEY_ID`, `SESAME_OIDC_SUBJECT_PEPPER`,
+  `SESAME_OIDC_CRYPTO_KEY` and `SESAME_OIDC_CLIENTS_JSON` are set together or
+  not at all, and the API refuses to start with only some of them. The issuer
+  is the API's public origin, such as `https://api.usesesame.app`, because
+  the sign-in finishes on the API with the account session. The signing key
+  is a base64url 32-byte Ed25519 seed, the crypto key is a base64url 32-byte
+  key, and both come from the `openssl` line at the top of the env file. The
+  pepper is at least 32 characters, and changing it later changes the user id
+  every app sees. The key id is any short name for the signing key. The
+  clients list is a JSON array with one entry per app, and the Mail entry
+  needs the client's exact `/callback` address in `redirectUris`.
+- `SESAME_MAIL_PRIMARY_DOMAIN` is the domain of every Sesame address, and
+  `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
+  commas.
+- `SESAME_MAIL_INTERNAL_SECRET` is at least 32 characters. The mail engine
+  sends the same value on every directory lookup and delivery hook call.
+- `SESAME_MAIL_ORIGIN` is the Mail web client's exact origin, and the API
+  answers its browser requests only from there.
+- `SESAME_MAIL_OIDC_CLIENT_ID` names the Mail client in
+  `SESAME_OIDC_CLIENTS_JSON` and is `sesame-mail` when empty.
+- `SESAME_MAIL_INBOUND_MISSING_KEY_ACTION` decides what happens to mail for a
+  mailbox that has no public key yet. `tempfail`, the default, asks the sender
+  to retry later, and `reject` refuses it.
+
+The mail engine reaches `/v1/internal/mail/*` through the proxy, and the
+Caddyfile example answers those paths with 404 for every address except the
+ones in `SESAME_MAIL_ENGINE_ADDRESSES`. Set it in the Caddy service
+environment to the mail host's public addresses, separated by spaces, next to
+`SESAME_ACME_EMAIL`.
+
+The API refuses mail sent from a signed-in mailbox when the engine's DATA hook
+carries no From header, so update the mail engine before an API release that
+checks sender headers. The engine must also accept mail from other servers on
+port 25, because its configuration treats port 25 as the only port that takes
+mail without a sign-in.
+
 Set `SESAME_BACKUP_AGE_RECIPIENTS` to one or more age public recipients,
 separated by commas. Generate the identity with `age-keygen` on a device that
 is not this host and keep the private identity there or on a hardware token.
@@ -334,7 +377,11 @@ authority, then save:
 ```ini
 [Service]
 Environment=SESAME_ACME_EMAIL=you@example.com
+Environment="SESAME_MAIL_ENGINE_ADDRESSES=192.0.2.10/32 2001:db8::10/128"
 ```
+
+Leave out the second line until a mail engine runs. While it is unset, the
+proxy refuses the internal mail routes for everyone.
 
 Then install the Caddyfile and reload:
 

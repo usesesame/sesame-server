@@ -193,7 +193,8 @@ type MTAHookAddress struct {
 }
 
 type MTAHookMessage struct {
-	Size int64 `json:"size"`
+	Size    int64       `json:"size"`
+	Headers [][2]string `json:"headers,omitempty"`
 }
 
 type MTAHookResponse struct {
