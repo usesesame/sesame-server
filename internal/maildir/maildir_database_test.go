@@ -406,7 +406,7 @@ func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 			From: &maildir.MTAHookAddress{Address: alice.PrimaryAddress},
 			To:   []maildir.MTAHookAddress{{Address: bob.PrimaryAddress}},
 		},
-		Message: &maildir.MTAHookMessage{Size: 4096},
+		Message: &maildir.MTAHookMessage{Size: 4096, Headers: fromHeader(alice.PrimaryAddress)},
 	})
 	if err != nil || okLocal.Action != "accept" {
 		t.Fatalf("free local-to-local with active key got %+v err=%v, want accept", okLocal, err)
@@ -466,7 +466,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 	resp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
 		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
 		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: recipients},
-		Message:  &maildir.MTAHookMessage{Size: 1024},
+		Message:  &maildir.MTAHookMessage{Size: 1024, Headers: fromHeader(mb.PrimaryAddress)},
 	})
 	if err != nil || resp.Action != "reject" {
 		t.Fatalf("21-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
@@ -828,7 +828,7 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 		response, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
 			Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
 			Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: recipients},
-			Message:  &maildir.MTAHookMessage{Size: 1024},
+			Message:  &maildir.MTAHookMessage{Size: 1024, Headers: fromHeader(mb.PrimaryAddress)},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -913,7 +913,7 @@ func burstHook(svc *maildir.Service, mb maildir.Mailbox, count int) (maildir.MTA
 	return svc.EvaluateMTAHook(context.Background(), maildir.MTAHookRequest{
 		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
 		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: burstRecipients(count)},
-		Message:  &maildir.MTAHookMessage{Size: 1024},
+		Message:  &maildir.MTAHookMessage{Size: 1024, Headers: fromHeader(mb.PrimaryAddress)},
 	})
 }
 
@@ -1033,5 +1033,102 @@ func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 		if !enabled || events != 0 || alerts != 0 {
 			t.Fatalf("mailbox %s after failed statement: enabled=%v events=%d alerts=%d, want the pause rolled back", id, enabled, events, alerts)
 		}
+	}
+}
+
+func fromHeader(address string, name ...string) [][2]string {
+	return [][2]string{{"From", " " + strings.Join(append(name, "<"+address+">"), " ")}}
+}
+
+func TestAuthenticatedSubmissionRefusesSenderHeadersTheMailboxDoesNotOwn(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	adaID := seedAccount(t, store, "ada", true, false)
+	graceID := seedAccount(t, store, "grace", true, false)
+	ada, _, err := svc.ActivateMailbox(ctx, adaID, "ada-header")
+	if err != nil {
+		t.Fatalf("activate ada: %v", err)
+	}
+	grace, _, err := svc.ActivateMailbox(ctx, graceID, "grace-header")
+	if err != nil {
+		t.Fatalf("activate grace: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, graceID, newTestPGPKey(t, clock.Now().Add(-time.Minute), 24*time.Hour)); err != nil {
+		t.Fatalf("register grace key: %v", err)
+	}
+	alias, err := svc.ClaimAlias(ctx, adaID, "ada-header-alias", "mail.example.test")
+	if err != nil {
+		t.Fatalf("claim alias: %v", err)
+	}
+
+	submit := func(headers [][2]string) maildir.MTAHookResponse {
+		t.Helper()
+		response, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+			Context: maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: ada.OIDCSub}},
+			Envelope: maildir.MTAHookEnvelope{
+				From: &maildir.MTAHookAddress{Address: ada.PrimaryAddress},
+				To:   []maildir.MTAHookAddress{{Address: grace.PrimaryAddress}},
+			},
+			Message: &maildir.MTAHookMessage{Size: 512, Headers: headers},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	refused := func(label string, headers [][2]string) {
+		t.Helper()
+		response := submit(headers)
+		if response.Action != "reject" || response.Response == nil || response.Response.Status != 550 || response.Response.Enhanced != "5.7.1" {
+			t.Fatalf("%s got %+v, want 550 5.7.1 reject", label, response)
+		}
+	}
+
+	if response := submit(fromHeader(ada.PrimaryAddress)); response.Action != "accept" {
+		t.Fatalf("own From header got %+v, want accept", response)
+	}
+	if response := submit([][2]string{{"from", " \"Ada =?utf-8?q?L=C3=B6vel?=\"\r\n <" + strings.ToUpper(alias.Address) + ">"}}); response.Action != "accept" {
+		t.Fatalf("own alias with a folded encoded name got %+v, want accept", response)
+	}
+	for charset, name := range map[string]string{
+		"windows-1251": "=?windows-1251?B?wOTg?=",
+		"ISO-2022-JP":  "=?ISO-2022-JP?B?GyRCJUYlOSVIGyhC?=",
+		"windows-1252": "=?windows-1252?Q?Ada_L=F6vel?=",
+	} {
+		if response := submit(fromHeader(ada.PrimaryAddress, name)); response.Action != "accept" {
+			t.Fatalf("own From header with a %s name got %+v, want accept", charset, response)
+		}
+	}
+	if response := submit(fromHeader(grace.PrimaryAddress, "=?windows-1251?B?wOTg?=")); response.Action != "reject" || response.Response == nil || !strings.Contains(response.Response.Message, "not owned by the authenticated mailbox") {
+		t.Fatalf("another mailbox behind a windows-1251 name got %+v, want a refusal for an address the mailbox does not own", response)
+	}
+	if response := submit([][2]string{{"From", " <" + alias.Address + ">"}, {"Sender", " <" + ada.PrimaryAddress + ">"}}); response.Action != "accept" {
+		t.Fatalf("own alias with own Sender got %+v, want accept", response)
+	}
+
+	refused("another mailbox in From", fromHeader(grace.PrimaryAddress))
+	refused("another mailbox among several From addresses", [][2]string{{"From", " <" + ada.PrimaryAddress + ">, <" + grace.PrimaryAddress + ">"}})
+	refused("another mailbox in Sender", [][2]string{{"From", " <" + ada.PrimaryAddress + ">"}, {"Sender", " <" + grace.PrimaryAddress + ">"}})
+	refused("an outside address in From", fromHeader("ceo@partner.test"))
+	refused("a second From header", [][2]string{{"From", " <" + ada.PrimaryAddress + ">"}, {"From", " <" + grace.PrimaryAddress + ">"}})
+	refused("no From header", [][2]string{{"Sender", " <" + ada.PrimaryAddress + ">"}})
+	refused("no headers at all", nil)
+	refused("an unparsable From header", [][2]string{{"From", " undisclosed-recipients:;"}})
+	refused("an empty From header", [][2]string{{"From", " "}})
+
+	if err := svc.DisableAlias(ctx, adaID, alias.ID); err != nil {
+		t.Fatalf("disable alias: %v", err)
+	}
+	refused("a disabled alias in From", fromHeader(alias.Address))
+
+	response, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: ada.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: ada.PrimaryAddress}, To: []maildir.MTAHookAddress{{Address: grace.PrimaryAddress}}},
+	})
+	if err != nil || response.Action != "reject" {
+		t.Fatalf("DATA without a message got %+v err=%v, want reject", response, err)
 	}
 }
