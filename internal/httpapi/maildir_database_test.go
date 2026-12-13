@@ -29,7 +29,7 @@ import (
 
 const testMailInternalSecret = "fictional-mail-internal-secret-at-least-32-chars!"
 
-func newMailHTTPTestEnv(t *testing.T) (http.Handler, *accounts.PostgresStore, *oidcprovider.Provider, *maildir.Service) {
+func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler, *accounts.PostgresStore, *oidcprovider.Provider, *maildir.Service) {
 	t.Helper()
 	store := testdb.Open(t, accounts.Open)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -76,7 +76,7 @@ func newMailHTTPTestEnv(t *testing.T) (http.Handler, *accounts.PostgresStore, *o
 	if err != nil {
 		t.Fatalf("new maildir: %v", err)
 	}
-	handler := New(Config{
+	config := Config{
 		DeploymentProfile:  DeploymentProfileProject,
 		AllowedOrigin:      "https://account.example.invalid",
 		MailOrigin:         "https://mail.example.invalid",
@@ -86,7 +86,11 @@ func newMailHTTPTestEnv(t *testing.T) (http.Handler, *accounts.PostgresStore, *o
 		OIDC:               provider,
 		MailDir:            mailSvc,
 		MailInternalSecret: testMailInternalSecret,
-	})
+	}
+	for _, apply := range configure {
+		apply(&config)
+	}
+	handler := New(config)
 	return handler, store, provider, mailSvc
 }
 
