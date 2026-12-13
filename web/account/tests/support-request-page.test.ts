@@ -19,7 +19,7 @@ import SupportRequestPage from '../src/pages/SupportRequestPage.svelte'
 
 const PENDING_ATTACH_KEY = 'sesame-support-pending-attach'
 const guestToken = 'fictional-guest-token-00000000000000000000'
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 function ticketDetail(overrides: Partial<SupportTicketDetail> = {}): SupportTicketDetail {
   return {

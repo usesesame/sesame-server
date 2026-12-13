@@ -3,7 +3,9 @@ import { apiBaseURL } from './runtime-config'
 const REQUEST_TIMEOUT_MS = 8_000
 const MAX_SPOKEN_WAIT_SECONDS = 24 * 60 * 60
 
-type ErrorResponse = { error?: { code?: string; message?: string } }
+type ErrorResponse = { error?: { code?: string; message?: string }; statement?: unknown }
+
+export type AccountStatement = { id: string; kind: string; subject: string; body: string; createdAt: string }
 
 /** A safe, machine-readable error returned by the account API or transport. */
 export class ApiError extends Error {
@@ -11,14 +13,16 @@ export class ApiError extends Error {
   readonly status: number
   readonly retryAfter?: number
   readonly requestId?: string
+  readonly statement?: AccountStatement
 
-  constructor(message: string, options: { code: string; status: number; retryAfter?: number; requestId?: string }) {
+  constructor(message: string, options: { code: string; status: number; retryAfter?: number; requestId?: string; statement?: AccountStatement }) {
     super(message)
     this.name = 'ApiError'
     this.code = options.code
     this.status = options.status
     this.retryAfter = options.retryAfter
     this.requestId = options.requestId
+    this.statement = options.statement
   }
 }
 
@@ -29,6 +33,8 @@ export const API_ROUTES = {
   logout: '/v1/auth/logout',
   registration: '/v1/auth/registration',
   register: '/v1/auth/register',
+  usernameCheck: '/v1/auth/username/check',
+  recoveryCodeConfirm: '/v1/auth/recovery-code/confirm',
   workChallenge: '/v1/auth/work-challenge',
   abuseReports: '/v1/abuse/reports',
   requestEmailVerification: '/v1/auth/email/verification/request',
@@ -38,6 +44,11 @@ export const API_ROUTES = {
   reauthenticate: '/v1/account/reauthenticate',
   password: '/v1/account/password',
   passwordSetup: '/v1/account/password/setup',
+  username: '/v1/account/username',
+  recoveryCode: '/v1/account/recovery-code',
+  recoveryEmail: '/v1/account/recovery-email',
+  recoveryEmailConfirm: '/v1/account/recovery-email/confirm',
+  notices: '/v1/account/notices',
   emailChangeRequest: '/v1/account/email/change/request',
   emailChangeConfirm: '/v1/account/email/change/confirm',
   sessions: '/v1/account/sessions',
@@ -118,7 +129,21 @@ export async function responseError(response: Response): Promise<ApiError> {
     status: response.status,
     retryAfter,
     requestId: response.headers.get('X-Request-ID') || undefined,
+    statement: response.status === 423 ? accountStatement(body?.statement) : undefined,
   })
+}
+
+function accountStatement(value: unknown): AccountStatement | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { id, kind, subject, body, createdAt } = value as Record<string, unknown>
+  if (typeof subject !== 'string' || typeof body !== 'string' || !subject.trim() || !body.trim()) return undefined
+  return {
+    id: typeof id === 'string' ? id : '',
+    kind: typeof kind === 'string' ? kind : '',
+    subject,
+    body,
+    createdAt: typeof createdAt === 'string' ? createdAt : '',
+  }
 }
 
 export function retryWaitWording(seconds: number): string {

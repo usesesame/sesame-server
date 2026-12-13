@@ -24,7 +24,7 @@ vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.
 
 import App from '../src/App.svelte'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 afterEach(() => {
   cleanup()

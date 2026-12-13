@@ -25,7 +25,7 @@ vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.
 
 import SupportPage from '../src/pages/SupportPage.svelte'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 function ticketSummary(overrides: Partial<SupportTicketSummary> = {}): SupportTicketSummary {
   return {

@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import {
     cancelDesktopLink,
     changePassword,
+    checkUsername,
+    chooseUsername,
+    listNotices,
+    removeRecoveryEmail,
+    replaceRecoveryCode,
+    requestRecoveryEmail,
     createDesktopLink,
     deleteAccount,
     deleteSyncVault,
@@ -23,6 +29,7 @@
     revokeSession,
     type Account,
     type AccountActivityEvent,
+    type AccountNotice,
     type NotificationPreferences,
     type AuthState,
     type AccountAccess,
@@ -44,12 +51,18 @@
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
   import Icon from '../lib/Icon.svelte'
+  import UsernameField from '../lib/UsernameField.svelte'
+  import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
+  import ContactCodeForm from '../lib/ContactCodeForm.svelte'
+  import { ApiError } from '../lib/api'
+  import { normalizeUsername, usernameProblem } from '../lib/usernames'
 
   export let account: Account | null
   export let authState: AuthState = { state: 'loading' }
   export let onSignedOut: () => void
   export let tab: AccountTab = 'overview'
   export let onSelectTab: (next: AccountTab) => void = (next) => { tab = next }
+  export let onAccountChanged: (next: Account) => void = (next) => { account = next }
 
   let shownTab: AccountTab | null = null
   let now = Date.now()
@@ -71,6 +84,31 @@
   let mail: MailLink | null = null
   let billingState: BillingState['state'] | null = null
   let billingRequested = false
+  let recoveryCodeSet = false
+
+  let usernameDraft = ''
+  let usernamePassword = ''
+  let usernameError = ''
+  let usernameBusy = false
+  let usernameField: UsernameField | undefined
+  let usernameInput: HTMLInputElement | undefined
+  let newCode: { code: string; username: string } | null = null
+
+  let recoveryEmailForm: '' | 'set' | 'remove' = ''
+  let recoveryEmailDraft = ''
+  let recoveryEmailPassword = ''
+  let recoveryEmailPending = ''
+  let recoveryEmailBusy = false
+  let recoveryEmailError = ''
+  let recoveryCodeFormOpen = false
+  let recoveryCodePassword = ''
+  let recoveryCodeBusy = false
+  let recoveryCodeError = ''
+
+  let notices: AccountNotice[] = []
+  let noticesLoaded = false
+  let noticesLoading = false
+  let noticesError = ''
 
   let currentPassword = ''
   let newPassword = ''
@@ -166,16 +204,16 @@
   $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
   $: step = account && accessLoaded
     ? nextStep({
-        email: account.email,
-        emailVerified: account.emailVerified,
+        email: account.email ?? '',
+        ready: account.ready,
         betaGranted,
         desktopLinkReady,
         connectedDesktops: desktopCount,
         verificationEmail,
       })
     : null
-  $: desktopLinkReady = Boolean(account?.emailVerified && betaGranted && capabilityConfig && capabilityEnabled(capabilityConfig, 'desktopLinking'))
-  $: desktopLinkBlocker = !account?.emailVerified
+  $: desktopLinkReady = Boolean(account?.ready && betaGranted && capabilityConfig && capabilityEnabled(capabilityConfig, 'desktopLinking'))
+  $: desktopLinkBlocker = !account?.ready
     ? 'Verify your account email before connecting a desktop.'
     : !betaGranted
       ? 'Beta access is required before connecting a desktop.'
@@ -205,6 +243,7 @@
       supportUnread = bootstrap.notificationCounts.support
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       passwordSet = bootstrap.security?.passwordSet !== false
+      recoveryCodeSet = bootstrap.security?.recoveryCodeSet === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
       billingAvailable = bootstrap.capabilities?.billing === true
@@ -264,6 +303,7 @@
     if (!first) { error = ''; notice = '' }
     if (next === 'security' && canUsePasskey && !passkeysLoaded) void loadPasskeys()
     if (next === 'notifications' && !notificationPreferencesLoaded) void loadNotificationPreferences()
+    if (next === 'notifications' && !noticesLoaded) void loadNotices()
     if (next === 'sessions' && !sessionsLoaded) void loadSessions()
     if (next === 'devices' && !devicesLoaded) void loadDevicesAndLink()
     if (next === 'activity' && !activityLoaded) void loadActivity()
@@ -282,6 +322,99 @@
     }
     if (!password) throw new Error('Enter your website account password to continue.')
     await reauthenticate(password)
+  }
+
+  function failureMessage(reason: unknown, fallback: string) {
+    return reason instanceof Error ? reason.message : fallback
+  }
+
+  async function submitUsername() {
+    usernameError = usernameProblem(usernameDraft)
+    if (usernameError) {
+      await tick()
+      usernameInput?.focus()
+      return
+    }
+    usernameBusy = true
+    const name = normalizeUsername(usernameDraft)
+    try {
+      const verdict = mail?.hasMailbox
+        ? 'free'
+        : await checkUsername(name).then(
+          (available) => available ? 'free' : 'taken',
+          (reason) => reason instanceof ApiError && reason.code === 'invalid_username' ? 'refused' : 'free',
+        )
+      if (verdict !== 'free') {
+        if (verdict === 'taken') usernameField?.markTaken()
+        else usernameField?.markRefused()
+        usernameInput?.focus()
+        return
+      }
+      await confirmSensitive(usernamePassword)
+      const result = await chooseUsername(name)
+      usernamePassword = ''
+      usernameDraft = ''
+      onAccountChanged(result.account)
+      newCode = { code: result.recoveryCode, username: result.account.username ?? '' }
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.code === 'username_taken') usernameField?.markTaken()
+      else if (reason instanceof ApiError && reason.code === 'invalid_username') usernameField?.markRefused()
+      else usernameError = failureMessage(reason, 'Choosing a username is temporarily unavailable.')
+    } finally {
+      usernameBusy = false
+    }
+  }
+
+  async function makeRecoveryCode() {
+    recoveryCodeBusy = true; recoveryCodeError = ''
+    try {
+      await confirmSensitive(recoveryCodePassword)
+      const code = await replaceRecoveryCode()
+      recoveryCodePassword = ''
+      recoveryCodeFormOpen = false
+      recoveryCodeSet = true
+      newCode = { code, username: account?.username ?? '' }
+    } catch (reason) { recoveryCodeError = failureMessage(reason, 'A new recovery code could not be made.') }
+    finally { recoveryCodeBusy = false }
+  }
+
+  async function sendRecoveryEmailCode() {
+    recoveryEmailBusy = true; recoveryEmailError = ''
+    const address = recoveryEmailDraft.trim()
+    try {
+      await confirmSensitive(recoveryEmailPassword)
+      await requestRecoveryEmail(address)
+      recoveryEmailPassword = ''
+      recoveryEmailDraft = ''
+      recoveryEmailForm = ''
+      recoveryEmailPending = address
+    } catch (reason) { recoveryEmailError = failureMessage(reason, 'The code could not be sent.') }
+    finally { recoveryEmailBusy = false }
+  }
+
+  async function dropRecoveryEmail() {
+    recoveryEmailBusy = true; recoveryEmailError = ''
+    try {
+      await confirmSensitive(recoveryEmailPassword)
+      onAccountChanged(await removeRecoveryEmail())
+      recoveryEmailPassword = ''
+      recoveryEmailForm = ''
+      notice = 'Recovery email removed.'
+    } catch (reason) { recoveryEmailError = failureMessage(reason, 'The recovery email could not be removed.') }
+    finally { recoveryEmailBusy = false }
+  }
+
+  function recoveryEmailConfirmed(next: Account) {
+    recoveryEmailPending = ''
+    onAccountChanged(next)
+    notice = 'Recovery email confirmed.'
+  }
+
+  async function loadNotices() {
+    noticesLoading = true; noticesError = ''
+    try { notices = await listNotices(); noticesLoaded = true }
+    catch (reason) { noticesError = failureMessage(reason, 'Notices could not be loaded.') }
+    finally { noticesLoading = false }
   }
 
   async function resendVerification() {
@@ -628,7 +761,25 @@
     {#if notice}<Notice kind="ok" title={notice} role="status" />{/if}
     {#if error}<Notice kind="danger" title={error} role="alert" />{/if}
 
-    {#if tab === 'overview'}
+    {#if newCode}
+      <section class="group" aria-labelledby="new-code-title">
+        <h2 class="section-title" id="new-code-title">Save your recovery code</h2>
+        <RecoveryCodeStep code={newCode.code} username={newCode.username} continueLabel="Done" onDone={() => { newCode = null; recoveryCodeSet = true }} />
+      </section>
+    {:else if tab === 'overview'}
+      {#if account.ready && !account.username}
+        <section class="group" aria-labelledby="username-title">
+          <h2 class="section-title" id="username-title">Choose your username</h2>
+          <p class="group-note">{mail?.hasMailbox ? 'Your mailbox name becomes your username.' : 'You will sign in with it. Your email stays for recovery.'}</p>
+          <div class="rows">
+            <form class="account-form username-choice" on:submit|preventDefault={submitUsername} novalidate>
+              <UsernameField id="choose-username" bind:this={usernameField} bind:value={usernameDraft} bind:input={usernameInput} error={usernameError} disabled={usernameBusy} />
+              {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={usernamePassword} required disabled={usernameBusy} /></label>{/if}
+              <div class="button-row"><button class="button" type="submit" disabled={usernameBusy}>{usernameBusy ? 'Saving…' : 'Choose username'}</button></div>
+            </form>
+          </div>
+        </section>
+      {/if}
       {#if credentialSetupRequired}
         <section class="group" aria-labelledby="setup-title">
           <h2 class="section-title" id="setup-title">Set a password</h2>
@@ -657,7 +808,7 @@
       <section class="group" aria-labelledby="details-title">
         <h2 class="section-title" id="details-title">Account</h2>
         <dl class="spec-rows">
-          {#if !account.emailVerified}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
+          {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
           <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
           {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
@@ -688,6 +839,43 @@
         <h2 class="section-title" id="signin-title">Sign-in</h2>
         {#if passwordError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{passwordError}</p>{/if}
         <div class="rows">
+          {#if account.username}
+          <div class="settings-row">
+            <div class="row-text"><h3 class="row-title">Username</h3><p class="row-meta">{account.username}</p></div>
+          </div>
+          <div class="settings-row">
+            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3><p class="row-meta">{account.email ?? 'None'}</p></div>
+            <div class="row-actions">
+              <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
+              {#if account.email}<button class="button button-danger-text button-sm" type="button" aria-expanded={recoveryEmailForm === 'remove'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'remove' ? '' : 'remove'; recoveryEmailError = '' }}>Remove</button>{/if}
+            </div>
+            {#if recoveryEmailForm}
+              <form id="recovery-email-form" class="account-form row-form" aria-labelledby="recovery-email-title" on:submit|preventDefault={recoveryEmailForm === 'set' ? sendRecoveryEmailCode : dropRecoveryEmail}>
+                {#if recoveryEmailForm === 'set'}<label>Recovery email<input type="email" autocomplete="email" bind:value={recoveryEmailDraft} required maxlength="254" disabled={recoveryEmailBusy} /></label>{/if}
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={recoveryEmailPassword} required disabled={recoveryEmailBusy} /></label>{/if}
+                {#if recoveryEmailError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{recoveryEmailError}</p>{/if}
+                <div class="button-row">
+                  {#if recoveryEmailForm === 'set'}<button class="button button-secondary" type="submit" disabled={recoveryEmailBusy}>{recoveryEmailBusy ? 'Sending…' : 'Send code'}</button>
+                  {:else}<button class="button button-danger" type="submit" disabled={recoveryEmailBusy}>{recoveryEmailBusy ? 'Removing…' : 'Remove recovery email'}</button>{/if}
+                </div>
+              </form>
+            {/if}
+            {#if recoveryEmailPending}
+              <div class="row-form"><ContactCodeForm email={recoveryEmailPending} onConfirmed={recoveryEmailConfirmed} skipLabel="Cancel" onSkip={() => (recoveryEmailPending = '')} /></div>
+            {/if}
+          </div>
+          <div class="settings-row">
+            <div class="row-text"><h3 class="row-title" id="recovery-code-title">Recovery code</h3><p class="row-meta">{recoveryCodeSet ? 'Saved. A new code ends the old one.' : 'Not set.'}</p></div>
+            <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryCodeFormOpen} aria-controls="recovery-code-form" on:click={() => { recoveryCodeFormOpen = !recoveryCodeFormOpen; recoveryCodeError = '' }}>New code</button>
+            {#if recoveryCodeFormOpen}
+              <form id="recovery-code-form" class="account-form row-form" aria-labelledby="recovery-code-title" on:submit|preventDefault={makeRecoveryCode}>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={recoveryCodePassword} required disabled={recoveryCodeBusy} /></label>{/if}
+                {#if recoveryCodeError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{recoveryCodeError}</p>{/if}
+                <div class="button-row"><button class="button button-secondary" type="submit" disabled={recoveryCodeBusy}>{recoveryCodeBusy ? 'Making…' : 'Make a new code'}</button></div>
+              </form>
+            {/if}
+          </div>
+          {:else}
           <div class="settings-row">
             <div class="row-text"><h3 class="row-title" id="email-title">Email address</h3><p class="row-meta">{account.email}</p></div>
             <button class="button button-secondary button-sm" type="button" aria-expanded={emailFormOpen} aria-controls="email-form" on:click={() => (emailFormOpen = !emailFormOpen)}>Change email</button>
@@ -699,6 +887,7 @@
               </form>
             {/if}
           </div>
+          {/if}
           {#if passwordSet}
             <div class="settings-row">
               <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
@@ -789,8 +978,8 @@
       <section class="group" aria-labelledby="connect-title">
         <h2 class="section-title" id="connect-title">Connect a desktop</h2>
         {#if !desktopLinkReady}
-          <Notice title={desktopLinkBlocker} body={account.emailVerified ? '' : verificationEmailSentence(account.email, verificationEmail)} role="status">
-            <svelte:fragment slot="action">{#if !account.emailVerified}<button class="button button-secondary button-sm" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
+          <Notice title={desktopLinkBlocker} body={account.ready ? '' : verificationEmailSentence(account.email ?? '', verificationEmail)} role="status">
+            <svelte:fragment slot="action">{#if !account.ready}<button class="button button-secondary button-sm" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
           </Notice>
         {:else if link?.state === 'pending' && link.code && linkSeconds > 0}
           <div class="code-card">
@@ -866,6 +1055,24 @@
       {/if}
 
     {:else if tab === 'notifications'}
+      <section class="group" aria-labelledby="notices-title">
+        <div class="group-head"><div><h2 class="section-title" id="notices-title">Notices</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadNotices} disabled={noticesLoading}>{noticesLoading ? 'Checking…' : 'Refresh'}</button></div>
+        {#if noticesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{noticesError}</p>{/if}
+        {#if notices.length > 0}
+          <ul class="rows notice-list">
+            {#each notices as item (item.id)}
+              <li class="list-row">
+                <details class="notice-item">
+                  <summary><span class="row-title">{item.subject}</span><span class="row-meta">{formatDate(item.createdAt)}</span></summary>
+                  <p class="notice-item-body">{item.body}</p>
+                </details>
+              </li>
+            {/each}
+          </ul>
+        {:else if noticesLoaded}
+          <p class="group-note">No notices yet.</p>
+        {/if}
+      </section>
       <section class="group" aria-labelledby="notifications-title">
         <h2 class="section-title" id="notifications-title">Email</h2>
         {#if notificationPreferencesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{notificationPreferencesError}</p>{/if}
@@ -874,7 +1081,11 @@
           <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.supportReplies} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Support replies</span></label>
           <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.productAnnouncements} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Product announcements</span></label>
         </div>
-        <p class="field-hint">Sign-in and security emails are always sent.</p>
+        {#if account.username && !(account.email && account.emailVerified)}
+          <p class="field-hint">These go to your recovery email. <a href="/account/security">Add one in Security</a>.</p>
+        {:else}
+          <p class="field-hint">Sign-in and security emails are always sent.</p>
+        {/if}
         {#if supportReplyNoticeVisible}
           <Notice title="Support reply emails are on." role="status">
             <button slot="action" class="button button-secondary button-sm" type="button" on:click={dismissSupportReplyNotice}>Got it</button>
