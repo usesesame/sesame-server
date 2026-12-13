@@ -385,7 +385,7 @@ func TestPreHijackVerificationRevokesUnverifiedCredentials(t *testing.T) {
 	pendingCode := env.seedDesktopLinkCode(t, accountID)
 
 	denied := attacker.request(http.MethodPost, "/v1/account/desktop-link", nil)
-	if denied.Code != http.StatusForbidden {
+	if denied.Code != http.StatusForbidden || errorCode(t, denied) != "account_access_required" {
 		t.Fatalf("unverified desktop link status = %d: %s", denied.Code, denied.Body.String())
 	}
 

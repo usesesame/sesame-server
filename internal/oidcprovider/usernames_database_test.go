@@ -164,3 +164,33 @@ func TestOIDCRefusesAnUnverifiedEmailAccount(t *testing.T) {
 		t.Fatalf("snapshot = %v, want ineligible", err)
 	}
 }
+
+func TestOIDCTokensStopWorkingWhenTheAccountIsNoLongerReady(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &testClock{now: time.Now().UTC()}
+	provider := newTestProvider(t, oidcprovider.NewPostgresBackend(store.DB()), "https://account.example.invalid", clock)
+	accountID, sessionID := seedOIDCAccount(t, store, "", "oidc-unready-"+randomHex(t, 4)+"@example.invalid", true)
+
+	verifier, challenge := newPKCEPair(t)
+	_, code := startAndApproveAuthCode(t, provider, "sesame-mail", "https://mail.example.invalid/auth/callback", "openid email offline_access", challenge, accountID, sessionID, 0)
+	status, tokens := exchangeCode(provider, "sesame-mail", "fictional-mail-secret-1234567890", "https://mail.example.invalid/auth/callback", code, verifier)
+	if status != http.StatusOK {
+		t.Fatalf("exchange status = %d, error %q", status, tokens.Error)
+	}
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("clear verification: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodGet, oidcprovider.PathUserInfo, nil)
+	request.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
+	rec := httptest.NewRecorder()
+	provider.Handler().ServeHTTP(rec, request)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("userinfo answered for an account that is not ready: %s", rec.Body.String())
+	}
+	if active, _ := introspectToken(provider, "sesame-mail", "fictional-mail-secret-1234567890", tokens.AccessToken)["active"].(bool); active {
+		t.Fatal("introspection called the token active for an account that is not ready")
+	}
+	if status, _ := exchangeRefresh(provider, "sesame-mail", "fictional-mail-secret-1234567890", tokens.RefreshToken); status == http.StatusOK {
+		t.Fatal("refresh worked for an account that is not ready")
+	}
+}

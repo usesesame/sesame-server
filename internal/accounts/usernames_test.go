@@ -323,3 +323,55 @@ func TestPasskeysAreNamedAfterTheUsername(t *testing.T) {
 		}
 	}
 }
+
+func TestAnUnverifiedContactAddressBlocksNoEmailChange(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	seedEmailAccount(t, db, "acct-change-mover", "change-mover@example.invalid", true)
+	seedUsernameAccount(t, db, "acct-change-contact", "fictional-change-contact", "change-target@example.invalid", false)
+	seedUsernameAccount(t, db, "acct-change-owner", "fictional-change-owner", "change-owned@example.invalid", true)
+
+	if err := store.CreateEmailChange(ctx, "acct-change-mover", 0, "change-target@example.invalid", bytes.Repeat([]byte{47}, 32), time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("change to an unverified contact address = %v, want allowed", err)
+	}
+	if err := store.CreateEmailChange(ctx, "acct-change-mover", 0, "change-owned@example.invalid", bytes.Repeat([]byte{48}, 32), time.Now().UTC().Add(time.Hour)); !errors.Is(err, ErrEmailTaken) {
+		t.Fatalf("change to a verified contact address = %v, want taken", err)
+	}
+}
+
+func TestDeletingAUsernameAccountLeavesAnotherAccountsBetaRegistration(t *testing.T) {
+	_, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	const shared = "beta-shared@example.invalid"
+	clearEligibility := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_beta_eligibility WHERE email = $1`, shared)
+	}
+	clearEligibility()
+	t.Cleanup(clearEligibility)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status, registered_at) VALUES ($1, 'registered', NOW())`, shared); err != nil {
+		t.Fatalf("seed eligibility: %v", err)
+	}
+	seedEmailAccount(t, db, "acct-beta-email", shared, false)
+	seedUsernameAccount(t, db, "acct-beta-name", "fictional-beta-name", shared, false)
+
+	status := func() string {
+		t.Helper()
+		var value string
+		if err := db.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1`, shared).Scan(&value); err != nil {
+			t.Fatalf("read eligibility: %v", err)
+		}
+		return value
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = 'acct-beta-name'`); err != nil {
+		t.Fatalf("delete username account: %v", err)
+	}
+	if got := status(); got != "registered" {
+		t.Fatalf("after deleting the username account status = %q, want registered", got)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = 'acct-beta-email'`); err != nil {
+		t.Fatalf("delete email account: %v", err)
+	}
+	if got := status(); got != "eligible" {
+		t.Fatalf("after deleting the email account status = %q, want eligible", got)
+	}
+}

@@ -266,7 +266,8 @@ of the confirmation endpoint.
 `user` is `{id,username,email,emailVerified,ready,betaAccess}`. `username` and
 `email` are left out when the account has none. `ready` is true when the
 account has a username or a verified email, and only a ready account may use
-Sync, Mail, desktop linking, billing and Sesame app sign-in. Confirming an email change or
+Sync, Mail, desktop linking, Sync checkout, the billing portal and Sesame app
+sign-in. Confirming an email change or
 password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
 desktop token in that transaction. A password reset and a completed email
@@ -428,17 +429,17 @@ is constrained in PostgreSQL: `pending` can become `active` or `revoked`;
 Every state transition, and every change of a licence's end or grace end,
 writes an internal entitlement event with the reason for the change. A licence
 is written either by an administrator or by the billing core, and each account
-has at most one live licence from each. A verified account may download when it
+has at most one live licence from each. A ready account may download when it
 has beta access, a live active licence, or an unexpired grace period. Provider
 receipt references are stored internally; Sesame never accepts card data.
 
 Under the `operator` profile, Sync keeps the rule above: creating a vault,
-starting a pairing, approving a device and uploading need a verified email with beta access or a live licence, and otherwise answer
+starting a pairing, approving a device and uploading need a ready account with beta access or a live licence, and otherwise answer
 `402 sync_not_entitled`.
 
 Under the `project` profile, hosted Sync has its own rule, and beta access does
 not open it. Creating a vault, starting a pairing, approving a device and
-uploading need a verified email and a licence for the product `sync` that is
+uploading need a ready account and a licence for the product `sync` that is
 active and not past its end, or in a grace period that has not ended.
 Otherwise those four operations
 answer `402`. The code is `sync_payment_due` when the account's last billing
@@ -908,7 +909,7 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   `refusedAt` and `refusalPending`, which stays true until the refund is made.
   Events that arrive while the session is still open are ignored until it is
   complete or expired. It needs a
-  verified email, CSRF and the account origin, and it is rate limited per
+  ready account, CSRF and the account origin, and it is rate limited per
   client and per account. It answers `409 billing_subscription_exists` while
   the account has a subscription that is not cancelled or expired, which
   includes the `incomplete` and `paused` states, and
@@ -922,7 +923,7 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   `404 billing_customer_not_found` before the first payment.
 - `POST /v1/account/billing/withdraw` with no body withdraws the current
   purchase while `withdrawUntil` is in the future. It needs a session, CSRF
-  and the account origin, but not a verified email, and it is rate limited per
+  and the account origin, but not a ready account, and it is rate limited per
   client and per account. Inside the account's billing lock it stores a
   pending cancel that refunds every invoice of the subscription, records a
   `billing_withdrawn` account event and queues the confirmation email in one
@@ -1176,9 +1177,9 @@ route decoding.
 - `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
   adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
   counts only, counted as of the database's current time. It covers accounts,
-  verified accounts, new accounts in the last 30 days, accounts that signed in
+  ready accounts, new accounts in the last 30 days, accounts that signed in
   on the website in the last 30 days, linked desktops, linked desktops seen in
-  the last 7 days, Sync vaults, and verified accounts with a live Sync
+  the last 7 days, Sync vaults, and ready accounts with a live Sync
   licence, judged by the same licence rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
   a website session started in that time, which covers the session that email
   verification starts. It also counts linked desktops by platform and by app
@@ -1193,7 +1194,7 @@ route decoding.
   30 second budget, the server writes one row of `sesame_daily_totals` for the
   UTC day that last ended by the database clock, unless that day already has a
   row. The row is counted the same way as `numbers`, as of the end of that
-  day: accounts and vaults created before it ended, verified accounts with a
+  day: accounts and vaults created before it ended, ready accounts with a
   Sync licence that was live when it ended, desktops created before it ended
   and not expired then, desktops among those seen in the 7 days before it
   ended or since, sign-ins in the 30 days before it ended, and the new

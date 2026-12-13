@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,7 +106,28 @@ func TestUsernameAccountGetsNoVerificationLinkForItsContactAddress(t *testing.T)
 	}
 }
 
-func oidcBrowserSession(t *testing.T, handler http.Handler, store *accounts.PostgresStore, username, email string) ([]*http.Cookie, string) {
+type browserAddresses struct {
+	prefix string
+	count  atomic.Int64
+}
+
+func newBrowserAddresses(t *testing.T, db *sql.DB) *browserAddresses {
+	t.Helper()
+	seed := time.Now().UnixNano()
+	addresses := &browserAddresses{prefix: fmt.Sprintf("10.%d.%d.", byte(seed>>24), byte(seed>>12))}
+	t.Cleanup(func() {
+		if err := forgetClientRateLimits(db, "", numberedAddresses(addresses.prefix, addresses.count.Load())...); err != nil {
+			t.Error(err)
+		}
+	})
+	return addresses
+}
+
+func (a *browserAddresses) next() string {
+	return a.prefix + strconv.FormatInt(a.count.Add(1), 10) + ":40000"
+}
+
+func oidcBrowserSession(t *testing.T, handler http.Handler, store *accounts.PostgresStore, addresses *browserAddresses, username, email string) ([]*http.Cookie, string) {
 	t.Helper()
 	ctx := context.Background()
 	accountID := fmt.Sprintf("%032x", time.Now().UnixNano())
@@ -129,6 +153,7 @@ func oidcBrowserSession(t *testing.T, handler http.Handler, store *accounts.Post
 	}
 	csrfRequest := httptest.NewRequest(http.MethodGet, "/v1/auth/csrf", nil)
 	csrfRequest.Header.Set("Origin", "https://account.example.invalid")
+	csrfRequest.RemoteAddr = addresses.next()
 	csrfResponse := httptest.NewRecorder()
 	handler.ServeHTTP(csrfResponse, csrfRequest)
 	var csrf struct {
@@ -140,7 +165,7 @@ func oidcBrowserSession(t *testing.T, handler http.Handler, store *accounts.Post
 	return append([]*http.Cookie{{Name: "__Host-" + sessionCookieName, Value: token}}, csrfResponse.Result().Cookies()...), csrf.Token
 }
 
-func oidcBrowserStep(handler http.Handler, method, path, body string, cookies []*http.Cookie, csrf string) *httptest.ResponseRecorder {
+func oidcBrowserStep(handler http.Handler, addresses *browserAddresses, method, path, body string, cookies []*http.Cookie, csrf string) *httptest.ResponseRecorder {
 	var request *http.Request
 	if body == "" {
 		request = httptest.NewRequest(method, path, nil)
@@ -149,6 +174,7 @@ func oidcBrowserStep(handler http.Handler, method, path, body string, cookies []
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Origin", "https://account.example.invalid")
+	request.RemoteAddr = addresses.next()
 	if csrf != "" {
 		request.Header.Set("X-Sesame-CSRF", csrf)
 	}
@@ -160,7 +186,7 @@ func oidcBrowserStep(handler http.Handler, method, path, body string, cookies []
 	return response
 }
 
-func startOIDCRequest(t *testing.T, handler http.Handler) string {
+func startOIDCRequest(t *testing.T, handler http.Handler, addresses *browserAddresses) string {
 	t.Helper()
 	query := url.Values{
 		"client_id":             {"sesame-mail"},
@@ -172,8 +198,10 @@ func startOIDCRequest(t *testing.T, handler http.Handler) string {
 		"code_challenge":        {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"},
 		"code_challenge_method": {"S256"},
 	}
+	request := httptest.NewRequest(http.MethodGet, oidcprovider.PathAuthorize+"?"+query.Encode(), nil)
+	request.RemoteAddr = addresses.next()
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, oidcprovider.PathAuthorize+"?"+query.Encode(), nil))
+	handler.ServeHTTP(response, request)
 	location, err := url.Parse(response.Header().Get("Location"))
 	if err != nil || location.Query().Get("id") == "" {
 		t.Fatalf("authorize = %d, location %q", response.Code, response.Header().Get("Location"))
@@ -183,13 +211,14 @@ func startOIDCRequest(t *testing.T, handler http.Handler) string {
 
 func TestUsernameAccountCompletesAppSignInInTheBrowser(t *testing.T) {
 	handler, store, _ := newOIDCHTTPTestEnv(t)
-	cookies, csrf := oidcBrowserSession(t, handler, store, fmt.Sprintf("fictional-browser-%d", time.Now().UnixNano()%100000), "")
-	requestID := startOIDCRequest(t, handler)
+	addresses := newBrowserAddresses(t, store.DB())
+	cookies, csrf := oidcBrowserSession(t, handler, store, addresses, fmt.Sprintf("fictional-browser-%d", time.Now().UnixNano()%100000), "")
+	requestID := startOIDCRequest(t, handler, addresses)
 
-	if inspect := oidcBrowserStep(handler, http.MethodGet, "/v1/account/oidc/requests/"+requestID, "", cookies, ""); inspect.Code != http.StatusOK {
+	if inspect := oidcBrowserStep(handler, addresses, http.MethodGet, "/v1/account/oidc/requests/"+requestID, "", cookies, ""); inspect.Code != http.StatusOK {
 		t.Fatalf("inspect = %d: %s", inspect.Code, inspect.Body.String())
 	}
-	approve := oidcBrowserStep(handler, http.MethodPost, "/v1/account/oidc/approve", `{"requestId":"`+requestID+`"}`, cookies, csrf)
+	approve := oidcBrowserStep(handler, addresses, http.MethodPost, "/v1/account/oidc/approve", `{"requestId":"`+requestID+`"}`, cookies, csrf)
 	if approve.Code != http.StatusOK {
 		t.Fatalf("approve = %d: %s", approve.Code, approve.Body.String())
 	}
@@ -201,7 +230,7 @@ func TestUsernameAccountCompletesAppSignInInTheBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse callback: %v", err)
 	}
-	callback := oidcBrowserStep(handler, http.MethodGet, callbackURL.Path+"?"+callbackURL.RawQuery, "", cookies, "")
+	callback := oidcBrowserStep(handler, addresses, http.MethodGet, callbackURL.Path+"?"+callbackURL.RawQuery, "", cookies, "")
 	if callback.Code != http.StatusFound {
 		t.Fatalf("callback = %d: %s", callback.Code, callback.Body.String())
 	}
@@ -209,16 +238,17 @@ func TestUsernameAccountCompletesAppSignInInTheBrowser(t *testing.T) {
 
 func TestUnverifiedEmailAccountCannotStartAppSignInInTheBrowser(t *testing.T) {
 	handler, store, _ := newOIDCHTTPTestEnv(t)
-	cookies, csrf := oidcBrowserSession(t, handler, store, "", fmt.Sprintf("browser-unverified-%d@example.invalid", time.Now().UnixNano()))
-	requestID := startOIDCRequest(t, handler)
+	addresses := newBrowserAddresses(t, store.DB())
+	cookies, csrf := oidcBrowserSession(t, handler, store, addresses, "", fmt.Sprintf("browser-unverified-%d@example.invalid", time.Now().UnixNano()))
+	requestID := startOIDCRequest(t, handler, addresses)
 
-	if inspect := oidcBrowserStep(handler, http.MethodGet, "/v1/account/oidc/requests/"+requestID, "", cookies, ""); inspect.Code != http.StatusForbidden || errorCode(t, inspect) != "email_verification_required" {
+	if inspect := oidcBrowserStep(handler, addresses, http.MethodGet, "/v1/account/oidc/requests/"+requestID, "", cookies, ""); inspect.Code != http.StatusForbidden || errorCode(t, inspect) != "email_verification_required" {
 		t.Fatalf("inspect = %d: %s", inspect.Code, inspect.Body.String())
 	}
-	if approve := oidcBrowserStep(handler, http.MethodPost, "/v1/account/oidc/approve", `{"requestId":"`+requestID+`"}`, cookies, csrf); approve.Code != http.StatusForbidden || errorCode(t, approve) != "email_verification_required" {
+	if approve := oidcBrowserStep(handler, addresses, http.MethodPost, "/v1/account/oidc/approve", `{"requestId":"`+requestID+`"}`, cookies, csrf); approve.Code != http.StatusForbidden || errorCode(t, approve) != "email_verification_required" {
 		t.Fatalf("approve = %d: %s", approve.Code, approve.Body.String())
 	}
-	if callback := oidcBrowserStep(handler, http.MethodGet, oidcprovider.PathCallback+"?id="+url.QueryEscape(requestID), "", cookies, ""); callback.Code != http.StatusForbidden || errorCode(t, callback) != "oidc_account_ineligible" {
+	if callback := oidcBrowserStep(handler, addresses, http.MethodGet, oidcprovider.PathCallback+"?id="+url.QueryEscape(requestID), "", cookies, ""); callback.Code != http.StatusForbidden || errorCode(t, callback) != "oidc_account_ineligible" {
 		t.Fatalf("callback = %d: %s", callback.Code, callback.Body.String())
 	}
 }
@@ -236,5 +266,47 @@ func TestUsernameAccountCanOpenCheckoutButAnUnverifiedAccountCannot(t *testing.T
 	checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", env.webSession(unverified.id), map[string]string{"interval": "yearly"})
 	if checkout.Code != http.StatusForbidden || !strings.Contains(checkout.Body.String(), "email_verification_required") {
 		t.Fatalf("unverified checkout = %d %s", checkout.Code, checkout.Body.String())
+	}
+}
+
+func TestUnverifiedEmailAccountCannotLinkADesktop(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client := newPreHijackClient(t, env)
+	accountID, _ := env.registerAccount(t, client, env.uniqueEmail("desktop-unverified"))
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET beta_access = TRUE WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("grant beta: %v", err)
+	}
+	if confirmed := client.confirmWithPassword(t, "fictional-attacker-password"); confirmed.Code != http.StatusNoContent {
+		t.Fatalf("confirm = %d: %s", confirmed.Code, confirmed.Body.String())
+	}
+	denied := client.createDesktopLink()
+	if denied.Code != http.StatusForbidden || errorCode(t, denied) != "account_access_required" {
+		t.Fatalf("desktop link = %d: %s", denied.Code, denied.Body.String())
+	}
+	if codes := env.countRows(t, `SELECT COUNT(*) FROM sesame_desktop_link_codes WHERE account_id = $1`, accountID); codes != 0 {
+		t.Fatalf("desktop link codes = %d, want 0", codes)
+	}
+}
+
+func TestUsernameAccountBootstrapShowsNoContactVerificationMail(t *testing.T) {
+	env := newPreHijackEnv(t)
+	contact := env.uniqueEmail("bootstrap-contact")
+	client, _ := env.usernameClient(t, fmt.Sprintf("fictional-boot-%d", time.Now().UnixNano()%100000), contact)
+	clear := func() {
+		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, contact)
+	}
+	t.Cleanup(clear)
+	if _, err := env.db.ExecContext(context.Background(), `
+		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, status, attempts, error_message, created_at, updated_at)
+		VALUES ('verify-email', $1, 'sealed:fictional-link', NOW() + INTERVAL '1 day', 'failed', 3, 'fictional smtp failure', NOW() + INTERVAL '1 second', NOW() + INTERVAL '1 second')
+	`, contact); err != nil {
+		t.Fatalf("seed outbox row: %v", err)
+	}
+	bootstrap := client.request(http.MethodGet, "/v1/account/bootstrap", nil)
+	if bootstrap.Code != http.StatusOK {
+		t.Fatalf("bootstrap = %d: %s", bootstrap.Code, bootstrap.Body.String())
+	}
+	if strings.Contains(bootstrap.Body.String(), "verificationEmail") {
+		t.Fatalf("bootstrap shows a verification email for a username account: %s", bootstrap.Body.String())
 	}
 }
