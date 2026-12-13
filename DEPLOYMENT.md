@@ -271,7 +271,9 @@ turn both on together.
   pepper is at least 32 characters, and changing it later changes the user id
   every app sees. The key id is any short name for the signing key. The
   clients list is a JSON array with one entry per app, and the Mail entry
-  needs the client's exact `/callback` address in `redirectUris`.
+  needs the client's exact `/callback` address in `redirectUris`. An entry
+  that sets `allowedScopes` needs `profile` for Mail, because Mail reads the
+  username from it.
 - `SESAME_MAIL_PRIMARY_DOMAIN` is the domain of every Sesame address, and
   `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
   commas.

@@ -845,6 +845,21 @@ account deletes the reports tied to it.
 
 No account, desktop or public route returns a report, including to its sender.
 
+## Sesame Mail mailbox and username
+
+`POST /v1/mail/mailbox` opens the caller's mailbox at its username on the
+primary Mail domain. It answers `201` with the new mailbox, or `200` with the
+mailbox the account already has. The body may leave out `localPart` or give the
+username, and any other name answers `409 mailbox_name_mismatch`. An account
+without a username and without a mailbox answers `409 username_required`.
+Opening the mailbox records no new name, because the username was recorded
+when the account chose it.
+
+Sign in with Sesame has a `profile` scope. With it, userinfo and introspection
+carry `preferred_username`, the account's username, and an account without a
+username gets no such claim. The Mail engine reads that claim and adds the
+primary Mail domain to it.
+
 ## Sesame Mail saved keys and automatic pauses
 
 `GET /v1/mail/key-pins` returns `{version,sealed}` for the caller's mailbox,

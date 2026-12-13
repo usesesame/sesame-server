@@ -473,7 +473,7 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	err := b.db.QueryRowContext(ctx, `
 		SELECT t.id, t.family_id, t.auth_request_id, t.account_id, t.session_id, t.client_id,
 		       t.security_generation, t.scopes, t.expires_at,
-		       COALESCE(a.email, ''), a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
+		       COALESCE(a.username, ''), COALESCE(a.email, ''), a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
 		FROM sesame_oidc_access_tokens AS t
 		JOIN sesame_accounts AS a ON a.id = t.account_id
 		WHERE t.id = $1
@@ -492,7 +492,7 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	`, tokenID, now.UTC()).Scan(
 		&token.ID, &token.FamilyID, &authReqID, &token.AccountID, &sessionID, &token.ClientID,
 		&token.SecurityGeneration, &scopes, &token.ExpiresAt,
-		&snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
+		&snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccessTokenRecord{}, AccountSnapshot{}, ErrInvalidToken
@@ -520,9 +520,9 @@ func (b *PostgresBackend) LookupAccountSnapshot(ctx context.Context, accountID s
 	var snapshot AccountSnapshot
 	var ready bool
 	err := b.db.QueryRowContext(ctx, `
-		SELECT id, COALESCE(email, ''), email_verified_at IS NOT NULL, ready, suspended_at IS NOT NULL, security_generation
+		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, suspended_at IS NOT NULL, security_generation
 		FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&snapshot.ID, &snapshot.Email, &snapshot.EmailVerified, &ready, &snapshot.Suspended, &snapshot.SecurityGeneration)
+	`, accountID).Scan(&snapshot.ID, &snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &ready, &snapshot.Suspended, &snapshot.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountSnapshot{}, ErrAccountIneligible
 	}

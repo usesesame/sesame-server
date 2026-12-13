@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
-	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -57,7 +56,10 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	if err != nil || svc == nil {
 		t.Fatalf("first start: %v", err)
 	}
-	if _, _, err := svc.ActivateMailbox(ctx, user.ID, "start-early"); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET username = 'start-early' WHERE id = $1`, user.ID); err != nil {
+		t.Fatalf("name the account: %v", err)
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, user.ID, ""); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	clear()
@@ -104,30 +106,17 @@ func TestStartingMailWithAnotherNameKeyKeepsTheAPIRunning(t *testing.T) {
 			return ""
 		}
 	}
-	svc, _, _, _, err := startMailDir(ctx, env, db, time.Now())
+	svc, claims, _, _, err := startMailDir(ctx, env, db, time.Now())
 	if err != nil || svc == nil {
 		t.Fatalf("start with another name key: svc=%v err=%v, want Mail running", svc, err)
 	}
-	hash, err := accounts.HashPassword("fictional-start-pw-123456")
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("hash: %v", err)
+		t.Fatalf("begin: %v", err)
 	}
-	_, token, err := accounts.NewSessionToken()
-	if err != nil {
-		t.Fatalf("token: %v", err)
-	}
-	user, err := store.Register(ctx, "start-other-key@example.test", hash, token, time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
-	})
-	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if _, _, err := svc.ActivateMailbox(ctx, user.ID, "start-other"); !errors.Is(err, maildir.ErrNamesUnavailable) {
-		t.Fatalf("activate with another name key: %v, want ErrNamesUnavailable", err)
+	defer tx.Rollback()
+	if err := claims.Claim(ctx, tx, "start-other", time.Now()); !errors.Is(err, names.ErrUnavailable) {
+		t.Fatalf("a new name with another name key: %v, want names.ErrUnavailable", err)
 	}
 }
 
@@ -180,7 +169,10 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 	if err != nil || svc == nil {
 		t.Fatalf("start with Mail on: %v", err)
 	}
-	if _, _, err := svc.ActivateMailbox(ctx, user.ID, "start-offline"); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET username = 'start-offline' WHERE id = $1`, user.ID); err != nil {
+		t.Fatalf("name the account: %v", err)
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, user.ID, ""); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	clear()

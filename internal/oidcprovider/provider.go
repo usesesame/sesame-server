@@ -58,8 +58,8 @@ func New(cfg Config) (*Provider, error) {
 		AuthMethodPost:           false,
 		AuthMethodPrivateKeyJWT:  false,
 		GrantTypeRefreshToken:    true,
-		SupportedScopes:          []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts},
-		SupportedClaims:          []string{"sub", "email", "email_verified", "entitlements"},
+		SupportedScopes:          []string{ScopeOpenID, ScopeEmail, ScopeProfile, ScopeOfflineAccess, ScopeProducts},
+		SupportedClaims:          []string{"sub", "email", "email_verified", "preferred_username", "entitlements"},
 	}
 	opts := []op.Option{
 		op.WithCORSOptions(nil),
@@ -111,14 +111,14 @@ func (p *Provider) serveDiscovery(w http.ResponseWriter) {
 		"revocation_endpoint":                   p.config.Issuer + PathRevoke,
 		"end_session_endpoint":                  p.config.Issuer + PathEndSession,
 		"jwks_uri":                              p.config.Issuer + PathKeys,
-		"scopes_supported":                      []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts},
+		"scopes_supported":                      []string{ScopeOpenID, ScopeEmail, ScopeProfile, ScopeOfflineAccess, ScopeProducts},
 		"response_types_supported":              []string{string(oidc.ResponseTypeCode)},
 		"grant_types_supported":                 []string{string(oidc.GrantTypeCode), string(oidc.GrantTypeRefreshToken)},
 		"subject_types_supported":               []string{"pairwise"},
 		"id_token_signing_alg_values_supported": []string{string(jose.EdDSA)},
 		"code_challenge_methods_supported":      []string{string(oidc.CodeChallengeMethodS256)},
 		"token_endpoint_auth_methods_supported": []string{string(oidc.AuthMethodBasic), string(oidc.AuthMethodNone)},
-		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "email", "email_verified", "entitlements"},
+		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "email", "email_verified", "preferred_username", "entitlements"},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -714,6 +714,9 @@ func (s *storageAdapter) SetUserinfoFromRequest(ctx context.Context, userinfo *o
 		userinfo.Email = snapshot.Email
 		userinfo.EmailVerified = oidc.Bool(true)
 	}
+	if hasScope(scopes, ScopeProfile) {
+		userinfo.PreferredUsername = snapshot.Username
+	}
 	return nil
 }
 
@@ -730,6 +733,9 @@ func (s *storageAdapter) SetUserinfoFromToken(ctx context.Context, userinfo *oid
 	if hasScope(token.Scopes, ScopeEmail) && snapshot.Email != "" && snapshot.EmailVerified {
 		userinfo.Email = snapshot.Email
 		userinfo.EmailVerified = oidc.Bool(true)
+	}
+	if hasScope(token.Scopes, ScopeProfile) {
+		userinfo.PreferredUsername = snapshot.Username
 	}
 	if hasScope(token.Scopes, ScopeProducts) {
 		userinfo.AppendClaims("entitlements", snapshot.ActiveProducts)
@@ -757,6 +763,9 @@ func (s *storageAdapter) SetIntrospectionFromToken(ctx context.Context, response
 	if hasScope(token.Scopes, ScopeEmail) && snapshot.Email != "" && snapshot.EmailVerified {
 		response.Email = snapshot.Email
 		response.EmailVerified = oidc.Bool(true)
+	}
+	if hasScope(token.Scopes, ScopeProfile) {
+		response.PreferredUsername = snapshot.Username
 	}
 	if hasScope(token.Scopes, ScopeProducts) {
 		response.Claims = map[string]any{"entitlements": snapshot.ActiveProducts}

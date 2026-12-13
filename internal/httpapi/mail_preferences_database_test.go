@@ -67,9 +67,13 @@ func decodePrefs(t *testing.T, rec *httptest.ResponseRecorder) maildir.Preferenc
 	return prefs
 }
 
-func activateMailboxForPrefs(t *testing.T, handler http.Handler, token, localPart string) maildir.Mailbox {
+func activateMailboxForPrefs(t *testing.T, handler http.Handler, store *accounts.PostgresStore, accountID, token, localPart string) maildir.Mailbox {
 	t.Helper()
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = $2 WHERE id = $1`, accountID, localPart); err != nil {
+		t.Fatalf("name the account: %v", err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/mail/mailbox", strings.NewReader(`{"localPart":"`+localPart+`"}`))
+	req.RemoteAddr = prefsClientAddr(t)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Origin", "https://mail.example.invalid")
 	req.Header.Set("Content-Type", "application/json")
@@ -99,7 +103,7 @@ func TestMailPreferencesRequireAValidMailToken(t *testing.T) {
 	cleanupPrefsAccounts(t, store, aliceID)
 	mailToken := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
 	otherToken := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-other", "fictional-other-client-secret-12345", "https://other.example.invalid/auth/callback")
-	activateMailboxForPrefs(t, handler, mailToken, "prefs-auth")
+	activateMailboxForPrefs(t, handler, store, aliceID, mailToken, "prefs-auth")
 
 	body := `{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`
 	for name, token := range map[string]string{
@@ -156,7 +160,7 @@ func TestMailPreferencesNeedAMailboxAndAnActiveAccount(t *testing.T) {
 		t.Fatalf("PUT without mailbox status=%d, want 404", rec.Code)
 	}
 
-	activateMailboxForPrefs(t, handler, token, "prefs-nomb")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "prefs-nomb")
 	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET suspended_at = NOW() WHERE id = $1`, aliceID); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
@@ -187,8 +191,8 @@ func TestMailPreferencesSaveWithVersionChecks(t *testing.T) {
 	cleanupPrefsAccounts(t, store, aliceID, bobID)
 	alice := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
 	bob := mintOIDCAccessTokenForClient(t, handler, bobCookies, bobCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	mb := activateMailboxForPrefs(t, handler, alice, "prefs-alice")
-	activateMailboxForPrefs(t, handler, bob, "prefs-bob")
+	mb := activateMailboxForPrefs(t, handler, store, aliceID, alice, "prefs-alice")
+	activateMailboxForPrefs(t, handler, store, bobID, bob, "prefs-bob")
 
 	rec := prefsRequest(t, handler, http.MethodGet, alice, "", "")
 	if rec.Code != http.StatusOK {
@@ -274,7 +278,7 @@ func TestMailPreferencesRefuseMalformedBodies(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "prefsbody")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "prefs-body")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "prefs-body")
 
 	cases := map[string]struct {
 		contentType string
@@ -317,7 +321,7 @@ func TestMailPreferencesOverABrowserSessionNeedTheCSRFHeader(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "prefscookie")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "prefs-cookie")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "prefs-cookie")
 
 	put := func(csrf string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, "/v1/mail/preferences", strings.NewReader(`{"remoteImages":"never","summaryCards":false,"composeMode":"docked","undoSendSeconds":10,"version":0}`))
