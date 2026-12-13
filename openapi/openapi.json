@@ -6713,6 +6713,45 @@
         "x-sesame-registration-pattern": "/v1/mail/preferences"
       }
     },
+    "/v1/mail/unsubscribe": {
+      "post": {
+        "operationId": "postV1MailUnsubscribe",
+        "summary": "POST mail one click unsubscribe",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailOneClickUnsubscribe",
+        "x-sesame-registration-pattern": "/v1/mail/unsubscribe"
+      }
+    },
     "/v1/plans": {
       "get": {
         "operationId": "getV1Plans",
@@ -7925,5 +7964,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 197
+  "x-sesame-operation-count": 198
 }

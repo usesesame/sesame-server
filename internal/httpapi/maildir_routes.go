@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/pgpcheck"
+	"usesesame.app/backend/internal/unsubscribe"
 )
 
 const (
@@ -24,7 +26,17 @@ const (
 	maxMTAHookBodyBytes      = 64 * 1024
 	maxMailPreferencesBytes  = 1024
 	maxMailKeyPinsBodyBytes  = 2*pgpcheck.MaxSealedMessageBytes + 8*1024
+	maxMailUnsubscribeBytes  = 4 * 1024
+	mailUnsubscribePerHour   = 30
 )
+
+type MailUnsubscriber interface {
+	Send(ctx context.Context, rawURL string) error
+}
+
+type mailUnsubscribeRequest struct {
+	URL string `json:"url"`
+}
 
 type mailKeyPinsRequest struct {
 	Version *int64  `json:"version"`
@@ -114,6 +126,7 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailAPI, "GET /v1/mail/app-passwords", a.mailListAppPasswords)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/app-passwords", a.mailCreateAppPassword)
 	a.mailRoute(mux, mailAPI, "DELETE /v1/mail/app-passwords/{passwordID}", a.mailRevokeAppPassword)
+	a.mailRoute(mux, mailAPI, "POST /v1/mail/unsubscribe", a.mailOneClickUnsubscribe)
 
 	a.mailRoute(mux, mailInternal, "GET /v1/internal/mail/directory/subject/{subject}", a.mailInternalLookupSubject)
 	a.mailRoute(mux, mailInternal, "GET /v1/internal/mail/directory/recipient", a.mailInternalLookupRecipient)
@@ -266,6 +279,40 @@ func (a *api) mailGetMailbox(response http.ResponseWriter, request *http.Request
 		return
 	}
 	writeJSON(response, http.StatusOK, mb)
+}
+
+func (a *api) mailOneClickUnsubscribe(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-unsubscribe", 30, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	if a.config.MailUnsubscribe == nil {
+		writeError(response, http.StatusServiceUnavailable, "unsubscribe_unavailable", "One-click unsubscribe is not available.")
+		return
+	}
+	if _, err := a.config.MailDir.GetMailbox(request.Context(), accountID); err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	var input mailUnsubscribeRequest
+	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "The unsubscribe request could not be read.", maxMailUnsubscribeBytes) {
+		return
+	}
+	if _, err := unsubscribe.ValidateURL(input.URL); err != nil {
+		writeError(response, http.StatusBadRequest, "invalid_unsubscribe_url", "This unsubscribe link cannot be used.")
+		return
+	}
+	if !a.allowIdentity(response, request, "mail-unsubscribe", accountID, mailUnsubscribePerHour, time.Hour) {
+		return
+	}
+	if err := a.config.MailUnsubscribe.Send(request.Context(), input.URL); err != nil {
+		writeError(response, http.StatusBadGateway, "unsubscribe_failed", "The sender did not accept the request.")
+		return
+	}
+	response.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) mailGetPreferences(response http.ResponseWriter, request *http.Request) {

@@ -38,6 +38,7 @@ import (
 	"usesesame.app/backend/internal/releases"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncsvc/pgstore"
+	"usesesame.app/backend/internal/unsubscribe"
 )
 
 const shutdownTimeout = 8 * time.Second
@@ -290,6 +291,7 @@ func main() {
 		config.MailDir = mailDirService
 		config.MailInternalSecret = mailInternalSecret
 		config.MailOrigin = mailOrigin
+		config.MailUnsubscribe = unsubscribe.NewSender()
 		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
 	}
 	var billingProvider billing.Provider

@@ -748,6 +748,20 @@ recipient fingerprints Mail has seen. Both routes take a Mail bearer token or a
 browser session, answer `404 mail_not_found` without a mailbox, and are
 deleted with the mailbox.
 
+`POST /v1/mail/unsubscribe` takes `{url}` and sends the RFC 8058 one-click
+request for the caller, a POST of `List-Unsubscribe=One-Click` as a form with
+no cookies, no credentials and no referrer. The URL must be https on port 443
+with a DNS name, no user info and at most 2048 characters, or the route answers
+`400 invalid_unsubscribe_url` without sending anything. The server connects
+only to public addresses, checked on the address it actually connects to, so a
+name that resolves to a loopback, private, link-local or other reserved address
+is refused. It follows no redirect, gives up after 10 seconds and reads at most
+4 KiB of the answer. It answers `204` when the sender accepts the request and
+`502 unsubscribe_failed` otherwise, and it never stores or logs the URL. The
+route takes a Mail bearer token or a browser session, answers
+`404 mail_not_found` without a mailbox, and allows 30 requests an hour for each
+account.
+
 When the sending, hard bounce or complaint limit pauses a mailbox's outgoing
 mail, the server queues one `statement-of-reasons` email to the account email
 in the same transaction as the pause, its event and its operator alert. The

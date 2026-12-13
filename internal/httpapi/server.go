@@ -92,6 +92,7 @@ type Config struct {
 	BillingProvider      billing.Provider
 	OIDC                 *oidcprovider.Provider
 	MailDir              *maildir.Service
+	MailUnsubscribe      MailUnsubscriber
 	MailInternalSecret   string
 	MailOrigin           string
 	RegisterWorkBits     int
