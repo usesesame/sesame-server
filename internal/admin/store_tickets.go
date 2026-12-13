@@ -44,7 +44,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	}
 	if filter.Query != "" {
 		args = append(args, "%"+filter.Query+"%")
-		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.subject ILIKE $%d)", len(args), len(args)))
+		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.subject ILIKE $%d OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args), len(args), len(args)))
 	}
 	where := strings.Join(conditions, " AND ")
 	var total int
@@ -55,7 +55,8 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	query := fmt.Sprintf(`
 		SELECT t.id, t.email, t.subject, t.status, t.priority, t.category, t.app_version, t.diagnostic_code, t.browser_integration, t.request_id,
 		       t.assigned_admin_id, t.created_at, t.updated_at, t.first_response_at, t.closed_at,
-		       (SELECT COUNT(*) FROM sesame_support_messages m WHERE m.ticket_id = t.id)
+		       (SELECT COUNT(*) FROM sesame_support_messages m WHERE m.ticket_id = t.id),
+		       COALESCE((SELECT a.username FROM sesame_accounts a WHERE a.id = t.account_id), '')
 		FROM sesame_support_requests t
 		WHERE %s
 		ORDER BY
@@ -73,7 +74,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		var t TicketSummary
 		var assigned sql.NullString
 		var firstResponse, closedAt sql.NullTime
-		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &t.MessageCount); err != nil {
+		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
 		if assigned.Valid {
@@ -106,11 +107,13 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
 		       request.diagnostic_code, request.browser_integration, request.request_id,
 		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at,
-		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at
+		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at,
+		       COALESCE(account.username, '')
 		FROM sesame_support_requests request
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
+		LEFT JOIN sesame_accounts account ON account.id = request.account_id
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt)
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &d.AccountUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}

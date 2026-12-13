@@ -393,6 +393,7 @@ func ValidSupportIntakeCategory(c string) bool {
 type TicketSummary struct {
 	ID                 string         `json:"id"`
 	Email              string         `json:"email"`
+	AccountUsername    string         `json:"accountUsername,omitempty"`
 	Subject            string         `json:"subject"`
 	Status             TicketStatus   `json:"status"`
 	Priority           TicketPriority `json:"priority"`
