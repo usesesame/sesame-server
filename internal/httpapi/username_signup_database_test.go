@@ -580,6 +580,55 @@ func TestStrangersCanSpendOnlyTheCeilingOfOneNamesRecoveryCode(t *testing.T) {
 	}
 }
 
+func TestAKnownBrowserRecoversWithTheCodeAfterStrangersSpendTheCeiling(t *testing.T) {
+	env := newUsernameEnv(t, "public", WorkProofOff, true)
+	fresh := strangerAddresses(t, env)
+	username := uniqueUsername("known-recover")
+	ownerClient := newPreHijackClient(t, env)
+	created := env.signUpWithUsername(t, ownerClient, username)
+	owner := ownerClient.cookies[knownBrowserCookieBase]
+	if owner == nil {
+		t.Fatal("a username sign-up did not remember the browser")
+	}
+	confirm := func(code string, browser *http.Cookie) *httptest.ResponseRecorder {
+		client := newPreHijackClient(t, env)
+		if browser != nil {
+			client.cookies[browser.Name] = browser
+		}
+		return client.requestFrom(fresh(), http.MethodPost, "/v1/auth/recovery-code/confirm", map[string]any{"username": username, "code": code, "newPassword": ownerReplacementWord})
+	}
+
+	for attempt := 1; attempt <= identityCeilingLimit; attempt++ {
+		if guess := confirm(strings.Repeat("Y", 25), nil); guess.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong code %d from a fresh address = %d: %s", attempt, guess.Code, guess.Body.String())
+		}
+	}
+	if refused := confirm(created.RecoveryCode, nil); refused.Code != http.StatusTooManyRequests {
+		t.Fatalf("a new browser with the right code after the ceiling = %d: %s", refused.Code, refused.Body.String())
+	}
+	recovered := confirm(created.RecoveryCode, owner)
+	if recovered.Code != http.StatusOK || decodeResponseUser(t, recovered).ID != created.User.ID {
+		t.Fatalf("the owner's known browser after the ceiling = %d: %s", recovered.Code, recovered.Body.String())
+	}
+	var renewed *http.Cookie
+	for _, cookie := range recovered.Result().Cookies() {
+		if cookie.Name == knownBrowserCookieBase {
+			renewed = cookie
+		}
+	}
+	if renewed == nil {
+		t.Fatal("the recovery did not renew the known-browser cookie")
+	}
+	for attempt := 1; attempt <= identityGuessLimit; attempt++ {
+		if guess := confirm(strings.Repeat("Y", 25), renewed); guess.Code != http.StatusUnauthorized {
+			t.Fatalf("known browser wrong code %d = %d: %s", attempt, guess.Code, guess.Body.String())
+		}
+	}
+	if limited := confirm(strings.Repeat("Y", 25), renewed); limited.Code != http.StatusTooManyRequests {
+		t.Fatalf("a known browser past its own guess budget = %d: %s", limited.Code, limited.Body.String())
+	}
+}
+
 func TestAKnownBrowserSignsInByUsernameAfterStrangersSpendTheCeiling(t *testing.T) {
 	env := newUsernameEnv(t, "public", WorkProofOff, true)
 	fresh := strangerAddresses(t, env)

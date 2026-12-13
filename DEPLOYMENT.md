@@ -806,9 +806,10 @@ Those are normal.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a
-  one-time link for a username sign-up that lasts 24 hours, and
-  `adminctl invite <email>` prints one bound to that address for email
-  sign-up.
+  one-time registration link that lasts 24 hours and works for an email
+  sign-up or a username sign-up through the API. `adminctl invite <email>`
+  prints one bound to that address, which only an email sign-up with that
+  address can use.
 - **Sync starts off.** The `cloud_sync_available` flag is false until you
   turn it on in the administration portal. The protocol has not had an
   independent security review, and a green deployment is not that review.

@@ -172,8 +172,14 @@ func (a *api) confirmRecoveryCode(response http.ResponseWriter, request *http.Re
 		writeError(response, http.StatusUnauthorized, "invalid_recovery_code", refusal)
 		return
 	}
-	if !a.allowIdentityFromClient(response, request, "recovery-code-client", name, identityGuessLimit, identityGuessWindow) ||
-		!a.allowIdentity(response, request, "recovery-code", name, identityCeilingLimit, identityCeilingWindow) {
+	if !a.allowIdentityFromClient(response, request, "recovery-code-client", name, identityGuessLimit, identityGuessWindow) {
+		return
+	}
+	if known, _, isKnown := a.knownBrowserForAccount(request, name, time.Now(), store.FindByUsername); isKnown {
+		if !a.allowIdentity(response, request, "recovery-code-known-browser", known.budgetIdentity(), identityGuessLimit, identityGuessWindow) {
+			return
+		}
+	} else if !a.allowIdentity(response, request, "recovery-code", name, identityCeilingLimit, identityCeilingWindow) {
 		return
 	}
 	user, err := store.AccountForRecoveryCode(request.Context(), name, codeHash)
