@@ -34,7 +34,6 @@ import (
 	"usesesame.app/backend/internal/buildinfo"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/metrics"
-	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/notifications"
 	"usesesame.app/backend/internal/releases"
 	"usesesame.app/backend/internal/syncsvc"
@@ -283,14 +282,9 @@ func main() {
 		config.OIDC = oidcProvider
 		slog.Info("Sesame OIDC provider is on", "issuer", oidcProvider.Issuer())
 	}
-	nameClaims, nameErr := names.Open(ctx, store.DB(), strings.TrimSpace(os.Getenv("SESAME_NAME_PEPPER")))
-	if nameErr != nil {
-		slog.Error("Sesame API could not check SESAME_NAME_PEPPER against the database", "error", nameErr)
-		os.Exit(1)
-	}
-	mailDirService, mailInternalSecret, mailOrigin, mailDirErr := mailDirFromEnvironment(os.Getenv, store.DB(), nameClaims)
+	mailDirService, mailInternalSecret, mailOrigin, mailDirErr := startMailDir(ctx, os.Getenv, store.DB(), time.Now().UTC())
 	if mailDirErr != nil {
-		slog.Error("Sesame API mail directory configuration is invalid", "error", mailDirErr)
+		slog.Error("Sesame API could not start the mail directory", "error", mailDirErr)
 		os.Exit(1)
 	}
 	if mailDirService != nil {
@@ -299,16 +293,6 @@ func main() {
 		config.MailOrigin = mailOrigin
 		config.MailUnsubscribe = unsubscribe.NewSender()
 		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
-		if nameClaims.Ready() {
-			added, backfillErr := nameClaims.Backfill(ctx, store.DB(), mailDirService.SystemDomains(), time.Now().UTC())
-			if backfillErr != nil {
-				slog.Error("Sesame API could not record existing mail names", "error", backfillErr)
-				os.Exit(1)
-			}
-			if added > 0 {
-				slog.Info("Sesame recorded existing mail names", "count", added)
-			}
-		}
 	}
 	var billingProvider billing.Provider
 	if stripeClient != nil {

@@ -275,8 +275,8 @@ turn both on together.
 - `SESAME_MAIL_PRIMARY_DOMAIN` is the domain of every Sesame address, and
   `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
   commas.
-- `SESAME_NAME_PEPPER` is at least 32 characters, and Mail refuses to start
-  without it. The API keeps a keyed hash of every name a mailbox or alias has
+- `SESAME_NAME_PEPPER` is at least 32 characters, and the API refuses to
+  start when Mail is on without it. The API keeps a keyed hash of every name a mailbox or alias has
   used, so a deleted person's address is never given to someone else. Never
   change it: with a different value the API stops creating new names until
   the first value is back.

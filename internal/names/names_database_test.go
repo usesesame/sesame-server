@@ -170,3 +170,25 @@ func TestAnotherPepperClosesClaimsWithoutStoppingStartUp(t *testing.T) {
 		t.Fatalf("name claimed before must stay taken: %v", err)
 	}
 }
+
+func TestClaimTimesKeepOnlyTheDay(t *testing.T) {
+	db, claims := openClaims(t)
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback()
+	if err := claims.Claim(context.Background(), tx, "rasa", time.Date(2026, 12, 13, 17, 42, 9, 5, time.UTC)); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	var claimedAt time.Time
+	if err := db.QueryRow(`SELECT claimed_at FROM sesame_name_claims`).Scan(&claimedAt); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !claimedAt.Equal(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("claimed_at = %v, want the start of the day", claimedAt)
+	}
+}

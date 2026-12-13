@@ -61,6 +61,10 @@ func Normalize(raw string) (string, error) {
 	return name, nil
 }
 
+func day(now time.Time) time.Time {
+	return now.UTC().Truncate(24 * time.Hour)
+}
+
 func alphaNum(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
 }
@@ -96,7 +100,7 @@ func (c *Claims) Claim(ctx context.Context, tx *sql.Tx, raw string, now time.Tim
 	}
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_name_claims (name_hash, claimed_at) VALUES ($1, $2)
-		ON CONFLICT (name_hash) DO NOTHING`, c.hash(name), now)
+		ON CONFLICT (name_hash) DO NOTHING`, c.hash(name), day(now))
 	if err != nil {
 		return fmt.Errorf("claim name: %w", err)
 	}
@@ -156,7 +160,7 @@ func (c *Claims) Backfill(ctx context.Context, db *sql.DB, systemDomains []strin
 	for _, hash := range hashes {
 		result, err := db.ExecContext(ctx, `
 			INSERT INTO sesame_name_claims (name_hash, claimed_at) VALUES ($1, $2)
-			ON CONFLICT (name_hash) DO NOTHING`, hash, now)
+			ON CONFLICT (name_hash) DO NOTHING`, hash, day(now))
 		if err != nil {
 			return added, fmt.Errorf("backfill name: %w", err)
 		}
