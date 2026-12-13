@@ -849,9 +849,10 @@ No account, desktop or public route returns a report, including to its sender.
 
 `POST /v1/mail/mailbox` opens the caller's mailbox at its username on the
 primary Mail domain. It answers `201` with the new mailbox, or `200` with the
-mailbox the account already has. The body may leave out `localPart` or give the
-username, and any other name answers `409 mailbox_name_mismatch`. An account
-without a username and without a mailbox answers `409 username_required`.
+mailbox the account already has, whatever name the body gives. Before the
+mailbox exists, the body may leave out `localPart` or give the username, and
+any other name answers `409 mailbox_name_mismatch`. An account without a
+username and without a mailbox answers `409 username_required`.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
 
