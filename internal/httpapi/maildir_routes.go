@@ -204,6 +204,9 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusConflict, "mail_key_pins_changed", "Saved keys changed on another device. Reload them and try again.")
 	case errors.Is(err, maildir.ErrConflict):
 		writeError(response, http.StatusConflict, "mail_conflict", "That mail address or domain is already in use.")
+	case errors.Is(err, maildir.ErrNamesUnavailable):
+		response.Header().Set("Retry-After", "60")
+		writeError(response, http.StatusServiceUnavailable, "mail_names_unavailable", "New mail addresses can't be created right now. Try again later.")
 	case errors.Is(err, maildir.ErrLimitReached):
 		writeError(response, http.StatusConflict, "mail_limit_reached", "Your mailbox has reached its configured limit.")
 	case errors.Is(err, maildir.ErrInvalidLocalPart):

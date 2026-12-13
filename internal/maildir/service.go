@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/pgpcheck"
 )
@@ -24,24 +25,6 @@ const (
 	appPasswordPrefix = "sm1_"
 	txtVerifyPrefix   = "sesame-verify="
 )
-
-var reservedLocalParts = map[string]struct{}{
-	"abuse":         {},
-	"admin":         {},
-	"administrator": {},
-	"billing":       {},
-	"hostmaster":    {},
-	"mailer-daemon": {},
-	"no-reply":      {},
-	"noreply":       {},
-	"postmaster":    {},
-	"root":          {},
-	"security":      {},
-	"ssl":           {},
-	"support":       {},
-	"sysadmin":      {},
-	"webmaster":     {},
-}
 
 type Service struct {
 	db             *sql.DB
@@ -78,6 +61,9 @@ func New(db *sql.DB, cfg Config) (*Service, error) {
 	}
 	if len(cfg.SubjectPepper) < 16 {
 		return nil, errors.New("mail subject pepper must be at least 16 bytes")
+	}
+	if cfg.Names == nil {
+		return nil, errors.New("mail directory needs name claims")
 	}
 	cfg.PrimaryDomain = normalizeDomain(cfg.PrimaryDomain)
 	if cfg.PrimaryDomain == "" {
@@ -156,6 +142,14 @@ func (s *Service) OIDCClientID() string {
 
 func (s *Service) now() time.Time {
 	return s.cfg.Now().UTC()
+}
+
+func (s *Service) SystemDomains() []string {
+	domains := make([]string, 0, len(s.allowedDomains))
+	for domain := range s.allowedDomains {
+		domains = append(domains, domain)
+	}
+	return domains
 }
 
 func (s *Service) isSystemDomain(domain string) bool {
@@ -352,6 +346,15 @@ func (s *Service) ActivateMailbox(ctx context.Context, accountID, desiredLocalPa
 		return Mailbox{}, false, fmt.Errorf("insert primary alias: %w", err)
 	}
 
+	if err := s.claimName(ctx, tx, localPart, now); err != nil {
+		if errors.Is(err, ErrConflict) {
+			_ = tx.Rollback()
+			if raced, getErr := s.GetMailbox(ctx, accountID); getErr == nil {
+				return raced, false, nil
+			}
+		}
+		return Mailbox{}, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Mailbox{}, false, fmt.Errorf("commit activate mailbox: %w", err)
 	}
@@ -635,6 +638,11 @@ func (s *Service) ClaimAlias(ctx context.Context, accountID, rawLocalPart, rawDo
 			return Alias{}, ErrConflict
 		}
 		return Alias{}, fmt.Errorf("insert alias: %w", err)
+	}
+	if s.isSystemDomain(domain) {
+		if err := s.claimName(ctx, tx, localPart, now); err != nil {
+			return Alias{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Alias{}, fmt.Errorf("commit claim alias: %w", err)
@@ -1355,30 +1363,8 @@ func parseAppPasswordID(rawSecret string) (string, bool) {
 }
 
 func normalizeAndValidateLocalPart(raw string) (string, error) {
-	local := strings.ToLower(strings.TrimSpace(raw))
-	if len(local) < 2 || len(local) > 64 {
-		return "", ErrInvalidLocalPart
-	}
-	if _, reserved := reservedLocalParts[local]; reserved {
-		return "", ErrInvalidLocalPart
-	}
-	if !isAlphaNum(local[0]) || !isAlphaNum(local[len(local)-1]) {
-		return "", ErrInvalidLocalPart
-	}
-	prevDot := false
-	for i := 0; i < len(local); i++ {
-		c := local[i]
-		if isAlphaNum(c) || c == '_' || c == '-' {
-			prevDot = false
-			continue
-		}
-		if c == '.' {
-			if prevDot {
-				return "", ErrInvalidLocalPart
-			}
-			prevDot = true
-			continue
-		}
+	local, err := names.Normalize(raw)
+	if err != nil {
 		return "", ErrInvalidLocalPart
 	}
 	return local, nil
@@ -1462,6 +1448,22 @@ func randomBase64URL(nBytes int) (string, error) {
 		return "", fmt.Errorf("generate secret: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (s *Service) claimName(ctx context.Context, tx *sql.Tx, localPart string, now time.Time) error {
+	err := s.cfg.Names.Claim(ctx, tx, localPart, now)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, names.ErrTaken):
+		return ErrConflict
+	case errors.Is(err, names.ErrInvalid):
+		return ErrInvalidLocalPart
+	case errors.Is(err, names.ErrUnavailable):
+		return ErrNamesUnavailable
+	default:
+		return err
+	}
 }
 
 func isUniqueViolation(err error) bool {

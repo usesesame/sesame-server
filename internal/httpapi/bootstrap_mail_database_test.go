@@ -12,6 +12,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 )
 
 type unreachableConnector struct{}
@@ -104,6 +105,7 @@ func TestBootstrapLeavesOutMailWhenItIsNotConfiguredOrCannotBeChecked(t *testing
 		PrimaryDomain: "mail.example.test",
 		OIDCClientID:  "sesame-mail",
 		SubjectPepper: make([]byte, 32),
+		Names:         &names.Claims{},
 	})
 	if err != nil {
 		t.Fatalf("broken maildir: %v", err)

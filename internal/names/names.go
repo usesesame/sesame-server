@@ -1,0 +1,192 @@
+package names
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+)
+
+const MinKeyLength = 32
+
+var (
+	ErrInvalid     = errors.New("name is invalid")
+	ErrTaken       = errors.New("name is taken")
+	ErrUnavailable = errors.New("name claims are unavailable")
+)
+
+var reserved = map[string]struct{}{}
+
+func init() {
+	for _, name := range []string{
+		"abuse", "account", "accounts", "admin", "administrator", "billing", "contact", "dmarc", "dpo",
+		"help", "hostmaster", "imap", "info", "legal", "mail", "mailer-daemon", "moderator", "mta-sts",
+		"news", "no-reply", "nobody", "noreply", "notifications", "official", "postmaster", "press",
+		"privacy", "root", "security", "sesame", "smtp", "social", "ssl", "staff", "status", "support",
+		"sysadmin", "system", "team", "usesesame", "verify", "webmaster", "www",
+	} {
+		reserved[name] = struct{}{}
+	}
+}
+
+func Normalize(raw string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if len(name) < 2 || len(name) > 64 {
+		return "", ErrInvalid
+	}
+	if _, ok := reserved[name]; ok {
+		return "", ErrInvalid
+	}
+	if !alphaNum(name[0]) || !alphaNum(name[len(name)-1]) {
+		return "", ErrInvalid
+	}
+	previousDot := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case alphaNum(c) || c == '_' || c == '-':
+			previousDot = false
+		case c == '.' && !previousDot:
+			previousDot = true
+		default:
+			return "", ErrInvalid
+		}
+	}
+	return name, nil
+}
+
+func alphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+}
+
+type Claims struct {
+	key []byte
+}
+
+func (c *Claims) Ready() bool {
+	return c != nil && len(c.key) >= MinKeyLength
+}
+
+func (c *Claims) hash(name string) []byte {
+	mac := hmac.New(sha256.New, c.key)
+	mac.Write([]byte("sesame-name-v1\x00"))
+	mac.Write([]byte(name))
+	return mac.Sum(nil)
+}
+
+func (c *Claims) keyCheck() string {
+	mac := hmac.New(sha256.New, c.key)
+	mac.Write([]byte("sesame-name-key-check-v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (c *Claims) Claim(ctx context.Context, tx *sql.Tx, raw string, now time.Time) error {
+	if !c.Ready() {
+		return ErrUnavailable
+	}
+	name, err := Normalize(raw)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_name_claims (name_hash, claimed_at) VALUES ($1, $2)
+		ON CONFLICT (name_hash) DO NOTHING`, c.hash(name), now)
+	if err != nil {
+		return fmt.Errorf("claim name: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("claim name: %w", err)
+	}
+	if inserted == 0 {
+		return ErrTaken
+	}
+	return nil
+}
+
+func Open(ctx context.Context, db *sql.DB, key string) (*Claims, error) {
+	if len(key) < MinKeyLength {
+		if key != "" {
+			slog.Warn("Sesame name claims stay closed because SESAME_NAME_PEPPER is too short", "minimumLength", MinKeyLength)
+		}
+		return &Claims{}, nil
+	}
+	claims := &Claims{key: []byte(key)}
+	check := claims.keyCheck()
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO sesame_name_key_check (id, digest) VALUES (TRUE, $1)
+		ON CONFLICT (id) DO NOTHING`, check); err != nil {
+		return nil, fmt.Errorf("bind name key check: %w", err)
+	}
+	var bound string
+	if err := db.QueryRowContext(ctx, `SELECT digest FROM sesame_name_key_check WHERE id`).Scan(&bound); err != nil {
+		return nil, fmt.Errorf("read name key check: %w", err)
+	}
+	if !hmac.Equal([]byte(bound), []byte(check)) {
+		slog.Error("Sesame name claims stay closed because SESAME_NAME_PEPPER differs from the value this database first used", "fix", "restore the SESAME_NAME_PEPPER this database first used")
+		return &Claims{}, nil
+	}
+	return claims, nil
+}
+
+func (c *Claims) Backfill(ctx context.Context, db *sql.DB, systemDomains []string, now time.Time) (int, error) {
+	if !c.Ready() {
+		return 0, ErrUnavailable
+	}
+	domains := make([]string, 0, len(systemDomains))
+	for _, domain := range systemDomains {
+		if trimmed := strings.ToLower(strings.TrimSpace(domain)); trimmed != "" {
+			domains = append(domains, trimmed)
+		}
+	}
+	if len(domains) == 0 {
+		return 0, nil
+	}
+	hashes, err := c.existingNameHashes(ctx, db, domains)
+	if err != nil {
+		return 0, err
+	}
+	added := 0
+	for _, hash := range hashes {
+		result, err := db.ExecContext(ctx, `
+			INSERT INTO sesame_name_claims (name_hash, claimed_at) VALUES ($1, $2)
+			ON CONFLICT (name_hash) DO NOTHING`, hash, now)
+		if err != nil {
+			return added, fmt.Errorf("backfill name: %w", err)
+		}
+		if inserted, _ := result.RowsAffected(); inserted > 0 {
+			added++
+		}
+	}
+	return added, nil
+}
+
+func (c *Claims) existingNameHashes(ctx context.Context, db *sql.DB, domains []string) ([][]byte, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT DISTINCT local_part FROM sesame_mail_aliases WHERE lower(domain) = ANY($1)
+		UNION
+		SELECT DISTINCT split_part(primary_address, '@', 1) FROM sesame_mail_mailboxes
+		WHERE lower(split_part(primary_address, '@', 2)) = ANY($1)`, domains)
+	if err != nil {
+		return nil, fmt.Errorf("list names to backfill: %w", err)
+	}
+	defer rows.Close()
+	var hashes [][]byte
+	for rows.Next() {
+		var local string
+		if err := rows.Scan(&local); err != nil {
+			return nil, fmt.Errorf("read name to backfill: %w", err)
+		}
+		hashes = append(hashes, c.hash(strings.ToLower(strings.TrimSpace(local))))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list names to backfill: %w", err)
+	}
+	return hashes, nil
+}
