@@ -22,6 +22,7 @@ func signInClaims(t *testing.T, provider *oidcprovider.Provider, accountID, sess
 		t.Fatalf("exchange status = %d, error %q", status, tokens.Error)
 	}
 	return map[string]map[string]any{
+		"id token":      idTokenClaims(t, tokens.IDToken),
 		"userinfo":      userinfoClaims(t, provider, tokens.AccessToken),
 		"introspection": introspectToken(provider, "sesame-mail", "fictional-mail-secret-1234567890", tokens.AccessToken),
 	}
@@ -60,6 +61,12 @@ func TestPreferredUsernameFollowsTheProfileScopeAndTheUsername(t *testing.T) {
 				got, present := claims["preferred_username"]
 				if tc.want == "" && present {
 					t.Fatalf("%s carries preferred_username %v", source, got)
+				}
+				if source == "id token" {
+					if present && got != tc.want {
+						t.Fatalf("id token preferred_username = %v, want %q", got, tc.want)
+					}
+					continue
 				}
 				if tc.want != "" && got != tc.want {
 					t.Fatalf("%s preferred_username = %v, want %q", source, got, tc.want)
