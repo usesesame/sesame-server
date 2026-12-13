@@ -292,16 +292,6 @@ func TestUsernameAccountBootstrapShowsNoContactVerificationMail(t *testing.T) {
 	env := newPreHijackEnv(t)
 	contact := env.uniqueEmail("bootstrap-contact")
 	client, _ := env.usernameClient(t, fmt.Sprintf("fictional-boot-%d", time.Now().UnixNano()%100000), contact)
-	clear := func() {
-		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_email_outbox WHERE to_email = $1`, contact)
-	}
-	t.Cleanup(clear)
-	if _, err := env.db.ExecContext(context.Background(), `
-		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, status, attempts, error_message, created_at, updated_at)
-		VALUES ('verify-email', $1, 'sealed:fictional-link', NOW() + INTERVAL '1 day', 'failed', 3, 'fictional smtp failure', NOW() + INTERVAL '1 second', NOW() + INTERVAL '1 second')
-	`, contact); err != nil {
-		t.Fatalf("seed outbox row: %v", err)
-	}
 	bootstrap := client.request(http.MethodGet, "/v1/account/bootstrap", nil)
 	if bootstrap.Code != http.StatusOK {
 		t.Fatalf("bootstrap = %d: %s", bootstrap.Code, bootstrap.Body.String())

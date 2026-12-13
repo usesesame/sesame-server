@@ -184,8 +184,8 @@ func TestOIDCTokensStopWorkingWhenTheAccountIsNoLongerReady(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
 	rec := httptest.NewRecorder()
 	provider.Handler().ServeHTTP(rec, request)
-	if rec.Code == http.StatusOK {
-		t.Fatalf("userinfo answered for an account that is not ready: %s", rec.Body.String())
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "access token is invalid or revoked") {
+		t.Fatalf("userinfo for an account that is not ready = %d: %s", rec.Code, rec.Body.String())
 	}
 	if active, _ := introspectToken(provider, "sesame-mail", "fictional-mail-secret-1234567890", tokens.AccessToken)["active"].(bool); active {
 		t.Fatal("introspection called the token active for an account that is not ready")

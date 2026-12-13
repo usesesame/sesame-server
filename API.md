@@ -230,7 +230,8 @@ body.
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
   linked desktop token is revoked with the old browser sessions.
 - `POST /v1/account/email/change/request` with `{newEmail}` returns `202`. An
-  account whose email is not verified receives `403 email_verification_required`.
+  account whose email is not verified, and every account with a username,
+  receives `403 email_verification_required`.
 - `POST /v1/account/email/change/confirm` with `{token}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session.
 
