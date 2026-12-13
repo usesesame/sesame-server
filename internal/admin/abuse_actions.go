@@ -44,7 +44,7 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 		var currentlyEnabled bool
 		var previous, email string
 		err := tx.QueryRowContext(ctx, `
-			SELECT m.outbound_enabled, COALESCE(m.outbound_paused_reason, ''), a.email
+			SELECT m.outbound_enabled, COALESCE(m.outbound_paused_reason, ''), COALESCE(a.email, '')
 			FROM sesame_mail_mailboxes m
 			JOIN sesame_accounts a ON a.id = m.account_id
 			WHERE m.account_id = $1
@@ -84,7 +84,7 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 func (s *Store) WarnUser(ctx context.Context, actor Account, accountID, reason, ipHash string, send func(tx *sql.Tx, email string) error) error {
 	return s.mutate(ctx, actor, "user.warn", "account", accountID, ipHash, map[string]any{"reason": reason}, func(tx *sql.Tx) error {
 		var email string
-		err := tx.QueryRowContext(ctx, `SELECT email FROM sesame_accounts WHERE id = $1`, accountID).Scan(&email)
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(email, '') FROM sesame_accounts WHERE id = $1`, accountID).Scan(&email)
 		if err == sql.ErrNoRows {
 			return ErrNotFound
 		}

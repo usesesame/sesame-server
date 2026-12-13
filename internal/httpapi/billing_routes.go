@@ -105,7 +105,7 @@ func (a *api) billingUser(response http.ResponseWriter, request *http.Request, o
 	if !a.allowIdentity(response, request, operation, user.ID, 20, time.Hour) {
 		return "", false
 	}
-	if !user.EmailVerified {
+	if !user.Ready {
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your email address before you manage Sesame Sync.")
 		return "", false
 	}

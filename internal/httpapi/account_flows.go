@@ -111,7 +111,7 @@ func (a *api) requestEmailVerification(response http.ResponseWriter, request *ht
 	if !ok {
 		return
 	}
-	if user.EmailVerified {
+	if user.EmailVerified || user.Username != "" {
 		response.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -1003,7 +1003,7 @@ func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, t
 
 func (a *api) verificationEmailDelivery(ctx context.Context, user accounts.User) (accounts.VerificationEmailDelivery, bool) {
 	store, configured := a.config.Accounts.(accounts.VerificationEmailStore)
-	if !configured || user.EmailVerified {
+	if !configured || user.EmailVerified || user.Username != "" {
 		return accounts.VerificationEmailDelivery{}, false
 	}
 	delivery, err := store.VerificationEmailDelivery(ctx, user.ID)

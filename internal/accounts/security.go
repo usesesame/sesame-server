@@ -218,9 +218,9 @@ func (s *PostgresStore) SessionForToken(ctx context.Context, tokenHash []byte) (
 		FROM sesame_accounts AS account
 		WHERE session.token_hash = $1 AND session.expires_at > NOW() AND account.id = session.account_id
 			AND account.suspended_at IS NULL
-		RETURNING account.id, account.email, account.email_verified_at IS NOT NULL, account.beta_access, account.security_generation,
+		RETURNING account.id, COALESCE(account.username, ''), COALESCE(account.email, ''), account.email_verified_at IS NOT NULL, account.ready, account.beta_access, account.security_generation,
 			session.id, session.label, session.created_at, session.last_seen_at, session.authenticated_at, session.expires_at
-	`, tokenHash).Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess, &session.SecurityGeneration,
+	`, tokenHash).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &session.SecurityGeneration,
 		&session.ID, &session.Label, &session.CreatedAt, &session.LastSeenAt, &session.AuthenticatedAt, &session.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, SessionInfo{}, ErrNotFound
@@ -402,10 +402,13 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 	if _, _, err := consumeAccountToken(ctx, tx, input.TokenHash, TokenVerifyEmail, input.AuthenticatedAt); err != nil {
 		return User{}, err
 	}
-	var wasVerified bool
+	var wasVerified, hasUsername bool
 	var registrationHash string
-	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID).Scan(&wasVerified, &registrationHash); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash, username IS NOT NULL FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID).Scan(&wasVerified, &registrationHash, &hasUsername); err != nil {
 		return User{}, err
+	}
+	if hasUsername {
+		return User{}, ErrTokenExpired
 	}
 	// The mailbox proves the address, not that its owner chose the password.
 	// Only a verifier who also knows the password keeps it; the error rolls the token back.
@@ -430,8 +433,8 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 	err = tx.QueryRowContext(ctx, `
 		UPDATE sesame_accounts SET email_verified_at = COALESCE(email_verified_at, NOW())
 		WHERE id = $1
-		RETURNING id, email, TRUE, beta_access
-	`, accountID).Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess)
+		RETURNING id, COALESCE(username, ''), COALESCE(email, ''), TRUE, ready, beta_access
+	`, accountID).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	if err != nil {
 		return User{}, err
 	}
@@ -459,8 +462,8 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 
 func (s *PostgresStore) CreatePasswordRecovery(ctx context.Context, email string, tokenHash []byte, expiresAt time.Time) (User, bool, error) {
 	var user User
-	err := s.db.QueryRowContext(ctx, `SELECT id, email, email_verified_at IS NOT NULL, beta_access FROM sesame_accounts WHERE email = $1 AND suspended_at IS NULL`, email).
-		Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess)
+	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND suspended_at IS NULL`, email).
+		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	if errors.Is(err, sql.ErrNoRows) {
 		throwawayID, idErr := newID()
 		if idErr != nil {
@@ -579,14 +582,14 @@ func (s *PostgresStore) CreateEmailChange(ctx context.Context, accountID string,
 		return err
 	}
 	var verified bool
-	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL AND username IS NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified); err != nil {
 		return err
 	}
 	if !verified {
 		return ErrEmailUnverified
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE email = $1 AND id <> $2)`, newEmail, accountID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND id <> $2)`, newEmail, accountID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists {
@@ -618,7 +621,7 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 	var accountGeneration int64
 	var verified bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT email, security_generation, email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1
+		SELECT COALESCE(email, ''), security_generation, email_verified_at IS NOT NULL AND username IS NULL FROM sesame_accounts WHERE id = $1
 	`, accountID).Scan(&previousEmail, &accountGeneration, &verified); err != nil {
 		return EmailChangeResult{}, err
 	}
@@ -805,8 +808,8 @@ func insertSessionTx(ctx context.Context, tx *sql.Tx, accountID string, tokenHas
 
 func userByIDTx(ctx context.Context, tx *sql.Tx, accountID string) (User, error) {
 	var user User
-	err := tx.QueryRowContext(ctx, `SELECT id, email, email_verified_at IS NOT NULL, beta_access FROM sesame_accounts WHERE id = $1`, accountID).
-		Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess)
+	err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE id = $1`, accountID).
+		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

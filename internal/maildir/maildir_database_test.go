@@ -1319,3 +1319,158 @@ func TestClosedNameClaimsRefuseNewMailboxesOnly(t *testing.T) {
 		t.Fatalf("refused activation left a mailbox: %v", err)
 	}
 }
+
+func seedUsernameMailAccount(t *testing.T, store *accounts.PostgresStore, username string) string {
+	t.Helper()
+	ctx := context.Background()
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	accountID := fmt.Sprintf("%x", raw)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, password_hash) VALUES ($1, $2, 'fictional-mail-hash')`, accountID, username); err != nil {
+		t.Fatalf("seed username account: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+	})
+	if _, err := store.DB().ExecContext(ctx, `
+		INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at)
+		VALUES ($1, $2, 'mail', 'active', 'manual', NOW())
+	`, "lic-"+accountID, accountID); err != nil {
+		t.Fatalf("grant mail licence: %v", err)
+	}
+	return accountID
+}
+
+func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	recorder := &pauseRecorder{}
+	svc.SetPauseNotifier(recorder.notify)
+	ctx := context.Background()
+
+	accountID := seedUsernameMailAccount(t, store, "fictional-finch")
+	mb, _, err := svc.ActivateMailbox(ctx, accountID, "fictional-finch")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if !mb.Ready {
+		t.Fatalf("mailbox = %+v, want ready", mb)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("fictional-finch")); err != nil {
+		t.Fatalf("key directory: %v", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, mb.OIDCSub); err != nil {
+		t.Fatalf("directory by subject: %v", err)
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, mb.PrimaryAddress); err != nil {
+		t.Fatalf("directory by recipient: %v", err)
+	}
+
+	inbound, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+	})
+	if err != nil || inbound.Action == "reject" {
+		t.Fatalf("inbound = %+v err=%v, want it accepted", inbound, err)
+	}
+
+	claim, err := svc.ClaimCustomDomain(ctx, accountID, "finch.example.test")
+	if err != nil {
+		t.Fatalf("claim custom domain: %v", err)
+	}
+	dns.Set("_sesame-verify.finch.example.test", claim.TXTValue)
+	if domain, err := svc.VerifyCustomDomain(ctx, accountID, claim.ID); err != nil || domain.Status != maildir.DomainStatusVerified {
+		t.Fatalf("verify custom domain = %+v err=%v", domain, err)
+	}
+
+	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); err != nil {
+		t.Fatalf("verify app password: %v", err)
+	}
+
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action == "reject" {
+		t.Fatalf("one recipient = %+v err=%v, want it allowed", resp, err)
+	}
+	if resp, err := burstHook(svc, mb, 21); err != nil || resp.Action != "reject" {
+		t.Fatalf("burst = %+v err=%v, want it refused", resp, err)
+	}
+	if len(recorder.pauses) != 1 || recorder.pauses[0].AccountID != accountID || recorder.pauses[0].Email != "" {
+		t.Fatalf("pause statements = %+v, want one with no address", recorder.pauses)
+	}
+}
+
+func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+
+	pendingID := seedAccount(t, store, "notready-new", false, true)
+	if _, _, err := svc.ActivateMailbox(ctx, pendingID, "notready-new"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("activate for an unverified account = %v, want ErrEmailUnverified", err)
+	}
+
+	accountID := seedAccount(t, store, "notready", true, true)
+	mb, _, err := svc.ActivateMailbox(ctx, accountID, "notready-box")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	claim, err := svc.ClaimCustomDomain(ctx, accountID, "notready.example.test")
+	if err != nil {
+		t.Fatalf("claim custom domain: %v", err)
+	}
+	dns.Set("_sesame-verify.notready.example.test", claim.TXTValue)
+	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("clear verification: %v", err)
+	}
+
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("notready-box")); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("key directory = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, mb.OIDCSub); err == nil {
+		t.Fatal("directory by subject answered for an account that is not ready")
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, mb.PrimaryAddress); err == nil {
+		t.Fatal("directory by recipient answered for an account that is not ready")
+	}
+	inbound, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+	})
+	if err != nil || inbound.Response == nil || inbound.Response.Status != 550 {
+		t.Fatalf("inbound = %+v err=%v, want 550", inbound, err)
+	}
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action != "reject" || resp.Response == nil || resp.Response.Status != 550 {
+		t.Fatalf("submission = %+v err=%v, want 550", resp, err)
+	}
+	if _, err := svc.VerifyCustomDomain(ctx, accountID, claim.ID); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("verify custom domain = %v, want ErrEmailUnverified", err)
+	}
+	if _, err := svc.CreateAppPassword(ctx, accountID, "Second Client"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("create app password = %v, want ErrEmailUnverified", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("verify app password = %v, want ErrAppPasswordInvalid", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, accountID, "notready-alias", "mail.example.test"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("claim alias = %v, want ErrEmailUnverified", err)
+	}
+}

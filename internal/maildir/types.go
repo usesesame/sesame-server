@@ -89,7 +89,7 @@ type Mailbox struct {
 	PrimaryAddress       string         `json:"primaryAddress"`
 	MailShard            string         `json:"mailShard"`
 	PlanTier             string         `json:"planTier"`
-	EmailVerified        bool           `json:"emailVerified"`
+	Ready                bool           `json:"ready"`
 	PGPFingerprint       string         `json:"pgpFingerprint,omitempty"`
 	PGPKeyUploadedAt     *time.Time     `json:"pgpKeyUploadedAt,omitempty"`
 	PGPExpiresAt         *time.Time     `json:"pgpExpiresAt,omitempty"`

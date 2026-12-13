@@ -48,7 +48,7 @@ func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
 
 type accountState struct {
 	ID                 string
-	EmailVerified      bool
+	Ready              bool
 	Suspended          bool
 	SecurityGeneration int64
 	PaidMail           bool
@@ -232,7 +232,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			a.id,
-			a.email_verified_at IS NOT NULL,
+			a.ready,
 			a.suspended_at IS NOT NULL,
 			a.security_generation,
 			a.created_at,
@@ -249,7 +249,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		WHERE a.id = $1
 	`, accountID, accounts.MailProduct, now).Scan(
 		&state.ID,
-		&state.EmailVerified,
+		&state.Ready,
 		&state.Suspended,
 		&state.SecurityGeneration,
 		&state.CreatedAt,
@@ -282,7 +282,7 @@ func (s *Service) ActivateMailbox(ctx context.Context, accountID, desiredLocalPa
 	if state.Suspended {
 		return Mailbox{}, false, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return Mailbox{}, false, ErrEmailUnverified
 	}
 	existing, err := s.GetMailbox(ctx, accountID)
@@ -406,7 +406,7 @@ func (s *Service) loadMailboxByAccountID(ctx context.Context, q querier, account
 		return Mailbox{}, fmt.Errorf("load mailbox: %w", err)
 	}
 	mb.PlanTier = planTierString(state.PaidMail)
-	mb.EmailVerified = state.EmailVerified
+	mb.Ready = state.Ready
 	mb.QuotaBytes = s.quotaForPlan(state.PaidMail)
 	if fp.Valid {
 		mb.PGPFingerprint = fp.String
@@ -510,7 +510,7 @@ func (s *Service) RegisterPublicKey(ctx context.Context, accountID, armored stri
 	if state.Suspended {
 		return Mailbox{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return Mailbox{}, ErrEmailUnverified
 	}
 	validated, err := pgpcheck.ValidatePublicKey(armored, now)
@@ -553,7 +553,7 @@ func (s *Service) ClaimAlias(ctx context.Context, accountID, rawLocalPart, rawDo
 	if state.Suspended {
 		return Alias{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return Alias{}, ErrEmailUnverified
 	}
 	localPart, err := normalizeAndValidateLocalPart(rawLocalPart)
@@ -712,7 +712,7 @@ func (s *Service) ClaimCustomDomain(ctx context.Context, accountID, rawDomain st
 	if state.Suspended {
 		return CustomDomain{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return CustomDomain{}, ErrEmailUnverified
 	}
 	if !state.PaidMail {
@@ -897,7 +897,7 @@ func (s *Service) VerifyCustomDomain(ctx context.Context, accountID, domainID st
 	if state.Suspended {
 		return CustomDomain{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return CustomDomain{}, ErrEmailUnverified
 	}
 	if !state.PaidMail {
@@ -952,13 +952,13 @@ func (s *Service) VerifyCustomDomain(ctx context.Context, accountID, domainID st
 	}
 	defer tx.Rollback()
 
-	var suspended, verifiedEmail bool
+	var suspended, ready bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT suspended_at IS NOT NULL, email_verified_at IS NOT NULL
+		SELECT suspended_at IS NOT NULL, ready
 		FROM sesame_accounts
 		WHERE id = $1
 		FOR SHARE
-	`, accountID).Scan(&suspended, &verifiedEmail)
+	`, accountID).Scan(&suspended, &ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CustomDomain{}, ErrNotFound
 	}
@@ -968,7 +968,7 @@ func (s *Service) VerifyCustomDomain(ctx context.Context, accountID, domainID st
 	if suspended {
 		return CustomDomain{}, ErrAccountSuspended
 	}
-	if !verifiedEmail {
+	if !ready {
 		return CustomDomain{}, ErrEmailUnverified
 	}
 
@@ -1083,7 +1083,7 @@ func (s *Service) CreateAppPassword(ctx context.Context, accountID, rawLabel str
 	if state.Suspended {
 		return CreatedAppPassword{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return CreatedAppPassword{}, ErrEmailUnverified
 	}
 	label := strings.TrimSpace(rawLabel)
@@ -1111,14 +1111,14 @@ func (s *Service) CreateAppPassword(ctx context.Context, accountID, rawLabel str
 	}
 	defer tx.Rollback()
 
-	var suspended, verifiedEmail bool
+	var suspended, ready bool
 	var currentGen int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT suspended_at IS NOT NULL, email_verified_at IS NOT NULL, security_generation
+		SELECT suspended_at IS NOT NULL, ready, security_generation
 		FROM sesame_accounts
 		WHERE id = $1
 		FOR SHARE
-	`, accountID).Scan(&suspended, &verifiedEmail, &currentGen)
+	`, accountID).Scan(&suspended, &ready, &currentGen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CreatedAppPassword{}, ErrNotFound
 	}
@@ -1128,7 +1128,7 @@ func (s *Service) CreateAppPassword(ctx context.Context, accountID, rawLabel str
 	if suspended {
 		return CreatedAppPassword{}, ErrAccountSuspended
 	}
-	if !verifiedEmail {
+	if !ready {
 		return CreatedAppPassword{}, ErrEmailUnverified
 	}
 
@@ -1257,14 +1257,14 @@ func (s *Service) VerifyAppPassword(ctx context.Context, loginIdentifier, rawSec
 
 	var accountID, mailboxID, secretHash string
 	var matchedAliasDomain sql.NullString
-	var emailVerified, suspended bool
+	var ready, suspended bool
 	var apRevoked sql.NullTime
 	var apGen, accountGen int64
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			a.id,
 			mb.id,
-			a.email_verified_at IS NOT NULL,
+			a.ready,
 			a.suspended_at IS NOT NULL,
 			a.security_generation,
 			ap.secret_hash,
@@ -1293,7 +1293,7 @@ func (s *Service) VerifyAppPassword(ctx context.Context, loginIdentifier, rawSec
 	`, passwordID, strings.ToLower(login), strings.TrimSpace(loginIdentifier)).Scan(
 		&accountID,
 		&mailboxID,
-		&emailVerified,
+		&ready,
 		&suspended,
 		&accountGen,
 		&secretHash,
@@ -1322,7 +1322,7 @@ func (s *Service) VerifyAppPassword(ctx context.Context, loginIdentifier, rawSec
 			return DirectoryRecord{}, ErrAppPasswordInvalid
 		}
 	}
-	if suspended || !emailVerified || apRevoked.Valid || apGen != accountGen {
+	if suspended || !ready || apRevoked.Valid || apGen != accountGen {
 		if dummyErr := accounts.DummyVerifyPasswordContext(ctx); dummyErr != nil {
 			return DirectoryRecord{}, dummyErr
 		}

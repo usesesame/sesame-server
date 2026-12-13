@@ -263,7 +263,10 @@ never appears in access logs, and is not included in `Referer` headers.
 Client-side code must read the fragment and submit the token in the POST body
 of the confirmation endpoint.
 
-`user` is `{id,email,emailVerified,betaAccess}`. Confirming an email change or
+`user` is `{id,username,email,emailVerified,ready,betaAccess}`. `username` and
+`email` are left out when the account has none. `ready` is true when the
+account has a username or a verified email, and only a ready account may use
+Sync, Mail, desktop linking, billing and Sesame app sign-in. Confirming an email change or
 password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
 desktop token in that transaction. A password reset and a completed email
@@ -408,7 +411,7 @@ refuses the sign-in instead of creating a session.
 ## Beta access, licences, and verified private-beta downloads
 
 - `GET /v1/account/access` returns
-  `{betaAccess,emailVerified,downloadsAllowed,licences:[Licence]}`.
+  `{betaAccess,emailVerified,ready,downloadsAllowed,licences:[Licence]}`.
 - `GET /v1/account/downloads` returns `{releases:[Release]}`.
 - `POST /v1/account/download-tickets` with
   `{releaseId,platform}` and a random `Idempotency-Key` header returns

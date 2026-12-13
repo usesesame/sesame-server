@@ -710,9 +710,9 @@ func (s *storageAdapter) SetUserinfoFromRequest(ctx context.Context, userinfo *o
 		return err
 	}
 	userinfo.Subject = request.GetSubject()
-	if hasScope(scopes, ScopeEmail) {
+	if hasScope(scopes, ScopeEmail) && snapshot.Email != "" && snapshot.EmailVerified {
 		userinfo.Email = snapshot.Email
-		userinfo.EmailVerified = oidc.Bool(snapshot.EmailVerified)
+		userinfo.EmailVerified = oidc.Bool(true)
 	}
 	return nil
 }
@@ -727,9 +727,9 @@ func (s *storageAdapter) SetUserinfoFromToken(ctx context.Context, userinfo *oid
 		return oidc.ErrInvalidRequest().WithDescription("access token is invalid or revoked")
 	}
 	userinfo.Subject = expectedSub
-	if hasScope(token.Scopes, ScopeEmail) {
+	if hasScope(token.Scopes, ScopeEmail) && snapshot.Email != "" && snapshot.EmailVerified {
 		userinfo.Email = snapshot.Email
-		userinfo.EmailVerified = oidc.Bool(snapshot.EmailVerified)
+		userinfo.EmailVerified = oidc.Bool(true)
 	}
 	if hasScope(token.Scopes, ScopeProducts) {
 		userinfo.AppendClaims("entitlements", snapshot.ActiveProducts)
@@ -754,9 +754,9 @@ func (s *storageAdapter) SetIntrospectionFromToken(ctx context.Context, response
 	response.Audience = oidc.Audience{token.ClientID}
 	response.Scope = oidc.SpaceDelimitedArray(token.Scopes)
 	response.Expiration = oidc.FromTime(token.ExpiresAt)
-	if hasScope(token.Scopes, ScopeEmail) {
+	if hasScope(token.Scopes, ScopeEmail) && snapshot.Email != "" && snapshot.EmailVerified {
 		response.Email = snapshot.Email
-		response.EmailVerified = oidc.Bool(snapshot.EmailVerified)
+		response.EmailVerified = oidc.Bool(true)
 	}
 	if hasScope(token.Scopes, ScopeProducts) {
 		response.Claims = map[string]any{"entitlements": snapshot.ActiveProducts}

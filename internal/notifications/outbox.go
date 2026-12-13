@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/httpapi"
@@ -267,11 +268,17 @@ func NewOutboxEmailSender(outbox Outbox) *OutboxEmailSender {
 }
 
 func (s *OutboxEmailSender) SendAccountEmail(ctx context.Context, message httpapi.AccountEmail) error {
+	if strings.TrimSpace(message.To) == "" {
+		return nil
+	}
 	_, err := s.outbox.Enqueue(ctx, message)
 	return err
 }
 
 func (s *OutboxEmailSender) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
+	if strings.TrimSpace(message.To) == "" {
+		return nil
+	}
 	transactional, ok := s.outbox.(TransactionalOutbox)
 	if !ok {
 		return errors.New("email outbox does not support transactional enqueue")

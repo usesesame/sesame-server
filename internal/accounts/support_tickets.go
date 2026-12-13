@@ -434,7 +434,7 @@ func (s *PostgresStore) AttachSupportTicket(ctx context.Context, accountID, tick
 	var accountEmail string
 	var verified bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT LOWER(email), email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1
+		SELECT COALESCE(LOWER(email), ''), email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1
 	`, accountID).Scan(&accountEmail, &verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SupportTicketDetail{}, ErrNotFound
