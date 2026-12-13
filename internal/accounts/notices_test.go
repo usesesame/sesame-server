@@ -1,8 +1,10 @@
 package accounts
 
 import (
+	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"usesesame.app/backend/internal/testdb"
 )
@@ -63,5 +65,37 @@ func TestOldNoticesArePurgedButAStatementStaysWhileSuspended(t *testing.T) {
 	}
 	if codes != 0 {
 		t.Fatalf("%d expired codes survive the clean-up", codes)
+	}
+}
+
+func TestAResetLinkRequestThatRacesRecoveryEmailRemovalLeavesNoLink(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	clearFixtureAccount(t, db, "acct-race-reset-name")
+	if _, err := db.ExecContext(context.Background(), `
+		INSERT INTO sesame_accounts (id, username, email, password_hash, email_verified_at)
+		VALUES ('acct-race-reset-name', 'race-reset-name', 'race-reset-name@example.invalid', 'fictional-hash', NOW())
+	`); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	removal := holdAccountLock(t, db, "acct-race-reset-name", `UPDATE sesame_accounts SET email = NULL, email_verified_at = NULL WHERE id = $1`)
+	type outcome struct {
+		found bool
+		err   error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		_, found, err := store.CreatePasswordRecoveryForUsername(context.Background(), "race-reset-name", bytes.Repeat([]byte{0xd4}, 32), time.Now().UTC().Add(time.Hour))
+		result <- outcome{found, err}
+	}()
+	waitForBlockedStatement(t, db, "FOR NO KEY UPDATE")
+	if err := removal.Commit(); err != nil {
+		t.Fatalf("commit the removal: %v", err)
+	}
+	got := awaitResult(t, result)
+	if got.err != nil || got.found {
+		t.Fatalf("reset request that waited for the removal = found %v, err %v, want not found", got.found, got.err)
+	}
+	if count := countRows(t, db, `SELECT COUNT(*) FROM sesame_account_tokens WHERE account_id = $1`, "acct-race-reset-name"); count != 0 {
+		t.Fatalf("reset links left after the removal = %d, want 0", count)
 	}
 }

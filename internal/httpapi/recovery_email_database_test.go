@@ -448,11 +448,19 @@ func TestRecoveryEmailCodesAreLimitedPerAddressAndPerAccount(t *testing.T) {
 	if limited := start(second, sharedAddress); limited.Code != http.StatusTooManyRequests || env.emails.sent("contact-code", sharedAddress) {
 		t.Fatalf("another account past the address budget = %d: %s", limited.Code, limited.Body.String())
 	}
-	if limited := start(first, env.uniqueEmail("budget-other")); limited.Code != http.StatusTooManyRequests {
+	otherAddress := env.uniqueEmail("budget-other")
+	if limited := start(first, otherAddress); limited.Code != http.StatusTooManyRequests {
 		t.Fatalf("the account past its budget = %d: %s", limited.Code, limited.Body.String())
 	}
 	if allowed := start(second, env.uniqueEmail("budget-own")); allowed.Code != http.StatusAccepted {
 		t.Fatalf("a fresh account and address = %d: %s", allowed.Code, allowed.Body.String())
+	}
+	third := newPreHijackClient(t, env)
+	env.signUpWithUsername(t, third, uniqueUsername("budget-third"))
+	for sent := 0; sent < identityMailLimit; sent++ {
+		if allowed := start(third, otherAddress); allowed.Code != http.StatusAccepted {
+			t.Fatalf("code %d to an address a limited account tried = %d: %s", sent, allowed.Code, allowed.Body.String())
+		}
 	}
 }
 

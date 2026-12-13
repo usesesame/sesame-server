@@ -47,8 +47,8 @@ func (a *api) sendRecoveryEmailCode(request *http.Request, store accounts.Contac
 	if a.config.EmailSender == nil {
 		return false, errors.New("account email is not configured")
 	}
-	if !a.identityWithinBudget(request, "recovery-email-address", email, identityMailLimit, identityMailWindow) ||
-		!a.identityWithinBudget(request, "recovery-email-account", user.ID, identityMailLimit, identityMailWindow) {
+	if !a.identityWithinBudget(request, "recovery-email-account", user.ID, identityMailLimit, identityMailWindow) ||
+		!a.identityWithinBudget(request, "recovery-email-address", email, identityMailLimit, identityMailWindow) {
 		return false, nil
 	}
 	code, err := accounts.NewContactCode()

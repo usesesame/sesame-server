@@ -343,7 +343,6 @@ func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx,
 		delivery := message
 		delivery.To = address
 		delivery.CopyTo = ""
-		delivery.Discard = false
 		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, delivery); err != nil {
 			return err
 		}

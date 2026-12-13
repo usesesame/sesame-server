@@ -305,21 +305,22 @@ body.
 - `POST /v1/account/recovery-email` with `{email}` returns
   `202 {expiresInSeconds}` and mails a 6-digit code to that address. It needs
   a confirmation, described below. The code lasts 30 minutes, belongs to the
-  account, the address and the account's security generation, and is stored
-  only as a SHA-256 hash. Codes are limited to 5 an hour per address and per
-  account, and past that the route answers `429 rate_limited`. A new request
-  replaces the pending code.
+  account, the address and the account's security generation. The pending
+  code is kept as a SHA-256 hash, and the queued email holds the code,
+  encrypted like every outbox message, until the outbox purge. Codes are
+  limited to 5 an hour per account and per address, and past that the route
+  answers `429 rate_limited`. A new request replaces the pending code.
 - `POST /v1/account/recovery-email/confirm` with `{code}` returns `200 {user}`
   and sets the address as the verified recovery email. A wrong, used, expired
   or another account's code, or one from before a security change, answers
   `400 invalid_code`, and the fifth wrong code ends the pending one. An
   address another account signs in with or has verified answers
   `409 email_unavailable`. It drops pending password reset links, and the
-  account notices, described below, go to the new address and the old one.
+  change notice goes to the new address and the old one.
 - `DELETE /v1/account/recovery-email` returns `200 {user}`. It needs a
   confirmation, removes the address, drops pending codes and password reset
-  links, and sends a notice to the removed address. An account with no
-  recovery email answers `404 no_recovery_email`.
+  links, and sends a notice to the removed address if it was verified. An
+  account with no recovery email answers `404 no_recovery_email`.
 - The three recovery email routes are only for accounts with a username, and
   an account that signs in by email answers `409 email_account`.
 - `POST /v1/account/email/change/request` with `{newEmail}` returns `202`. An

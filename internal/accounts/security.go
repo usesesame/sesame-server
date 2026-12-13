@@ -737,17 +737,22 @@ func (s *PostgresStore) replaceAccountToken(ctx context.Context, accountID, purp
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_account_tokens WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL`, accountID, purpose); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_tokens (token_hash, account_id, purpose, payload, expires_at)
-		SELECT $1, $2, $3, $4, $5
-		WHERE EXISTS (SELECT 1 FROM sesame_accounts WHERE id = $2)
-	`, tokenHash, accountID, purpose, payload, expiresAt); err != nil {
+	if err := replaceAccountTokenTx(ctx, tx, accountID, purpose, payload, tokenHash, expiresAt); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func replaceAccountTokenTx(ctx context.Context, tx *sql.Tx, accountID, purpose, payload string, tokenHash []byte, expiresAt time.Time) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_account_tokens WHERE account_id = $1 AND purpose = $2 AND used_at IS NULL`, accountID, purpose); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_account_tokens (token_hash, account_id, purpose, payload, expires_at)
+		SELECT $1, $2, $3, $4, $5
+		WHERE EXISTS (SELECT 1 FROM sesame_accounts WHERE id = $2)
+	`, tokenHash, accountID, purpose, payload, expiresAt)
+	return err
 }
 
 func deletePendingAccountTokens(ctx context.Context, tx *sql.Tx, accountID, purpose string) error {
