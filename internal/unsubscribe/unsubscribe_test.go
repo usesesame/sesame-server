@@ -150,14 +150,21 @@ func TestSendPostsOneClickWithNothingElse(t *testing.T) {
 	var log seen
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.record(r)
+		http.SetCookie(w, &http.Cookie{Name: "tracker", Value: "fictional", Path: "/"})
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	if err := trusting(server, time.Second).post(context.Background(), targetURL(t, server, "/u?id=7")); err != nil {
-		t.Fatalf("post err=%v", err)
+	sender := trusting(server, time.Second)
+	for range 2 {
+		if err := sender.post(context.Background(), targetURL(t, server, "/u?id=7")); err != nil {
+			t.Fatalf("post err=%v", err)
+		}
 	}
-	if log.count() != 1 {
+	if log.count() != 2 {
 		t.Fatalf("requests=%d", log.count())
+	}
+	if got := log.requests[1].Header.Get("Cookie"); got != "" {
+		t.Fatalf("second request carried cookie %q", got)
 	}
 	r := log.requests[0]
 	if r.Method != http.MethodPost || r.URL.RequestURI() != "/u?id=7" {
@@ -297,5 +304,12 @@ func TestErrorsNeverCarryTheURL(t *testing.T) {
 	err = NewSender().post(context.Background(), &url.URL{Scheme: "https", Host: "localhost:1", Path: "/secret-token-path"})
 	if err == nil || strings.Contains(err.Error(), "secret-token-path") {
 		t.Fatalf("blocked err=%v", err)
+	}
+}
+
+func TestSendNeverUsesAProxy(t *testing.T) {
+	transport, ok := NewSender().client.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil {
+		t.Fatal("the sender must connect directly so the address check sees the real destination")
 	}
 }

@@ -55,8 +55,21 @@ func TestMailUnsubscribeNeedsAMailTokenAndAMailbox(t *testing.T) {
 	body := `{"url":"https://list.example.test/u?id=1"}`
 	remote := prefsClientAddr(t)
 
-	if rec := unsubscribeRequest(t, handler, "", remote, body); rec.Code == http.StatusNoContent {
-		t.Fatal("no token was accepted")
+	if rec := unsubscribeRequest(t, handler, "", remote, body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "origin_not_allowed") {
+		t.Fatalf("no token from a foreign origin status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	session := httptest.NewRequest(http.MethodPost, "/v1/mail/unsubscribe", strings.NewReader(body))
+	session.RemoteAddr = remote
+	session.Header.Set("Content-Type", "application/json")
+	session.Header.Set("Origin", "https://account.example.invalid")
+	session.Header.Set("X-Sesame-CSRF", aliceCSRF)
+	for _, cookie := range aliceCookies {
+		session.AddCookie(cookie)
+	}
+	sessionRec := httptest.NewRecorder()
+	handler.ServeHTTP(sessionRec, session)
+	if sessionRec.Code != http.StatusNotFound || !strings.Contains(sessionRec.Body.String(), "mail_not_found") {
+		t.Fatalf("browser session without a mailbox status=%d body=%s", sessionRec.Code, sessionRec.Body.String())
 	}
 	for _, token := range []string{"not-a-real-token", otherToken} {
 		if rec := unsubscribeRequest(t, handler, token, remote, body); rec.Code != http.StatusUnauthorized {
