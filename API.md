@@ -761,8 +761,9 @@ is refused. It follows no redirect, gives up after 10 seconds and reads at most
 route takes a Mail bearer token or a browser session, answers
 `404 mail_not_found` without a mailbox, and allows 30 requests an hour for each
 account and 30 a minute for each client address, answering `429 too_many_attempts`
-past either limit. A server with Mail turned off answers
-`503 unsubscribe_unavailable`.
+past either limit. A server with Mail turned off has no such route and answers
+`404 not_found`, and `503 unsubscribe_unavailable` means Mail is on without the
+unsubscribe sender.
 
 When the sending, hard bounce or complaint limit pauses a mailbox's outgoing
 mail, the server queues one `statement-of-reasons` email to the account email
