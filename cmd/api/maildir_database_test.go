@@ -53,7 +53,7 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
-	svc, _, _, err := startMailDir(ctx, env, db, time.Now())
+	svc, _, _, _, err := startMailDir(ctx, env, db, time.Now())
 	if err != nil || svc == nil {
 		t.Fatalf("first start: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	}
 	clear()
 
-	if _, _, _, err := startMailDir(ctx, env, db, time.Now()); err != nil {
+	if _, _, _, _, err := startMailDir(ctx, env, db, time.Now()); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	claims, err := names.Open(ctx, db, startNameKey)
@@ -104,7 +104,7 @@ func TestStartingMailWithAnotherNameKeyKeepsTheAPIRunning(t *testing.T) {
 			return ""
 		}
 	}
-	svc, _, _, err := startMailDir(ctx, env, db, time.Now())
+	svc, _, _, _, err := startMailDir(ctx, env, db, time.Now())
 	if err != nil || svc == nil {
 		t.Fatalf("start with another name key: svc=%v err=%v, want Mail running", svc, err)
 	}
@@ -128,5 +128,75 @@ func TestStartingMailWithAnotherNameKeyKeepsTheAPIRunning(t *testing.T) {
 	}
 	if _, _, err := svc.ActivateMailbox(ctx, user.ID, "start-other"); !errors.Is(err, maildir.ErrNamesUnavailable) {
 		t.Fatalf("activate with another name key: %v, want ErrNamesUnavailable", err)
+	}
+}
+
+func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	ctx := context.Background()
+	db := store.DB()
+	clear := func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`) }
+	clear()
+	t.Cleanup(clear)
+	mailOn := func(key string) string {
+		switch key {
+		case "SESAME_MAIL_PRIMARY_DOMAIN":
+			return "start.example.test"
+		case "SESAME_MAIL_INTERNAL_SECRET":
+			return "fictional-secret-at-least-thirty-two-bytes-long"
+		case "SESAME_OIDC_SUBJECT_PEPPER":
+			return "fictional-pepper-at-least-sixteen-bytes"
+		case "SESAME_NAME_PEPPER":
+			return startNameKey
+		default:
+			return ""
+		}
+	}
+	mailOff := func(key string) string {
+		if key == "SESAME_NAME_PEPPER" {
+			return startNameKey
+		}
+		return ""
+	}
+	hash, err := accounts.HashPassword("fictional-start-pw-123456")
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	_, token, err := accounts.NewSessionToken()
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	user, err := store.Register(ctx, "start-mail-off@example.test", hash, token, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
+	})
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	svc, _, _, _, err := startMailDir(ctx, mailOn, db, time.Now())
+	if err != nil || svc == nil {
+		t.Fatalf("start with Mail on: %v", err)
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, user.ID, "start-offline"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	clear()
+
+	off, claims, _, _, err := startMailDir(ctx, mailOff, db, time.Now())
+	if err != nil || off != nil {
+		t.Fatalf("start with Mail off: svc=%v err=%v", off, err)
+	}
+	if !claims.Ready() {
+		t.Fatal("name claims stayed closed with Mail off")
+	}
+	if taken, err := claims.Taken(ctx, "start-offline"); err != nil || !taken {
+		t.Fatalf("a mailbox name after a start with Mail off: taken=%v err=%v", taken, err)
+	}
+	none, closed, _, _, err := startMailDir(ctx, func(string) string { return "" }, db, time.Now())
+	if err != nil || none != nil || closed.Ready() {
+		t.Fatalf("start with no name key: svc=%v ready=%v err=%v", none, closed.Ready(), err)
 	}
 }

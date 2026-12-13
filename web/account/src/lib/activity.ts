@@ -11,6 +11,9 @@ const titles: Record<string, string> = {
   password_changed: 'Changed the account password',
   password_set: 'Set an account password',
   password_recovered: 'Reset the password from an email link',
+  account_created: 'Created the account',
+  username_chosen: 'Chose a username',
+  recovery_code_replaced: 'Made a new recovery code',
   email_changed: 'Changed the account email',
   desktop_linked: 'Connected a desktop',
   desktop_renamed: 'Renamed a desktop',
@@ -38,7 +41,9 @@ function fallbackTitle(type: string) {
 export function describeActivity(event: Pick<AccountActivityEvent, 'type' | 'label' | 'metadata'>): ActivityDescription {
   const title = event.type === 'sign_in' && event.metadata?.method === 'passkey'
     ? 'Signed in with a passkey'
-    : titles[event.type] ?? fallbackTitle(event.type)
+    : event.type === 'password_recovered' && event.metadata?.method === 'recovery_code'
+      ? 'Reset the password with the recovery code'
+      : titles[event.type] ?? fallbackTitle(event.type)
   const label = event.label?.trim() ?? ''
   const release = event.metadata?.release?.trim()
   const detail = event.type.startsWith('download_') && release

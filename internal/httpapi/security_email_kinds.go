@@ -12,4 +12,6 @@ var SecurityEmailKinds = []string{
 	"security-sync-device-added",
 	"security-sync-device-removed",
 	"security-sync-vault-reset",
+	"security-recovery-code",
+	"security-username",
 }

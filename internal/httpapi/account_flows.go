@@ -208,7 +208,7 @@ func (a *api) requestPasswordRecovery(response http.ResponseWriter, request *htt
 		return
 	}
 	// Keyed by the target address; a 429 here would disclose recent activity for that address.
-	if known, _, isKnown := a.knownBrowserForAccount(request, email, time.Now()); isKnown {
+	if known, _, isKnown := a.knownBrowserForAccount(request, email, time.Now(), a.config.Accounts.FindByEmail); isKnown {
 		if !a.identityWithinBudget(request, "password-recovery-known-browser", known.budgetIdentity(), identityMailLimit, identityMailWindow) {
 			response.WriteHeader(http.StatusAccepted)
 			return
@@ -680,6 +680,21 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
 		return
 	}
+	security := map[string]any{
+		"activeSessions":          len(sessions),
+		"connectedDesktops":       len(devices),
+		"recentAuthenticationAt":  session.AuthenticatedAt,
+		"credentialSetupRequired": setupRequired,
+		"passwordSet":             passwordHash != "",
+	}
+	if codes, ok := a.config.Accounts.(accounts.UsernameStore); ok {
+		set, err := codes.HasRecoveryCode(request.Context(), user.ID)
+		if err != nil {
+			writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
+			return
+		}
+		security["recoveryCodeSet"] = set
+	}
 	payload := map[string]any{
 		"account":           user,
 		"access":            access,
@@ -693,13 +708,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"billing":        a.billingAvailable(),
 		},
 		"notificationCounts": map[string]int{"security": 0, "support": supportUnread, "product": 0},
-		"security": map[string]any{
-			"activeSessions":          len(sessions),
-			"connectedDesktops":       len(devices),
-			"recentAuthenticationAt":  session.AuthenticatedAt,
-			"credentialSetupRequired": setupRequired,
-			"passwordSet":             passwordHash != "",
-		},
+		"security":           security,
 	}
 	if mail, known := a.bootstrapMail(request.Context(), user.ID); known {
 		payload["mail"] = mail

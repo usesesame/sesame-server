@@ -38,10 +38,12 @@ status code cannot reveal whether an address holds an account or recent
 activity. When the limiter itself cannot be checked, the route answers
 `503 rate_limit_unavailable` with `Retry-After`.
 
-A successful sign-in sets the HttpOnly cookie `sesame_browser`, named
+A successful sign-in, username sign-up, recovery code reset or username
+choice sets the HttpOnly cookie `sesame_browser`, named
 `__Host-sesame_browser` on HTTPS without a session domain. It marks the
 browser as known for that account for 90 days, and a browser holds one at a
-time. A known browser skips the email's shared sign-in ceiling and gets its
+time. The cookie is bound to the sign-in name, the username or for an older
+account its email. A known browser skips that name's shared sign-in ceiling and gets its
 own budget of 10 guesses every five minutes instead. It also skips the shared
 password recovery budget, and the limit of 2 recovery emails an hour for each
 email and client address still applies. Someone who spends the shared budgets
@@ -181,7 +183,7 @@ body.
 - `GET /v1/auth/registration` returns
   `{mode:"closed"|"invite"|"public",enabled,requiresInvite,emailDeliveryAvailable}`.
 - `POST /v1/auth/work-challenge` with `{purpose}`, where `purpose` is
-  `register` or `abuse-report`, returns `{required:false}` when the check is
+  `register`, `username-check` or `abuse-report`, returns `{required:false}` when the check is
   off, or `{required:true,challenge,bits,expiresAt}`. The client finds a
   decimal `counter` with no leading zero so that SHA-256 of
   `challenge + "." + counter` starts with `bits` zero bits, then sends
@@ -190,9 +192,32 @@ body.
   reused or expired proof answers `400 work_required`. Issuing is limited to 30
   a minute per client and writes nothing to the database.
   `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set the
-  difficulty, 18 and 16 by default, and `0` turns the check off.
+  difficulty, 18 and 16 by default, and `0` turns the check off. The sign-up
+  setting also sets the difficulty of `username-check`.
+- `POST /v1/auth/username/check` with `{username,work?}` returns
+  `200 {available}`. A name that breaks the name rules or is reserved answers
+  `400 invalid_username` before any proof of work is spent. A name is taken
+  when any account, mailbox or Sesame address ever used it, including deleted
+  ones. The check is limited to 30 a minute per client and spends a proof of
+  work with the purpose `username-check` before it looks the name up. Without
+  a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
 - `POST /v1/auth/register` with
-  `{email,password,inviteCode?,work?}` returns `202`
+  `{username,password,inviteCode?,work?}` creates an account that signs in
+  with its username and has no email address. It returns
+  `201 {user,recoveryCode}` and a browser session. `recoveryCode` is 25
+  characters in five groups and is shown only in this response. The username
+  is 2 to 64 lowercase letters, digits, dots, dashes or underscores, starts and
+  ends with a letter or digit, and must not be reserved. A name that breaks
+  those rules answers `400 invalid_username`, a taken one answers
+  `409 username_taken`, and a body with both `username` and `email` answers
+  `400 invalid_registration`. In `invite` mode the request needs an invitation
+  code that is not bound to an email address and is unused, unexpired and not
+  revoked, and any other code answers `403 registration_not_eligible`. The
+  name, the account, the recovery code, the session and the invitation use
+  are written in one transaction, so a refused sign-up leaves the name free.
+  Without a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
+- `POST /v1/auth/register` with
+  `{email,password,inviteCode?,work?}` and no `username` returns `202`
   with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
   eligibility/invites transactionally. An address that already has an account,
   an invitation that was already used, an eligible new address, and an address
@@ -206,6 +231,13 @@ body.
   request ID and without the address, and the signed-in account then sees
   `verificationEmail.state` `none` in `GET /v1/account/bootstrap`. Registration
   does not create a browser session.
+- `POST /v1/auth/login` with `{username,password}` or `{email,password}`
+  returns `200 {user}` and a browser session. An account with a username signs
+  in only by its username, and an account without one only by its email, so
+  each account has one sign-in name and one set of budgets. A body with both
+  fields, an unknown name and a wrong password all answer
+  `401 invalid_credentials`, and an unknown name spends the same password
+  check as a wrong password.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -229,6 +261,32 @@ body.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
   linked desktop token is revoked with the old browser sessions.
+- `POST /v1/auth/recovery-code/confirm` with `{username,code,newPassword}`
+  returns `200 {user,recoveryCode,otherSessionsRevoked:true}` and a
+  replacement session. It sets the new password, signs out every browser
+  session, revokes every linked desktop, removes every passkey, and drops
+  pending email-change and recovery links, like a link recovery. The used code
+  stops working in the same transaction and `recoveryCode` is its
+  replacement, so two requests with one code cannot both succeed. Spaces,
+  dashes and case in the code are ignored, and `O`, `I` and `L` read as `0`,
+  `1` and `1`. An unknown username, a wrong code and another account's code
+  all answer `401 invalid_recovery_code`. A suspended account answers
+  `423 account_suspended` after a matching code and changes nothing. Guesses
+  are limited per client and username, like sign-in, before the code is
+  compared. The code is stored only as a SHA-256 hash, and a password change
+  does not replace it.
+- `POST /v1/account/username` with `{username}` gives an older account that
+  signs in by email a username. It returns `200 {user,recoveryCode}` and needs
+  a confirmation, described below. From then on the account signs in only with
+  its username, and its verified email stays for recovery. An account with a
+  mailbox gets its mailbox name, whatever it asks for. An account that already
+  has a username answers `409 username_already_set`, and one whose email is not
+  verified answers `403 email_verification_required`. The name rules and
+  answers are the same as at sign-up.
+- `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.
+  It needs a confirmation, described below, and the old code stops working at
+  once. `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and
+  never the code.
 - `POST /v1/account/email/change/request` with `{newEmail}` returns `202`. An
   account whose email is not verified, and every account with a username,
   receives `403 email_verification_required`.
@@ -325,9 +383,10 @@ and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
 
-An email change, the start of a passkey registration, passkey removal,
-desktop-link creation, synced vault deletion and setting a first password on
-an account that has a passkey need a confirmation instead, because a stolen
+An email change, choosing a username, a new recovery code, the start of a
+passkey registration, passkey removal, desktop-link creation, synced vault
+deletion and setting a first password on an account that has a passkey need a
+confirmation instead, because a stolen
 cookie from a fresh sign-in would otherwise be enough. Either reauthenticate
 route sets the confirmation on that session. It lasts five minutes and covers
 one of these changes, and the change uses it only after its own input checks,
@@ -365,10 +424,11 @@ refuses the sign-in instead of creating a session.
 
 ## Account state and deletion
 
-- `GET /v1/auth/me` returns the signed-in account id and email only.
+- `GET /v1/auth/me` returns `{user}` for the signed-in account.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired` and `passwordSet`, and
+  `security` object includes `credentialSetupRequired`, `passwordSet` and
+  `recoveryCodeSet`, and
   `capabilities.billing` is true only when the billing routes below exist.
   While the account's
   email is not verified it also carries

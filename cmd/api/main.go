@@ -282,11 +282,12 @@ func main() {
 		config.OIDC = oidcProvider
 		slog.Info("Sesame OIDC provider is on", "issuer", oidcProvider.Issuer())
 	}
-	mailDirService, mailInternalSecret, mailOrigin, mailDirErr := startMailDir(ctx, os.Getenv, store.DB(), time.Now().UTC())
+	mailDirService, nameClaims, mailInternalSecret, mailOrigin, mailDirErr := startMailDir(ctx, os.Getenv, store.DB(), time.Now().UTC())
 	if mailDirErr != nil {
 		slog.Error("Sesame API could not start the mail directory", "error", mailDirErr)
 		os.Exit(1)
 	}
+	config.Names = nameClaims
 	if mailDirService != nil {
 		config.MailDir = mailDirService
 		config.MailInternalSecret = mailInternalSecret

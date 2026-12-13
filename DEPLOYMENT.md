@@ -276,10 +276,12 @@ turn both on together.
   `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
   commas.
 - `SESAME_NAME_PEPPER` is at least 32 characters, and the API refuses to
-  start when Mail is on without it. The API keeps a keyed hash of every
-  name a mailbox or alias has used, so a deleted person's address is
-  never given to someone else. Never change it: with a different value the
-  API stops creating new names until the first value is back.
+  start when Mail is on without it. Username sign-up and choosing a username
+  need it whether Mail is on or off, and answer `503 names_unavailable`
+  without it. The API keeps a keyed hash of every username and every name a
+  mailbox or alias has used, so a deleted person's name is never given to
+  someone else. Never change it: with a different value the API stops
+  creating new names until the first value is back.
 - `SESAME_MAIL_INTERNAL_SECRET` is at least 32 characters. The mail engine
   sends the same value on every directory lookup and delivery hook call.
 - `SESAME_MAIL_ORIGIN` is the Mail web client's exact origin, and the API
@@ -803,7 +805,10 @@ Those are normal.
   their link cleared.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
-  the environment variable.
+  the environment variable. `adminctl invite` with no address prints a
+  one-time link for a username sign-up that lasts 24 hours, and
+  `adminctl invite <email>` prints one bound to that address for email
+  sign-up.
 - **Sync starts off.** The `cloud_sync_available` flag is false until you
   turn it on in the administration portal. The protocol has not had an
   independent security review, and a green deployment is not that review.

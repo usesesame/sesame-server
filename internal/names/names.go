@@ -71,6 +71,7 @@ func alphaNum(c byte) bool {
 
 type Claims struct {
 	key []byte
+	db  *sql.DB
 }
 
 func (c *Claims) Ready() bool {
@@ -114,6 +115,21 @@ func (c *Claims) Claim(ctx context.Context, tx *sql.Tx, raw string, now time.Tim
 	return nil
 }
 
+func (c *Claims) Taken(ctx context.Context, raw string) (bool, error) {
+	if !c.Ready() || c.db == nil {
+		return false, ErrUnavailable
+	}
+	name, err := Normalize(raw)
+	if err != nil {
+		return false, err
+	}
+	var taken bool
+	if err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_name_claims WHERE name_hash = $1)`, c.hash(name)).Scan(&taken); err != nil {
+		return false, fmt.Errorf("check name: %w", err)
+	}
+	return taken, nil
+}
+
 func Open(ctx context.Context, db *sql.DB, key string) (*Claims, error) {
 	if len(key) < MinKeyLength {
 		if key != "" {
@@ -121,7 +137,7 @@ func Open(ctx context.Context, db *sql.DB, key string) (*Claims, error) {
 		}
 		return &Claims{}, nil
 	}
-	claims := &Claims{key: []byte(key)}
+	claims := &Claims{key: []byte(key), db: db}
 	check := claims.keyCheck()
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO sesame_name_key_check (id, digest) VALUES (TRUE, $1)
@@ -149,9 +165,6 @@ func (c *Claims) Backfill(ctx context.Context, db *sql.DB, systemDomains []strin
 			domains = append(domains, trimmed)
 		}
 	}
-	if len(domains) == 0 {
-		return 0, nil
-	}
 	hashes, err := c.existingNameHashes(ctx, db, domains)
 	if err != nil {
 		return 0, err
@@ -173,10 +186,12 @@ func (c *Claims) Backfill(ctx context.Context, db *sql.DB, systemDomains []strin
 
 func (c *Claims) existingNameHashes(ctx context.Context, db *sql.DB, domains []string) ([][]byte, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT DISTINCT local_part FROM sesame_mail_aliases WHERE lower(domain) = ANY($1)
+		SELECT DISTINCT alias.local_part FROM sesame_mail_aliases AS alias
+		WHERE lower(alias.domain) = ANY($1) OR NOT EXISTS (
+			SELECT 1 FROM sesame_mail_custom_domains AS custom
+			WHERE custom.mailbox_id = alias.mailbox_id AND lower(custom.domain) = lower(alias.domain))
 		UNION
-		SELECT DISTINCT split_part(primary_address, '@', 1) FROM sesame_mail_mailboxes
-		WHERE lower(split_part(primary_address, '@', 2)) = ANY($1)`, domains)
+		SELECT DISTINCT split_part(primary_address, '@', 1) FROM sesame_mail_mailboxes`, domains)
 	if err != nil {
 		return nil, fmt.Errorf("list names to backfill: %w", err)
 	}

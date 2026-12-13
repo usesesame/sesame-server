@@ -1286,6 +1286,47 @@ func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
 	}
 }
 
+func TestBackfillWithoutMailDomainsRecordsSesameNamesOnly(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	owner := seedAccount(t, store, "names-offline", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "offline-box"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "offline-alias", "alias.example.test"); err != nil {
+		t.Fatalf("alias: %v", err)
+	}
+	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "offline.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.offline.example.test", domainClaim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "offline-own", "offline.example.test"); err != nil {
+		t.Fatalf("own domain alias: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
+		t.Fatalf("forget claims: %v", err)
+	}
+	added, err := claims.Backfill(ctx, store.DB(), nil, clock.Now())
+	if err != nil || added != 2 {
+		t.Fatalf("backfill with no Mail domains added %d, %v; want 2", added, err)
+	}
+	for name, want := range map[string]bool{"offline-box": true, "offline-alias": true, "offline-own": false} {
+		taken, err := claims.Taken(ctx, name)
+		if err != nil || taken != want {
+			t.Fatalf("%s taken = %v, %v; want %v", name, taken, err, want)
+		}
+	}
+}
+
 func TestClosedNameClaimsRefuseNewMailboxesOnly(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}

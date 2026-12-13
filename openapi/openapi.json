@@ -1741,6 +1741,42 @@
         "x-sesame-registration-pattern": "/v1/account/reauthenticate/passkey/finish"
       }
     },
+    "/v1/account/recovery-code": {
+      "post": {
+        "operationId": "postV1AccountRecoveryCode",
+        "summary": "POST replace recovery code",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "replaceRecoveryCode",
+        "x-sesame-registration-pattern": "/v1/account/recovery-code"
+      }
+    },
     "/v1/account/sessions": {
       "get": {
         "operationId": "getV1AccountSessions",
@@ -2189,6 +2225,42 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "removeAccountSyncVault",
         "x-sesame-registration-pattern": "/v1/account/sync-vault"
+      }
+    },
+    "/v1/account/username": {
+      "post": {
+        "operationId": "postV1AccountUsername",
+        "summary": "POST choose username",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "chooseUsername",
+        "x-sesame-registration-pattern": "/v1/account/username"
       }
     },
     "/v1/admin/admins": {
@@ -4144,7 +4216,7 @@
               "minLength": 1,
               "maxLength": 254
             },
-            "description": "The full email address or account id of one account."
+            "description": "The username, full email address or account id of one account."
           }
         ],
         "responses": {
@@ -5368,6 +5440,41 @@
         "x-sesame-registration-pattern": "/v1/auth/password/recovery/request"
       }
     },
+    "/v1/auth/recovery-code/confirm": {
+      "post": {
+        "operationId": "postV1AuthRecoveryCodeConfirm",
+        "summary": "POST confirm recovery code",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "confirmRecoveryCode",
+        "x-sesame-registration-pattern": "/v1/auth/recovery-code/confirm"
+      }
+    },
     "/v1/auth/register": {
       "post": {
         "operationId": "postV1AuthRegister",
@@ -5431,6 +5538,41 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "registrationStatus",
         "x-sesame-registration-pattern": "/v1/auth/registration"
+      }
+    },
+    "/v1/auth/username/check": {
+      "post": {
+        "operationId": "postV1AuthUsernameCheck",
+        "summary": "POST check username",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "checkUsername",
+        "x-sesame-registration-pattern": "/v1/auth/username/check"
       }
     },
     "/v1/auth/work-challenge": {
@@ -7964,5 +8106,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 198
+  "x-sesame-operation-count": 202
 }

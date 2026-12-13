@@ -808,8 +808,8 @@ func insertSessionTx(ctx context.Context, tx *sql.Tx, accountID string, tokenHas
 
 func userByIDTx(ctx context.Context, tx *sql.Tx, accountID string) (User, error) {
 	var user User
-	err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE id = $1`, accountID).
-		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE id = $1`, accountID).
+		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

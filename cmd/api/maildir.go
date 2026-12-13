@@ -14,27 +14,31 @@ import (
 	"usesesame.app/backend/internal/names"
 )
 
-func startMailDir(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time) (*maildir.Service, string, string, error) {
+func startMailDir(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time) (*maildir.Service, *names.Claims, string, string, error) {
 	claims := &names.Claims{}
 	if db != nil {
 		opened, err := names.Open(ctx, db, strings.TrimSpace(getenv("SESAME_NAME_PEPPER")))
 		if err != nil {
-			return nil, "", "", fmt.Errorf("check SESAME_NAME_PEPPER against the database: %w", err)
+			return nil, claims, "", "", fmt.Errorf("check SESAME_NAME_PEPPER against the database: %w", err)
 		}
 		claims = opened
 	}
 	svc, secret, origin, err := mailDirFromEnvironment(getenv, db, claims)
-	if err != nil || svc == nil || !claims.Ready() {
-		return svc, secret, origin, err
+	if err != nil || db == nil || !claims.Ready() {
+		return svc, claims, secret, origin, err
 	}
-	added, err := claims.Backfill(ctx, db, svc.SystemDomains(), now)
+	var systemDomains []string
+	if svc != nil {
+		systemDomains = svc.SystemDomains()
+	}
+	added, err := claims.Backfill(ctx, db, systemDomains, now)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("record existing mail names: %w", err)
+		return nil, claims, "", "", fmt.Errorf("record existing mail names: %w", err)
 	}
 	if added > 0 {
 		slog.Info("Sesame recorded existing mail names", "count", added)
 	}
-	return svc, secret, origin, nil
+	return svc, claims, secret, origin, nil
 }
 
 func mailDirFromEnvironment(getenv func(string) string, db *sql.DB, claims *names.Claims) (*maildir.Service, string, string, error) {

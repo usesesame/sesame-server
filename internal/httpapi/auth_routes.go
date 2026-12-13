@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
@@ -19,6 +20,7 @@ const (
 )
 
 type authRequest struct {
+	Username            string          `json:"username,omitempty"`
 	Email               string          `json:"email"`
 	Password            string          `json:"password"`
 	InviteCode          string          `json:"inviteCode,omitempty"`
@@ -76,6 +78,10 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 	}
 	input, ok := decodeAuthRequest(response, request)
 	if !ok {
+		return
+	}
+	if input.Username != "" {
+		a.registerUsername(response, request, input, registrationMode)
 		return
 	}
 	email, valid := normalizedEmail(input.Email)
@@ -142,26 +148,26 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 	if !ok {
 		return
 	}
-	email, valid := normalizedEmail(input.Email)
+	signInName, find, refusal, valid := a.loginTarget(input)
 	if !valid || len(input.Password) == 0 {
-		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
+		writeError(response, http.StatusUnauthorized, "invalid_credentials", refusal)
 		return
 	}
 	// The budget is spent for an unregistered address too, so a refusal says nothing about whether the account exists.
-	if !a.allowIdentityFromClient(response, request, "login-client", email, identityGuessLimit, identityGuessWindow) {
+	if !a.allowIdentityFromClient(response, request, "login-client", signInName, identityGuessLimit, identityGuessWindow) {
 		return
 	}
-	known, lookup, isKnown := a.knownBrowserForAccount(request, email, time.Now())
+	known, lookup, isKnown := a.knownBrowserForAccount(request, signInName, time.Now(), find)
 	if isKnown {
 		if !a.allowIdentity(response, request, "login-known-browser", known.budgetIdentity(), identityGuessLimit, identityGuessWindow) {
 			return
 		}
-	} else if !a.allowIdentity(response, request, "login", email, identityCeilingLimit, identityCeilingWindow) {
+	} else if !a.allowIdentity(response, request, "login", signInName, identityCeilingLimit, identityCeilingWindow) {
 		return
 	}
 	if lookup == nil {
-		user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
-		lookup = &emailAccountLookup{user: user, passwordHash: passwordHash, err: err}
+		user, passwordHash, err := find(request.Context(), signInName)
+		lookup = &accountLookup{user: user, passwordHash: passwordHash, err: err}
 	}
 	user, passwordHash, err := lookup.user, lookup.passwordHash, lookup.err
 	if err != nil && !errors.Is(err, accounts.ErrNotFound) {
@@ -172,7 +178,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		if !spendDummyPassword(response, request) {
 			return
 		}
-		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
+		writeError(response, http.StatusUnauthorized, "invalid_credentials", refusal)
 		return
 	}
 	matched, decided := checkPassword(response, request, passwordHash, input.Password)
@@ -180,7 +186,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if !matched {
-		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
+		writeError(response, http.StatusUnauthorized, "invalid_credentials", refusal)
 		return
 	}
 	if user.Suspended {
@@ -197,7 +203,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		err = a.config.Accounts.CreateSession(request.Context(), user.ID, user.SecurityGeneration, tokenHash, time.Now().Add(a.config.SessionDuration))
 	}
 	if errors.Is(err, accounts.ErrSecurityStateChanged) {
-		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
+		writeError(response, http.StatusUnauthorized, "invalid_credentials", refusal)
 		return
 	}
 	if err != nil {
@@ -209,6 +215,20 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 	a.recordAccountEvent(request.Context(), user.ID, "sign_in", browserLabel(request), nil)
 	a.sendSecurityNotification(request.Context(), user, "security-sign-in", "New Sesame account sign-in", "Someone signed in to your Sesame website account from "+browserLabel(request)+".")
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})
+}
+
+func (a *api) loginTarget(input authRequest) (string, accountFinder, string, bool) {
+	if input.Username == "" {
+		email, valid := normalizedEmail(input.Email)
+		return email, a.config.Accounts.FindByEmail, "Email or password is incorrect.", valid
+	}
+	const refusal = "Username or password is incorrect."
+	store, ok := a.config.Accounts.(accounts.UsernameStore)
+	name := strings.ToLower(strings.TrimSpace(input.Username))
+	if !ok || input.Email != "" || name == "" || len(name) > 64 {
+		return "", nil, refusal, false
+	}
+	return name, store.FindByUsername, refusal, true
 }
 
 func (a *api) logout(response http.ResponseWriter, request *http.Request) {

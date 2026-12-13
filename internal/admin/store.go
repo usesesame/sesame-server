@@ -625,9 +625,9 @@ func (s *Store) SetBeta(ctx context.Context, actor Account, accountID string, en
 }
 
 func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email string, expiresAt time.Time, ipHash string) (string, error) {
-	email = normalizeEmail(email)
-	if email == "" {
-		return "", errors.New("an invitation needs the email address it is bound to")
+	var boundTo any
+	if normalized := normalizeEmail(email); normalized != "" {
+		boundTo = normalized
 	}
 	token, tokenHash, err := NewToken()
 	if err != nil {
@@ -636,12 +636,13 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 	detail := map[string]any{
 		"maxUses":   1,
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339),
+		"bound":     boundTo != nil,
 	}
 	err = s.mutate(ctx, actor, "user.invite.create", "invite", fmt.Sprintf("%x", tokenHash), ipHash, detail, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO sesame_beta_invites (code_hash, email, max_uses, expires_at)
 			VALUES ($1, $2, 1, $3)
-		`, tokenHash, email, expiresAt)
+		`, tokenHash, boundTo, expiresAt)
 		return err
 	})
 	if err != nil {
