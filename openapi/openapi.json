@@ -1252,6 +1252,40 @@
         "x-sesame-registration-pattern": "/v1/account/email/change/request"
       }
     },
+    "/v1/account/notices": {
+      "get": {
+        "operationId": "getV1AccountNotices",
+        "summary": "GET list account notices",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "listAccountNotices",
+        "x-sesame-registration-pattern": "/v1/account/notices"
+      }
+    },
     "/v1/account/notifications": {
       "get": {
         "operationId": "getV1AccountNotifications",
@@ -1775,6 +1809,112 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "replaceRecoveryCode",
         "x-sesame-registration-pattern": "/v1/account/recovery-code"
+      }
+    },
+    "/v1/account/recovery-email": {
+      "post": {
+        "operationId": "postV1AccountRecoveryEmail",
+        "summary": "POST start recovery email",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "startRecoveryEmail",
+        "x-sesame-registration-pattern": "/v1/account/recovery-email"
+      },
+      "delete": {
+        "operationId": "deleteV1AccountRecoveryEmail",
+        "summary": "DELETE remove recovery email",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "removeRecoveryEmail",
+        "x-sesame-registration-pattern": "/v1/account/recovery-email"
+      }
+    },
+    "/v1/account/recovery-email/confirm": {
+      "post": {
+        "operationId": "postV1AccountRecoveryEmailConfirm",
+        "summary": "POST confirm recovery email",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "confirmRecoveryEmail",
+        "x-sesame-registration-pattern": "/v1/account/recovery-email/confirm"
       }
     },
     "/v1/account/sessions": {
@@ -8106,5 +8246,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 202
+  "x-sesame-operation-count": 206
 }

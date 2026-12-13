@@ -75,6 +75,15 @@ func (a *api) registerUsername(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusBadRequest, "invalid_registration", "Use a password of 12 to 1024 characters.")
 		return
 	}
+	recoveryEmail := ""
+	if strings.TrimSpace(input.RecoveryEmail) != "" {
+		email, valid := normalizedEmail(input.RecoveryEmail)
+		if !valid {
+			writeError(response, http.StatusBadRequest, "invalid_email", "Enter a valid recovery email address, or leave it empty.")
+			return
+		}
+		recoveryEmail = email
+	}
 	if !a.spendWorkProof(response, request, "register", input.Work) {
 		return
 	}
@@ -121,7 +130,15 @@ func (a *api) registerUsername(response http.ResponseWriter, request *http.Reque
 	a.setSessionCookie(response, token)
 	a.rememberBrowser(response, user, now)
 	a.recordAccountEvent(request.Context(), user.ID, "account_created", browserLabel(request), nil)
-	writeJSON(response, http.StatusCreated, map[string]any{"user": user, "recoveryCode": code})
+	body := map[string]any{"user": user, "recoveryCode": code}
+	if recoveryEmail != "" {
+		sent := false
+		if contacts, ok := a.config.Accounts.(accounts.ContactStore); ok && a.config.EmailSender != nil {
+			sent, _ = a.sendRecoveryEmailCode(request, contacts, user, recoveryEmail)
+		}
+		body["recoveryEmailSent"] = sent
+	}
+	writeJSON(response, http.StatusCreated, body)
 }
 
 func (a *api) checkUsername(response http.ResponseWriter, request *http.Request) {
@@ -192,7 +209,7 @@ func (a *api) confirmRecoveryCode(response http.ResponseWriter, request *http.Re
 		return
 	}
 	if user.Suspended {
-		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended. Contact support if you think this is a mistake.")
+		a.writeAccountSuspended(response, request, user.ID)
 		return
 	}
 	passwordHash, err := hashPassword(response, request, input.NewPassword)

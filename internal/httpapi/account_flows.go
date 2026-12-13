@@ -35,6 +35,8 @@ type TransactionalEmailSender interface {
 type AccountEmail struct {
 	Kind             string
 	To               string
+	AccountID        string
+	CopyTo           string
 	ActionURL        string
 	ExpiresAt        time.Time
 	Subject          string
@@ -53,7 +55,8 @@ type verificationRequest struct {
 }
 
 type recoveryRequest struct {
-	Email string `json:"email"`
+	Email    string `json:"email"`
+	Username string `json:"username,omitempty"`
 }
 
 type recoveryConfirmRequest struct {
@@ -195,6 +198,10 @@ func (a *api) requestPasswordRecovery(response http.ResponseWriter, request *htt
 	}
 	var input recoveryRequest
 	if !decodeJSONBodyWith(response, request, &input, "invalid_request", "Recovery details could not be read.") {
+		return
+	}
+	if input.Username != "" {
+		a.requestPasswordRecoveryByName(response, request, input)
 		return
 	}
 	email, valid := normalizedEmail(input.Email)
@@ -364,6 +371,10 @@ func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
+	if user.Username != "" {
+		writeError(response, http.StatusConflict, "username_account", "This account signs in with a username. Change its recovery email instead.")
+		return
+	}
 	if a.config.EmailSender == nil {
 		writeError(response, http.StatusServiceUnavailable, "email_delivery_unavailable", "Account email is temporarily unavailable.")
 		return
@@ -458,10 +469,11 @@ func (a *api) confirmEmailChange(response http.ResponseWriter, request *http.Req
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), result.User.ID, "email_changed", "Sesame account", nil)
-	a.sendSecurityNotification(request.Context(), result.User, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
-	if result.PreviousEmail != "" && result.PreviousEmail != result.User.Email {
-		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were signed out and every passkey on the account was removed.")
+	previousEmail := ""
+	if !strings.EqualFold(result.PreviousEmail, result.User.Email) {
+		previousEmail = result.PreviousEmail
 	}
+	a.sendSecurityNotice(request.Context(), result.User, previousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": result.User, "otherSessionsRevoked": true})
 }
 

@@ -203,9 +203,13 @@ body.
   work with the purpose `username-check` before it looks the name up. Without
   a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
 - `POST /v1/auth/register` with
-  `{username,password,inviteCode?,work?}` creates an account that signs in
-  with its username and has no email address. It returns
-  `201 {user,recoveryCode}` and a browser session. `recoveryCode` is 25
+  `{username,password,recoveryEmail?,inviteCode?,work?}` creates an account
+  that signs in with its username and has no email address. It returns
+  `201 {user,recoveryCode}` and a browser session. With `recoveryEmail` the
+  response adds `recoveryEmailSent`, and the address gets a code that the new
+  session confirms with `POST /v1/account/recovery-email/confirm`, described
+  below. A `recoveryEmail` that is not an address answers `400 invalid_email`
+  and creates nothing. `recoveryCode` is 25
   characters in five groups and is shown only in this response. The username
   is 2 to 64 lowercase letters, digits, dots, dashes or underscores, starts and
   ends with a letter or digit, and must not be reserved. A name that breaks
@@ -238,7 +242,11 @@ body.
   each account has one sign-in name and one set of budgets. A body with both
   fields, an unknown name and a wrong password all answer
   `401 invalid_credentials`, and an unknown name spends the same password
-  check as a wrong password.
+  check as a wrong password. A suspended account answers
+  `423 account_suspended` only after the right password or passkey, and the
+  body adds `statement`, the latest statement of reasons sent since the
+  suspension, as `{id,kind,subject,body,createdAt}`. A wrong password answers
+  `401` with no statement.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -259,6 +267,11 @@ body.
   `400 invalid_verification`.
 - `POST /v1/auth/password/recovery/request` with `{email}` returns `202`. Missing,
   malformed, and known emails receive the same response shape.
+  With `{username}` it mails a reset link to the account's verified recovery
+  email. An unknown name, an account with no verified recovery email and a
+  suspended account get the same `202` and no link. Requests are limited per
+  username and per username and client, and a known browser of the account
+  keeps its own budget.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
   linked desktop token is revoked with the old browser sessions.
@@ -272,7 +285,8 @@ body.
   dashes and case in the code are ignored, and `O`, `I` and `L` read as `0`,
   `1` and `1`. An unknown username, a wrong code and another account's code
   all answer `401 invalid_recovery_code`. A suspended account answers
-  `423 account_suspended` after a matching code and changes nothing. Guesses
+  `423 account_suspended` after a matching code and changes nothing, with the
+  account's current statement of reasons as described under sign-in. Guesses
   are limited per client and username, like sign-in, before the code is
   compared, and a known browser of the account keeps its own budget. The code is stored only as a SHA-256 hash, and a password change
   does not replace it.
@@ -288,9 +302,30 @@ body.
   It needs a confirmation, described below, and the old code stops working at
   once. `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and
   never the code.
+- `POST /v1/account/recovery-email` with `{email}` returns
+  `202 {expiresInSeconds}` and mails a 6-digit code to that address. It needs
+  a confirmation, described below. The code lasts 30 minutes, belongs to the
+  account, the address and the account's security generation, and is stored
+  only as a SHA-256 hash. Codes are limited to 5 an hour per address and per
+  account, and past that the route answers `429 rate_limited`. A new request
+  replaces the pending code.
+- `POST /v1/account/recovery-email/confirm` with `{code}` returns `200 {user}`
+  and sets the address as the verified recovery email. A wrong, used, expired
+  or another account's code, or one from before a security change, answers
+  `400 invalid_code`, and the fifth wrong code ends the pending one. An
+  address another account signs in with or has verified answers
+  `409 email_unavailable`. It drops pending password reset links, and the
+  account notices, described below, go to the new address and the old one.
+- `DELETE /v1/account/recovery-email` returns `200 {user}`. It needs a
+  confirmation, removes the address, drops pending codes and password reset
+  links, and sends a notice to the removed address. An account with no
+  recovery email answers `404 no_recovery_email`.
+- The three recovery email routes are only for accounts with a username, and
+  an account that signs in by email answers `409 email_account`.
 - `POST /v1/account/email/change/request` with `{newEmail}` returns `202`. An
-  account whose email is not verified, and every account with a username,
-  receives `403 email_verification_required`.
+  account whose email is not verified receives
+  `403 email_verification_required`, and an account with a username receives
+  `409 username_account` because it changes its recovery email instead.
 - `POST /v1/account/email/change/confirm` with `{token}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session.
 
@@ -335,7 +370,7 @@ change both remove every passkey on the account in that transaction, including
 one added while the link was pending. A passkey-only account signs in with the
 new password after a reset, and after an email change its account summary
 reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
-queues a security notice to the previous address. Recovery also revokes every
+sends the security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of
 when it was created. Credentials an attacker attached to an unverified account
@@ -445,6 +480,17 @@ refuses the sign-in instead of creating a session.
   is `none`.
 - `GET /v1/account/activity` returns `{events:[...]}`, the account's own 50 most
   recent security events.
+- `GET /v1/account/notices` returns `{notices:[{id,kind,subject,body,createdAt}]}`,
+  the account's own 100 newest notices, newest first. A notice is every
+  security email, a billing withdrawal or refund confirmation, an abuse
+  warning and a statement of reasons. Each one is saved in the same
+  transaction that queues its emails, and it is sent once to every address of
+  the account. An account that signs in by email uses its sign-in address, an
+  account with a username uses its verified recovery email, and an account
+  with a mailbox also uses its mailbox address. A notice is saved even when
+  the account has no address, so an account without email still reads it
+  here. A server without SMTP sends and saves no notices. Notices are deleted
+  with the account.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
   `PATCH` the same path with `{betaReleases,supportReplies,productAnnouncements}`
   returns `204`. `supportReplies` defaults to on for every account and can be

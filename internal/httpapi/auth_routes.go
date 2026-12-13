@@ -21,6 +21,7 @@ const (
 
 type authRequest struct {
 	Username            string          `json:"username,omitempty"`
+	RecoveryEmail       string          `json:"recoveryEmail,omitempty"`
 	Email               string          `json:"email"`
 	Password            string          `json:"password"`
 	InviteCode          string          `json:"inviteCode,omitempty"`
@@ -190,7 +191,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if user.Suspended {
-		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended. Contact support if you think this is a mistake.")
+		a.writeAccountSuspended(response, request, user.ID)
 		return
 	}
 	if accounts.NeedsRehash(passwordHash) {
@@ -485,16 +486,16 @@ func (a *api) recordAccountEvent(ctx context.Context, accountID, eventType, labe
 }
 
 func (a *api) sendSecurityNotification(ctx context.Context, user accounts.User, kind, subject, body string) {
-	a.sendSecurityEmail(ctx, user.Email, kind, subject, body)
+	a.sendSecurityNotice(ctx, user, "", kind, subject, body)
 }
 
-func (a *api) sendSecurityEmail(ctx context.Context, to, kind, subject, body string) {
-	if a.config.EmailSender == nil || to == "" {
+func (a *api) sendSecurityNotice(ctx context.Context, user accounts.User, copyTo, kind, subject, body string) {
+	if a.config.EmailSender == nil || user.ID == "" {
 		return
 	}
 	// Mandatory; contains no action link, token, vault identifier, or raw network address.
 	if err := a.config.EmailSender.SendAccountEmail(ctx, AccountEmail{
-		Kind: kind, To: to, Subject: subject, Body: body,
+		Kind: kind, To: user.Email, AccountID: user.ID, CopyTo: copyTo, Subject: subject, Body: body,
 		ExpiresAt: time.Now().UTC().Add(7 * 24 * time.Hour),
 	}); err != nil {
 		requestLog(ctx).Warn("Sesame security notification could not be sent", "kind", kind)

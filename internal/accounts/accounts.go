@@ -655,6 +655,11 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		DELETE FROM sesame_desktop_update_tickets WHERE expires_at <= NOW();
 		DELETE FROM sesame_beta_invites WHERE expires_at <= NOW() OR revoked_at IS NOT NULL;
 		DELETE FROM sesame_account_events WHERE expires_at <= NOW();
+		DELETE FROM sesame_account_notices AS notice
+		WHERE notice.created_at <= NOW() - INTERVAL '180 days'
+		  AND NOT (notice.kind = 'statement-of-reasons' AND EXISTS (
+		    SELECT 1 FROM sesame_accounts AS account WHERE account.id = notice.account_id AND account.suspended_at IS NOT NULL));
+		DELETE FROM sesame_contact_codes WHERE expires_at <= NOW();
 		DELETE FROM sesame_rate_limits WHERE updated_at <= NOW() - INTERVAL '1 day';
 		DELETE FROM sesame_admin_sessions WHERE expires_at <= NOW();
 		DELETE FROM sesame_admin_setup_tokens

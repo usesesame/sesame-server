@@ -189,7 +189,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, "account_suspend", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "account_suspend", reason, input.Source, input.Details)
 				if !okNotice {
 					return
 				}
@@ -216,7 +216,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, "mail_outbound_pause", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "mail_outbound_pause", reason, input.Source, input.Details)
 				if !okNotice {
 					return
 				}
@@ -244,7 +244,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				return
 			}
 			if err := a.config.Admin.WarnUser(request.Context(), actor, accountID, input.Reason, a.adminIPHash(request), func(tx *sql.Tx, email string) error {
-				return sender.SendAccountEmailTx(request.Context(), tx, abuseWarningEmail(email, input.Reason, a.config.WebBaseURL))
+				return sender.SendAccountEmailTx(request.Context(), tx, noticeFor(accountID, abuseWarningEmail(email, input.Reason, a.config.WebBaseURL)))
 			}); err != nil {
 				adminStoreError(response, err)
 				return
@@ -282,7 +282,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 
 var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
 
-func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
+func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
 	source := strings.TrimSpace(rawSource)
 	if !statementSources[source] {
 		writeError(response, http.StatusBadRequest, "invalid_statement_source", "Choose whether this decision came from a notice or from Sesame's own review.")
@@ -316,7 +316,7 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		return adminstore.RestrictionNotice{}, false
 	}
 	notice.Send = func(tx *sql.Tx, email string) error {
-		return sender.SendAccountEmailTx(request.Context(), tx, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
+		return sender.SendAccountEmailTx(request.Context(), tx, noticeFor(accountID, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL)))
 	}
 	return notice, true
 }

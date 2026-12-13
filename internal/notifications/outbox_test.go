@@ -508,10 +508,10 @@ func TestOutboxEmailSenderSkipsMessagesWithNoRecipient(t *testing.T) {
 	ctx := context.Background()
 	for _, to := range []string{"", "   "} {
 		message := httpapi.AccountEmail{
-			Kind:    "security-password-changed",
+			Kind:    "support-reply",
 			To:      to,
-			Subject: "Your Sesame account password changed",
-			Body:    "Your password was changed.",
+			Subject: "Fictional support reply",
+			Body:    "Fictional reply body.",
 		}
 		if err := sender.SendAccountEmail(ctx, message); err != nil {
 			t.Fatalf("send to %q: %v", to, err)

@@ -14,6 +14,8 @@ const titles: Record<string, string> = {
   account_created: 'Created the account',
   username_chosen: 'Chose a username',
   recovery_code_replaced: 'Made a new recovery code',
+  recovery_email_set: 'Set a recovery email',
+  recovery_email_removed: 'Removed the recovery email',
   email_changed: 'Changed the account email',
   desktop_linked: 'Connected a desktop',
   desktop_renamed: 'Renamed a desktop',

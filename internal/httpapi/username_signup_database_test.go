@@ -35,7 +35,7 @@ func newUsernameEnv(t *testing.T, mode string, workBits int, withNames bool) *pr
 	env := &preHijackEnv{
 		store:    store,
 		db:       store.DB(),
-		emails:   &preHijackEmails{links: map[string]string{}, bodies: map[string]string{}},
+		emails:   &preHijackEmails{links: map[string]string{}, bodies: map[string]string{}, db: store.DB()},
 		ipPrefix: fmt.Sprintf("10.%d.%d.", byte(seed>>20), byte(seed>>4)),
 	}
 	env.handler = New(Config{

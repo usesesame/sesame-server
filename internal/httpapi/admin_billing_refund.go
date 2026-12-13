@@ -198,13 +198,13 @@ func (a *api) recordAdminRefund(ctx context.Context, actor adminstore.Account, a
 		if err := accounts.RecordAccountEventOn(ctx, tx, accounts.AccountEvent{AccountID: accountID, Type: "billing_refunded", Label: "Sesame Sync"}); err != nil {
 			return err
 		}
-		message = refundEmail(email, refund, kept)
-		if !transactional || email == "" {
+		message = noticeFor(accountID, refundEmail(email, refund, kept))
+		if !transactional {
 			return nil
 		}
 		return sender.SendAccountEmailTx(ctx, tx, message)
 	})
-	if err == nil && refund.Recorded && !transactional && a.config.EmailSender != nil && email != "" {
+	if err == nil && refund.Recorded && !transactional && a.config.EmailSender != nil {
 		if err := a.config.EmailSender.SendAccountEmail(ctx, message); err != nil {
 			requestLog(ctx).Warn("Sesame billing could not send the refund email", "count", 1)
 		}

@@ -326,13 +326,13 @@ func (a *api) recordWithdrawal(ctx context.Context, user accounts.User) (billing
 				return err
 			}
 		}
-		if transactional && user.Email != "" {
-			return sender.SendAccountEmailTx(ctx, tx, withdrawalEmail(user.Email, withdrawal))
+		if transactional {
+			return sender.SendAccountEmailTx(ctx, tx, noticeFor(user.ID, withdrawalEmail(user.Email, withdrawal)))
 		}
 		return nil
 	})
-	if err == nil && withdrawal.Recorded && !transactional && a.config.EmailSender != nil && user.Email != "" {
-		if err := a.config.EmailSender.SendAccountEmail(ctx, withdrawalEmail(user.Email, withdrawal)); err != nil {
+	if err == nil && withdrawal.Recorded && !transactional && a.config.EmailSender != nil {
+		if err := a.config.EmailSender.SendAccountEmail(ctx, noticeFor(user.ID, withdrawalEmail(user.Email, withdrawal))); err != nil {
 			requestLog(ctx).Warn("Sesame billing could not send the withdrawal confirmation", "count", 1)
 		}
 	}
