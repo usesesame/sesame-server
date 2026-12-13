@@ -306,8 +306,8 @@ body.
   `202 {expiresInSeconds}` and mails a 6-digit code to that address. It needs
   a confirmation, described below. The code lasts 30 minutes, belongs to the
   account, the address and the account's security generation. The pending
-  code is kept as a SHA-256 hash, and the queued email holds the code,
-  encrypted like every outbox message, until the outbox purge. Codes are
+  code is kept as a SHA-256 hash, and the queued email holds the code in
+  plain text until the outbox purge. Codes are
   limited to 5 an hour per account and per address, and past that the route
   answers `429 rate_limited`. A new request replaces the pending code.
 - `POST /v1/account/recovery-email/confirm` with `{code}` returns `200 {user}`

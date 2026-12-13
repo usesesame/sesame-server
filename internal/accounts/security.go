@@ -461,24 +461,30 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 }
 
 func (s *PostgresStore) CreatePasswordRecovery(ctx context.Context, email string, tokenHash []byte, expiresAt time.Time) (User, bool, error) {
-	var user User
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND suspended_at IS NULL`, email).
-		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
-	if errors.Is(err, sql.ErrNoRows) {
-		throwawayID, idErr := newID()
-		if idErr != nil {
-			return User{}, false, idErr
-		}
-		if err := s.replaceAccountToken(ctx, throwawayID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
-			return User{}, false, err
-		}
-		return User{Email: email}, false, nil
-	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, false, err
 	}
-	if err := s.replaceAccountToken(ctx, user.ID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
+	defer tx.Rollback()
+	var user User
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND suspended_at IS NULL FOR NO KEY UPDATE`, email).
+		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	found := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		if user.ID, err = newID(); err != nil {
+			return User{}, false, err
+		}
+	} else if err != nil {
 		return User{}, false, err
+	}
+	if err := replaceAccountTokenTx(ctx, tx, user.ID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
+		return User{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, false, err
+	}
+	if !found {
+		return User{Email: email}, false, nil
 	}
 	return user, true, nil
 }

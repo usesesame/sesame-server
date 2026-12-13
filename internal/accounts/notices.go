@@ -324,7 +324,6 @@ func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, u
 	`, username).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	found := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
-		user = User{}
 		if user.ID, err = newID(); err != nil {
 			return User{}, false, err
 		}
