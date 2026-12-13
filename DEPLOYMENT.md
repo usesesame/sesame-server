@@ -276,10 +276,10 @@ turn both on together.
   `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
   commas.
 - `SESAME_NAME_PEPPER` is at least 32 characters, and the API refuses to
-  start when Mail is on without it. The API keeps a keyed hash of every name a mailbox or alias has
-  used, so a deleted person's address is never given to someone else. Never
-  change it: with a different value the API stops creating new names until
-  the first value is back.
+  start when Mail is on without it. The API keeps a keyed hash of every
+  name a mailbox or alias has used, so a deleted person's address is
+  never given to someone else. Never change it: with a different value the
+  API stops creating new names until the first value is back.
 - `SESAME_MAIL_INTERNAL_SECRET` is at least 32 characters. The mail engine
   sends the same value on every directory lookup and delivery hook call.
 - `SESAME_MAIL_ORIGIN` is the Mail web client's exact origin, and the API
