@@ -352,3 +352,4 @@ code, dd, td small { overflow-wrap: anywhere; }
 .project-chart summary { color: var(--text-muted); cursor: pointer; }
 .project-chart table { margin-top: var(--space-2); }
 .project-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
+.invite-note { margin: 8px 0 0; color: var(--text-muted); font-size: var(--type-2); }

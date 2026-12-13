@@ -1,7 +1,7 @@
 export type Role = 'super' | 'support' | 'ops' | 'billing' | 'readonly'
 export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'support:manage' | 'support:read' | 'diagnostics:read'
 export type AdminAccount = { id: string; email: string; role: Role; mfaVerified: boolean; suspended: boolean; createdAt: string; lastLoginAt?: string; permissions: Permission[] }
-export type User = { id: string; email: string; emailVerified: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
+export type User = { id: string; username?: string; email: string; emailVerified: boolean; ready: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
 export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string }
 export type SyncLicence = { id: string; product: string; source: 'manual' | 'billing' | 'refund'; status: 'pending' | 'active' | 'grace_period' | 'expired' | 'revoked'; issuedAt: string; expiresAt?: string; graceEndsAt?: string }
 export type Session = { id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string }
@@ -64,7 +64,7 @@ export function deliveryReasonLabel(reason?: string): string {
 }
 
 export type TicketSummary = {
-  id: string; email: string; subject: string; status: TicketStatus
+  id: string; email: string; accountUsername?: string; subject: string; status: TicketStatus
   priority: TicketPriority; category: TicketCategory; appVersion: string; diagnosticCode: string; browserIntegration: string; requestId: string
   assignedAdminId?: string; messageCount: number
   createdAt: string; updatedAt: string; firstResponseAt?: string; closedAt?: string; slaDueAt: string; slaBreached: boolean; queuePosition?: number
