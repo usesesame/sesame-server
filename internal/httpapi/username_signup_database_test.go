@@ -606,6 +606,19 @@ func TestAKnownBrowserRecoversWithTheCodeAfterStrangersSpendTheCeiling(t *testin
 	if refused := confirm(created.RecoveryCode, nil); refused.Code != http.StatusTooManyRequests {
 		t.Fatalf("a new browser with the right code after the ceiling = %d: %s", refused.Code, refused.Body.String())
 	}
+	signIn := func(password string) *httptest.ResponseRecorder {
+		client := newPreHijackClient(t, env)
+		client.cookies[owner.Name] = owner
+		return client.requestFrom(fresh(), http.MethodPost, "/v1/auth/login", map[string]any{"username": username, "password": password})
+	}
+	for attempt := 1; attempt <= identityGuessLimit; attempt++ {
+		if wrong := signIn("fictional-wrong-password"); wrong.Code != http.StatusUnauthorized {
+			t.Fatalf("known browser wrong password %d = %d: %s", attempt, wrong.Code, wrong.Body.String())
+		}
+	}
+	if limited := signIn(ownerPassword); limited.Code != http.StatusTooManyRequests {
+		t.Fatalf("a known browser past its sign-in budget = %d: %s", limited.Code, limited.Body.String())
+	}
 	recovered := confirm(created.RecoveryCode, owner)
 	if recovered.Code != http.StatusOK || decodeResponseUser(t, recovered).ID != created.User.ID {
 		t.Fatalf("the owner's known browser after the ceiling = %d: %s", recovered.Code, recovered.Body.String())

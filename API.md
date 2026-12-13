@@ -38,16 +38,16 @@ status code cannot reveal whether an address holds an account or recent
 activity. When the limiter itself cannot be checked, the route answers
 `503 rate_limit_unavailable` with `Retry-After`.
 
-A successful sign-in, username sign-up, recovery code reset or username
-choice sets the HttpOnly cookie `sesame_browser`, named
-`__Host-sesame_browser` on HTTPS without a session domain. It marks the
-browser as known for that account for 90 days, and a browser holds one at a
-time. The cookie is bound to the sign-in name, the username or for an older
-account its email. A known browser skips that name's shared sign-in ceiling and gets its
-own budget of 10 guesses every five minutes instead, and the same holds for
-recovery code guesses on a username. For an account that signs in by email it
-also skips the shared password recovery budget, and the limit of 2 recovery
-emails an hour for each email and client address still applies. Someone who spends the shared budgets
+A successful sign-in, username sign-up, recovery code reset or username choice
+sets the HttpOnly cookie `sesame_browser`, named `__Host-sesame_browser` on
+HTTPS without a session domain. It marks the browser as known for that account
+for 90 days, and a browser holds one at a time. The cookie is bound to the
+sign-in name, the username or for an older account its email. A known browser
+skips that name's shared sign-in ceiling and gets its own budget of 10 guesses
+every five minutes instead, and the same holds for recovery code guesses on a
+username. For an account that signs in by email it also skips the shared
+password recovery budget, and the limit of 2 recovery emails an hour for each
+email and client address still applies. Someone who spends the shared budgets
 from other addresses therefore cannot lock the owner out of their usual
 browser. Other browsers keep the shared budgets. The cookie stops counting
 when the account's security state changes, such as at email verification, a
@@ -280,10 +280,10 @@ body.
   signs in by email a username. It returns `200 {user,recoveryCode}` and needs
   a confirmation, described below. From then on the account signs in only with
   its username, and its verified email stays for recovery. An account with a
-  mailbox gets its mailbox name in place of any valid name it asks for. An account that already
-  has a username answers `409 username_already_set`, and one whose email is not
-  verified answers `403 email_verification_required`. The name rules and
-  answers are the same as at sign-up.
+  mailbox gets its mailbox name in place of any valid name it asks for. An
+  account that already has a username answers `409 username_already_set`, and
+  one whose email is not verified answers `403 email_verification_required`.
+  The name rules and answers are the same as at sign-up.
 - `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.
   It needs a confirmation, described below, and the old code stops working at
   once. `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and
