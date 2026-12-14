@@ -294,8 +294,9 @@ body.
   signs in by email a username. It returns `200 {user,recoveryCode}` and needs
   a confirmation, described below. From then on the account signs in only with
   its username, and its verified email stays for recovery. An account with a
-  mailbox gets its mailbox name in place of any valid name it asks for. An
-  account that already has a username answers `409 username_already_set`, and
+  mailbox gets its mailbox name in place of any valid name it asks for, and
+  answers `400 invalid_username` when that mailbox name breaks the name rules.
+  An account that already has a username answers `409 username_already_set`, and
   one whose email is not verified answers `403 email_verification_required`.
   The name rules and answers are the same as at sign-up.
 - `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.

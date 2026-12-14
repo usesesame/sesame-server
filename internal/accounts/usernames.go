@@ -365,7 +365,7 @@ func (s *PostgresStore) ChooseUsername(ctx context.Context, input UsernameChoice
 		return User{}, err
 	default:
 		name = mailboxName
-		if err := input.Names.Claim(ctx, tx, name, input.Now); err != nil && !errors.Is(err, names.ErrTaken) && !errors.Is(err, names.ErrInvalid) {
+		if err := input.Names.Claim(ctx, tx, name, input.Now); err != nil && !errors.Is(err, names.ErrTaken) {
 			return User{}, err
 		}
 	}

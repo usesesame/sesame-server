@@ -230,7 +230,11 @@ func TestAContactCodeWorksOnlyForItsAccountAndSecurityState(t *testing.T) {
 	if started := other.startRecoveryEmail(otherAddress); started.Code != http.StatusAccepted {
 		t.Fatalf("other start = %d: %s", started.Code, started.Body.String())
 	}
-	if crossed := owner.confirmRecoveryEmail(env.emails.contactCode(t, otherAddress)); crossed.Code != http.StatusBadRequest {
+	crossedCode := env.emails.contactCode(t, otherAddress)
+	if crossedCode == env.emails.contactCode(t, ownerAddress) {
+		crossedCode = crossedCode[:len(crossedCode)-1] + string(rune('0'+(crossedCode[len(crossedCode)-1]-'0'+1)%10))
+	}
+	if crossed := owner.confirmRecoveryEmail(crossedCode); crossed.Code != http.StatusBadRequest {
 		t.Fatalf("another account's code = %d: %s", crossed.Code, crossed.Body.String())
 	}
 	if email, _ := env.recoveryEmailOf(t, otherResult.User.ID); email != "" {
