@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { tick } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { LEGAL_VERSION } from '../src/lib/legal'
 
@@ -7,6 +8,10 @@ const auth = vi.hoisted(() => ({
   getRegistrationStatus: vi.fn(),
   register: vi.fn(),
   signIn: vi.fn(),
+  checkUsername: vi.fn(async () => true),
+  confirmRecoveryEmail: vi.fn(),
+  reauthenticate: vi.fn(),
+  requestRecoveryEmail: vi.fn(),
 }))
 
 const passkey = vi.hoisted(() => ({
@@ -17,11 +22,14 @@ const passkey = vi.hoisted(() => ({
 
 vi.mock('../src/lib/auth', () => auth)
 vi.mock('../src/lib/passkey', () => passkey)
-vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid' }))
+vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: '' }))
 
 import AuthPage from '../src/pages/AuthPage.svelte'
+import { ApiError } from '../src/lib/api'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
+const newAccount = { id: 'account-new', username: 'ada', emailVerified: false, ready: true, betaAccess: false }
+const recoveryCode = 'ABCDE-FGHJK-MNPQR-STVWX-YZ012'
 const open = { mode: 'invite', enabled: true, requiresInvite: true }
 
 let assign: ReturnType<typeof vi.fn>
@@ -41,42 +49,79 @@ afterEach(() => {
   auth.getRegistrationStatus.mockReset()
   auth.register.mockReset()
   auth.signIn.mockReset()
+  auth.checkUsername.mockReset().mockResolvedValue(true)
+  auth.confirmRecoveryEmail.mockReset()
+  auth.reauthenticate.mockReset()
+  auth.requestRecoveryEmail.mockReset()
   passkey.signInWithPasskey.mockReset()
   passkey.passkeysSupported.mockReset().mockReturnValue(false)
   passkey.conditionalPasskeysAvailable.mockReset().mockResolvedValue(false)
   vi.unstubAllGlobals()
 })
 
-async function fillRegistration(user: ReturnType<typeof userEvent.setup>, code?: string) {
-  await user.type(screen.getByLabelText('Email'), 'tester@example.invalid')
+async function fillRegistration(user: ReturnType<typeof userEvent.setup>, code?: string, recoveryEmail = '') {
+  await user.type(screen.getByLabelText('Username'), 'Ada')
   if (code) await user.type(screen.getByLabelText('Invitation code'), code)
   await user.type(screen.getByLabelText('Create a password'), 'correct horse battery staple')
+  if (recoveryEmail) await user.type(screen.getByLabelText(/Recovery email/), recoveryEmail)
 }
 
-test('signs in with the website account credentials', async () => {
+const legal = { termsAccepted: true, termsVersion: LEGAL_VERSION, privacyAcknowledged: true, privacyVersion: LEGAL_VERSION }
+
+async function registerAda(user: ReturnType<typeof userEvent.setup>, recoveryEmail = '') {
+  await screen.findByLabelText('Invitation code')
+  await fillRegistration(user, 'INVITE-TEST', recoveryEmail)
+  await user.click(screen.getByRole('checkbox'))
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+}
+
+test('signs in by username, or by email for an older account, and sends one of them', async () => {
   const onAuthenticated = vi.fn()
   auth.signIn.mockResolvedValue(account)
   render(AuthPage, { mode: 'login', onAuthenticated })
   const user = userEvent.setup()
-  await user.type(screen.getByLabelText('Email'), 'tester@example.invalid')
+  await user.type(screen.getByLabelText('Username or email'), ' Ada ')
   await user.type(screen.getByLabelText('Password'), 'correct horse battery staple')
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
   await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith(account))
-  expect(auth.signIn).toHaveBeenCalledWith('tester@example.invalid', 'correct horse battery staple')
+  expect(auth.signIn).toHaveBeenCalledWith({ username: 'ada' }, 'correct horse battery staple')
   expect(assign).toHaveBeenCalledWith('/account')
-  expect(screen.queryByRole('alert')).toBeNull()
-})
+  cleanup()
+  render(AuthPage, { mode: 'login', onAuthenticated })
+  await user.type(screen.getByLabelText('Username or email'), 'tester@example.invalid')
+  await user.type(screen.getByLabelText('Password'), 'correct horse battery staple')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  await vi.waitFor(() => expect(auth.signIn).toHaveBeenCalledTimes(2))
+  expect(auth.signIn).toHaveBeenLastCalledWith({ email: 'tester@example.invalid' }, 'correct horse battery staple')
+}, 15_000)
 
 test('shows the sign-in failure, clears the password and moves focus to the message', async () => {
-  auth.signIn.mockRejectedValue(new Error('Email or password is incorrect.'))
+  auth.signIn.mockRejectedValue(new Error('The username or password is incorrect.'))
   render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
-  await fireEvent.input(screen.getByLabelText('Email'), { target: { value: 'tester@example.invalid' } })
+  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'ada' } })
   await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'wrong password' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
   const alert = await screen.findByRole('alert')
-  expect(alert.textContent).toContain('Email or password is incorrect.')
+  expect(alert.textContent).toContain('The username or password is incorrect.')
   expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
   await vi.waitFor(() => expect(document.activeElement).toBe(alert))
+})
+
+test('a suspended account sees its statement as plain text and stays on the page', async () => {
+  const statement = { id: 'n-1', kind: 'statement-of-reasons', subject: 'Account suspended for spam', body: 'Facts: <b>bulk mail</b> sent on 2026-12-01.', createdAt: '2026-12-13T10:00:00Z' }
+  auth.signIn.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  const onAuthenticated = vi.fn()
+  render(AuthPage, { mode: 'login', onAuthenticated })
+  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'ada' } })
+  await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'right password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect(await screen.findByText('This account is suspended')).toBeTruthy()
+  expect(screen.getByText('Account suspended for spam')).toBeTruthy()
+  const body = screen.getByText('Facts: <b>bulk mail</b> sent on 2026-12-01.')
+  expect(body.querySelector('b')).toBeNull()
+  expect(screen.getByRole('link', { name: 'contact support' }).getAttribute('href')).toBe('/support/request')
+  expect(onAuthenticated).not.toHaveBeenCalled()
+  expect(assign).not.toHaveBeenCalled()
 })
 
 test('the sign-in page offers recovery and sign-up where a person looks for them', () => {
@@ -94,28 +139,194 @@ test('the password name does not include the show button, and the button says wh
   expect(screen.getByRole('button', { name: 'Hide password' })).toBeTruthy()
 })
 
-test('creates an invited account without a session and asks for email verification', async () => {
+test('sign-up asks for a username and no email address to sign in with', async () => {
   auth.getRegistrationStatus.mockResolvedValue(open)
-  auth.register.mockResolvedValue(undefined)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code')
+  expect(screen.getByLabelText('Username')).toBeTruthy()
+  expect(screen.queryByLabelText('Email')).toBeNull()
+  expect((screen.getByLabelText(/Recovery email/) as HTMLInputElement).required).toBe(false)
+})
+
+test('creates an invited account, shows the recovery code once and continues only after it is saved', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  const setItem = vi.spyOn(Storage.prototype, 'setItem')
   const onAuthenticated = vi.fn()
   render(AuthPage, { mode: 'register', onAuthenticated })
+  const user = userEvent.setup()
+  await registerAda(user)
+  expect(await screen.findByRole('heading', { name: 'Save your recovery code' })).toBeTruthy()
+  expect(auth.register).toHaveBeenCalledWith({ username: 'ada', password: 'correct horse battery staple', recoveryEmail: undefined, inviteCode: 'INVITE-TEST' }, legal, expect.any(AbortSignal))
+  expect(onAuthenticated).toHaveBeenCalledWith(newAccount)
+  expect(screen.getByText('MNPQR')).toBeTruthy()
+  expect(window.location.search).not.toContain('ABCDE')
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(screen.getByRole('alert').textContent).toContain('Save the code first')
+  expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  expect(assign).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledWith('/account')
+  expect(setItem.mock.calls.some((call) => call.join(' ').includes('ABCDE'))).toBe(false)
+  setItem.mockRestore()
+})
+
+test('the recovery code can be copied and downloaded as a text file that names the account', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  const created: Blob[] = []
+  const createObjectURL = vi.fn((blob: Blob) => { created.push(blob); return 'blob:recovery' })
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }))
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+  await registerAda(user)
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  await user.click(screen.getByRole('button', { name: 'Copy' }))
+  expect(writeText).toHaveBeenCalledWith(recoveryCode)
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Download' }))
+  expect(click).toHaveBeenCalled()
+  expect(await created[0].text()).toBe(`Sesame recovery code for ada\n${recoveryCode}\n`)
+  click.mockRestore()
+})
+
+test('with a recovery email the next step takes the emailed code, and Later leaves without it', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: true })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  expect(auth.register.mock.calls[0][0].recoveryEmail).toBe('ada@example.invalid')
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(await screen.findByRole('heading', { name: 'Confirm your recovery email' })).toBeTruthy()
+  expect(screen.getByText('ada@example.invalid')).toBeTruthy()
+  expect(screen.queryByText('MNPQR')).toBeNull()
+  expect(assign).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Later' }))
+  expect(assign).toHaveBeenCalledWith('/account')
+})
+
+test('the emailed code confirms the recovery email before the page moves on', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: true })
+  const confirmed = { ...newAccount, email: 'ada@example.invalid', emailVerified: true }
+  auth.confirmRecoveryEmail.mockRejectedValueOnce(new Error('That code is wrong or has expired.')).mockResolvedValue(confirmed)
+  const onAuthenticated = vi.fn()
+  render(AuthPage, { mode: 'register', onAuthenticated })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await screen.findByRole('heading', { name: 'Confirm your recovery email' })
+  expect(screen.getByLabelText('Code').getAttribute('aria-invalid')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Confirm email' }))
+  expect(screen.getByRole('alert').textContent).toContain('Enter the 6-digit code from the email.')
+  expect(screen.getByLabelText('Code').getAttribute('aria-invalid')).toBe('true')
+  expect(document.getElementById(screen.getByLabelText('Code').getAttribute('aria-describedby') ?? '')).toBe(screen.getByRole('alert'))
+  expect(auth.confirmRecoveryEmail).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('Code'), '123456')
+  await user.click(screen.getByRole('button', { name: 'Confirm email' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('That code is wrong or has expired.')
+  expect(document.getElementById(screen.getByLabelText('Code').getAttribute('aria-describedby') ?? '')).toBe(screen.getByRole('alert'))
+  expect(assign).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Confirm email' }))
+  await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/account'))
+  expect(auth.confirmRecoveryEmail).toHaveBeenLastCalledWith('123456')
+  expect(onAuthenticated).toHaveBeenLastCalledWith(confirmed)
+})
+
+test('after sign-up a safe sign-in request is resumed only once the code is saved, and an unsafe one is ignored', async () => {
+  for (const [search, target] of [['?next=%2Foauth%2Flogin%3Fid%3Dreq-1', '/oauth/login?id=req-1'], ['?next=https%3A%2F%2Fevil.invalid%2F', '/account']]) {
+    assign = stubLocation(search)
+    auth.getRegistrationStatus.mockResolvedValue(open)
+    auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+    render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+    const user = userEvent.setup()
+    await registerAda(user)
+    await screen.findByRole('heading', { name: 'Save your recovery code' })
+    expect(assign).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(assign).toHaveBeenCalledWith(target)
+    cleanup()
+  }
+})
+
+test('a taken name at sign-up is marked on the field, which keeps focus', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockRejectedValue(new ApiError('That username is taken.', { code: 'username_taken', status: 409 }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user)
+  const field = screen.getByLabelText('Username')
+  await vi.waitFor(() => expect(field.getAttribute('aria-invalid')).toBe('true'))
+  expect(screen.getByText('That username is taken.')).toBeTruthy()
+  expect(document.activeElement).toBe(field)
+  expect(screen.queryByRole('heading', { name: 'Save your recovery code' })).toBeNull()
+})
+
+test('the name is checked when the field loses focus, and the answer is shown', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.checkUsername.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   await screen.findByLabelText('Invitation code')
   const user = userEvent.setup()
-  await fillRegistration(user, 'INVITE-TEST')
-  const submit = screen.getByRole('button', { name: 'Create account' }) as HTMLButtonElement
-  expect(submit.disabled).toBe(false)
-  await user.click(screen.getByRole('checkbox'))
-  await user.click(submit)
-  expect(await screen.findByText('Check your email')).toBeTruthy()
-  expect(screen.getByText(/tester@example.invalid/)).toBeTruthy()
-  expect(onAuthenticated).not.toHaveBeenCalled()
-  expect(assign).not.toHaveBeenCalled()
-  expect(auth.register).toHaveBeenCalledWith('tester@example.invalid', 'correct horse battery staple', 'INVITE-TEST', {
-    termsAccepted: true,
-    termsVersion: LEGAL_VERSION,
-    privacyAcknowledged: true,
-    privacyVersion: LEGAL_VERSION,
-  }, expect.any(AbortSignal))
+  await user.type(screen.getByLabelText('Username'), 'Taken.Name')
+  await user.tab()
+  expect(await screen.findByText('That username is taken.')).toBeTruthy()
+  expect(auth.checkUsername).toHaveBeenCalledWith('taken.name', expect.any(AbortSignal))
+  await user.clear(screen.getByLabelText('Username'))
+  await user.type(screen.getByLabelText('Username'), 'free-name')
+  await user.tab()
+  expect(await screen.findByText('free-name is free.')).toBeTruthy()
+  expect(screen.queryByText('That username is taken.')).toBeNull()
+})
+
+test('a reserved name the server refuses at the check is shown as refused', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.checkUsername.mockRejectedValueOnce(new ApiError('Some names are reserved.', { code: 'invalid_username', status: 400 }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code')
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Username'), 'admin')
+  await user.tab()
+  expect(await screen.findByText("You can't use that username.")).toBeTruthy()
+  expect(screen.getByLabelText('Username').getAttribute('aria-invalid')).toBe('true')
+  expect(screen.queryByText('admin is free.')).toBeNull()
+})
+
+test('a name that breaks the rules is refused in the field with no check and no sign-up', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code')
+  const user = userEvent.setup()
+  for (const [name, problem] of [['a', 'Use 2 to 64 characters.'], ['ada@home', 'Use letters, digits, dots, dashes or underscores.'], ['-ada', 'Start and end with a letter or digit.'], ['a..b', 'Use one dot at a time.']]) {
+    await user.clear(screen.getByLabelText('Username'))
+    await user.type(screen.getByLabelText('Username'), name)
+    await user.tab()
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(screen.getByText(problem)).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByLabelText('Username'))
+  }
+  expect(auth.checkUsername).not.toHaveBeenCalled()
+  expect(auth.register).not.toHaveBeenCalled()
+})
+
+test('a failed name check does not stop the sign-up', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.checkUsername.mockRejectedValue(new Error('Too many checks.'))
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user)
+  expect(await screen.findByRole('heading', { name: 'Save your recovery code' })).toBeTruthy()
+  expect(screen.queryByText('Too many checks.')).toBeNull()
 })
 
 test('a missing agreement is explained next to the box and sends nothing, instead of leaving a dead button', async () => {
@@ -134,21 +345,18 @@ test('a missing agreement is explained next to the box and sends nothing, instea
 
 test('shows the registration failure without claiming an account was created', async () => {
   auth.getRegistrationStatus.mockResolvedValue(open)
-  auth.register.mockRejectedValue(new Error('This beta invitation is unavailable or does not match that email address.'))
+  auth.register.mockRejectedValue(new Error('This invitation is unavailable.'))
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
-  await screen.findByLabelText('Invitation code')
   const user = userEvent.setup()
-  await fillRegistration(user, 'INVITE-TEST')
-  await user.click(screen.getByRole('checkbox'))
-  await user.click(screen.getByRole('button', { name: 'Create account' }))
-  expect((await screen.findByRole('alert')).textContent).toContain('This beta invitation is unavailable or does not match that email address.')
-  expect(screen.queryByText('Check your email')).toBeNull()
+  await registerAda(user)
+  expect((await screen.findByRole('alert')).textContent).toContain('This invitation is unavailable.')
+  expect(screen.queryByRole('heading', { name: 'Save your recovery code' })).toBeNull()
 })
 
 test('an invitation link fills the code in and says so, with a way to use another code', async () => {
   stubLocation('?invite=LINK-CODE')
   auth.getRegistrationStatus.mockResolvedValue(open)
-  auth.register.mockResolvedValue(undefined)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   expect(await screen.findByText('Invitation applied')).toBeTruthy()
   expect(screen.queryByLabelText('Invitation code')).toBeNull()
@@ -156,8 +364,8 @@ test('an invitation link fills the code in and says so, with a way to use anothe
   await fillRegistration(user)
   await user.click(screen.getByRole('checkbox'))
   await user.click(screen.getByRole('button', { name: 'Create account' }))
-  await screen.findByText('Check your email')
-  expect(auth.register.mock.calls[0][2]).toBe('LINK-CODE')
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  expect(auth.register.mock.calls[0][0].inviteCode).toBe('LINK-CODE')
 })
 
 test('using another code shows the field with the linked code in it', async () => {
@@ -200,14 +408,14 @@ test('a failed registration check says so and offers a retry instead of claiming
   expect(auth.getRegistrationStatus).toHaveBeenCalledTimes(2)
 })
 
-test('where the browser supports it the email field offers passkeys in autofill and starts a quiet request', async () => {
+test('where the browser supports it the sign-in field offers passkeys in autofill and starts a quiet request', async () => {
   passkey.passkeysSupported.mockReturnValue(true)
   passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
   passkey.signInWithPasskey.mockReturnValue(new Promise(() => {}))
   render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
   await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(1))
   expect(passkey.signInWithPasskey.mock.calls[0][0]).toMatchObject({ conditional: true })
-  expect(screen.getByLabelText('Email').getAttribute('autocomplete')).toBe('username webauthn')
+  expect(screen.getByLabelText('Username or email').getAttribute('autocomplete')).toBe('username webauthn')
 })
 
 test('choosing a passkey from autofill signs in', async () => {
@@ -244,11 +452,11 @@ test('pressing the passkey button stops the quiet request and asks openly', asyn
   expect(passkey.signInWithPasskey.mock.calls[1][0]?.conditional).toBeFalsy()
 })
 
-test('without conditional support the email field keeps a plain email autofill and the button still works', async () => {
+test('without conditional support the sign-in field keeps a plain username autofill and the button still works', async () => {
   passkey.passkeysSupported.mockReturnValue(true)
   render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
   await Promise.resolve()
-  expect(screen.getByLabelText('Email').getAttribute('autocomplete')).toBe('email')
+  expect(screen.getByLabelText('Username or email').getAttribute('autocomplete')).toBe('username')
   expect(passkey.signInWithPasskey).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Sign in with a passkey' })).toBeTruthy()
 })
@@ -261,7 +469,7 @@ test('a successful password sign-in does not start another quiet passkey request
   render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
   await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(1))
   const user = userEvent.setup()
-  await user.type(screen.getByLabelText('Email'), 'tester@example.invalid')
+  await user.type(screen.getByLabelText('Username or email'), 'ada')
   await user.type(screen.getByLabelText('Password'), 'correct horse battery staple')
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
   await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/account'))
@@ -272,11 +480,11 @@ test('a failed password sign-in starts the quiet passkey request again', async (
   passkey.passkeysSupported.mockReturnValue(true)
   passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
   passkey.signInWithPasskey.mockReturnValue(new Promise(() => {}))
-  auth.signIn.mockRejectedValue(new Error('Email or password is incorrect.'))
+  auth.signIn.mockRejectedValue(new Error('The username or password is incorrect.'))
   render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
   await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(1))
   const user = userEvent.setup()
-  await user.type(screen.getByLabelText('Email'), 'tester@example.invalid')
+  await user.type(screen.getByLabelText('Username or email'), 'ada')
   await user.type(screen.getByLabelText('Password'), 'wrong password here')
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
   await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(2))
@@ -289,7 +497,7 @@ test('registration checks the fields itself and shows the length problem next to
   const form = screen.getByRole('button', { name: 'Create account' }).closest('form') as HTMLFormElement
   expect(form.noValidate).toBe(true)
   const user = userEvent.setup()
-  await user.type(screen.getByLabelText('Email'), 'tester@example.invalid')
+  await user.type(screen.getByLabelText('Username'), 'ada')
   await user.type(screen.getByLabelText('Invitation code'), 'INVITE-TEST')
   await user.type(screen.getByLabelText('Create a password'), 'short')
   await user.click(screen.getByRole('checkbox'))
@@ -303,19 +511,18 @@ test('registration checks the fields itself and shows the length problem next to
   expect(document.activeElement).toBe(passwordInput)
 })
 
-test('registration names a missing or malformed email and a missing invitation code on their own fields', async () => {
+test('registration names a missing username, a malformed recovery email and a missing invitation code on their own fields', async () => {
   auth.getRegistrationStatus.mockResolvedValue(open)
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   await screen.findByLabelText('Invitation code')
   const user = userEvent.setup()
+  await user.type(screen.getByLabelText(/Recovery email/), 'not-an-address')
   await user.click(screen.getByRole('button', { name: 'Create account' }))
-  expect(screen.getByText('Enter your email address.')).toBeTruthy()
-  expect(screen.getByText('Enter your invitation code.')).toBeTruthy()
-  expect(document.activeElement).toBe(screen.getByLabelText('Email'))
-  await user.type(screen.getByLabelText('Email'), 'not-an-address')
-  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  expect(screen.getByText('Enter a username.')).toBeTruthy()
   expect(screen.getByText('Enter a full email address, such as name@example.com.')).toBeTruthy()
-  expect(screen.getByLabelText('Email').getAttribute('aria-describedby')).toBe('auth-email-error')
+  expect(screen.getByText('Enter your invitation code.')).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByLabelText('Username'))
+  expect(screen.getByLabelText(/Recovery email/).getAttribute('aria-describedby')).toBe('auth-recovery-email-hint auth-recovery-email-error')
   expect(auth.register).not.toHaveBeenCalled()
 })
 
@@ -325,17 +532,101 @@ test('the sign-in form keeps the browser checks', async () => {
   expect(form.noValidate).toBe(false)
 })
 
-test('the sign-up confirmation says what to do if no link arrives', async () => {
-  auth.getRegistrationStatus.mockResolvedValue(open)
-  auth.register.mockResolvedValue(undefined)
-  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+async function settled() {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await tick()
+}
+
+function pendingCheck() {
+  let settle: { resolve: (available: boolean) => void; reject: (reason: unknown) => void } = { resolve: () => {}, reject: () => {} }
+  auth.checkUsername.mockImplementationOnce(() => new Promise<boolean>((resolve, reject) => { settle = { resolve, reject } }))
+  return (outcome: { available: boolean } | { failure: unknown }) => 'available' in outcome ? settle.resolve(outcome.available) : settle.reject(outcome.failure)
+}
+
+async function checkThenRename(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByLabelText('Invitation code')
+  await user.type(screen.getByLabelText('Username'), 'alice')
+  await user.tab()
+  await vi.waitFor(() => expect(auth.checkUsername).toHaveBeenCalledWith('alice', expect.any(AbortSignal)))
+  await user.clear(screen.getByLabelText('Username'))
+  await user.type(screen.getByLabelText('Username'), 'bob')
+}
+
+for (const [answer, outcome, shown] of [
+  ['free', { available: true }, 'bob is free.'],
+  ['refused', { failure: new ApiError('Some names are reserved.', { code: 'invalid_username', status: 400 }) }, "You can't use that username."],
+] as const) {
+  test(`a ${answer} answer for a name that was since changed is not shown for the new name, which is checked next`, async () => {
+    auth.getRegistrationStatus.mockResolvedValue(open)
+    const answerAlice = pendingCheck()
+    auth.checkUsername.mockResolvedValueOnce(false)
+    render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+    const user = userEvent.setup()
+    await checkThenRename(user)
+    answerAlice(outcome)
+    await settled()
+    expect(screen.queryByText(shown)).toBeNull()
+    expect(screen.getByLabelText('Username').getAttribute('aria-invalid')).toBeNull()
+    await user.tab()
+    expect(auth.checkUsername).toHaveBeenLastCalledWith('bob', expect.any(AbortSignal))
+    expect(await screen.findByText('That username is taken.')).toBeTruthy()
+  })
+}
+
+test('a slow name check does not replace the taken answer from sign-up', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  const answerAda = pendingCheck()
+  auth.register.mockRejectedValue(new ApiError('That username is taken.', { code: 'username_taken', status: 409 }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   const user = userEvent.setup()
-  await fillRegistration(user, 'INVITE-TEST')
-  await user.click(screen.getByRole('checkbox'))
-  await user.click(screen.getByRole('button', { name: 'Create account' }))
-  expect(await screen.findByText('Check your email')).toBeTruthy()
-  expect(screen.getByText(/Nothing after a few minutes\? Check spam, or/)).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'ask support' }).getAttribute('href')).toBe('/support/request')
-  expect(screen.queryByText(/could not send/i)).toBeNull()
+  await registerAda(user)
+  expect(await screen.findByText('That username is taken.')).toBeTruthy()
+  answerAda({ available: true })
+  await settled()
+  expect(screen.getByText('That username is taken.')).toBeTruthy()
+  expect(screen.queryByText('ada is free.')).toBeNull()
+  expect(screen.getByLabelText('Username').getAttribute('aria-invalid')).toBe('true')
+})
+
+test('when the recovery email could not be sent, sign-up keeps the address and sends it again after the password', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  auth.reauthenticate.mockRejectedValueOnce(new Error('The password is incorrect.')).mockResolvedValue(undefined)
+  auth.requestRecoveryEmail.mockResolvedValue(undefined)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(await screen.findByRole('heading', { name: 'Confirm your recovery email' })).toBeTruthy()
+  expect(screen.getByText("We couldn't send a code to ada@example.invalid.")).toBeTruthy()
+  expect(assign).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('Password'), 'wrong password')
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  expect((await screen.findByText('The password is incorrect.')).closest('[role="alert"]')).toBeTruthy()
+  expect(auth.requestRecoveryEmail).not.toHaveBeenCalled()
+  expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
+  await user.type(screen.getByLabelText('Password'), 'correct horse battery staple')
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  expect(await screen.findByLabelText('Code')).toBeTruthy()
+  expect(auth.reauthenticate).toHaveBeenLastCalledWith('correct horse battery staple')
+  expect(auth.requestRecoveryEmail).toHaveBeenCalledWith('ada@example.invalid')
+  expect(screen.getByText('ada@example.invalid')).toBeTruthy()
+  expect(assign).not.toHaveBeenCalled()
+})
+
+test('when the recovery email could not be sent, Later leaves without it', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await screen.findByText("We couldn't send a code to ada@example.invalid.")
+  await user.click(screen.getByRole('button', { name: 'Later' }))
+  expect(assign).toHaveBeenCalledWith('/account')
+  expect(auth.requestRecoveryEmail).not.toHaveBeenCalled()
 })

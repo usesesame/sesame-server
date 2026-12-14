@@ -49,6 +49,10 @@ type inviteAdminRequest struct {
 	Role  adminstore.Role `json:"role"`
 }
 
+type createSignUpInviteRequest struct {
+	ExpiresInHours int `json:"expiresInHours"`
+}
+
 type updateAdminRequest struct {
 	Role      adminstore.Role `json:"role"`
 	Suspended bool            `json:"suspended"`
@@ -555,6 +559,29 @@ func (a *api) inviteAdminAccount(response http.ResponseWriter, request *http.Req
 	writeJSON(response, http.StatusCreated, map[string]any{"admin": created, "setupUrl": setupURL, "expiresAt": time.Now().UTC().Add(time.Hour)})
 }
 
+func (a *api) createSignUpInvite(response http.ResponseWriter, request *http.Request) {
+	actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
+	if !ok {
+		return
+	}
+	var input createSignUpInviteRequest
+	if !decodeAdminJSON(response, request, &input) {
+		return
+	}
+	if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
+		writeError(response, http.StatusBadRequest, "invalid_invite_expiry", "Use an expiry from 1 to 168 hours.")
+		return
+	}
+	expiresAt := time.Now().UTC().Add(time.Duration(input.ExpiresInHours) * time.Hour)
+	token, err := a.config.Admin.CreateBetaInvite(request.Context(), actor, "", expiresAt, a.adminIPHash(request))
+	if err != nil {
+		adminStoreError(response, err)
+		return
+	}
+	inviteURL := strings.TrimSuffix(a.config.WebBaseURL, "/") + "/register?invite=" + url.QueryEscape(token)
+	writeJSON(response, http.StatusCreated, map[string]any{"inviteUrl": inviteURL, "expiresAt": expiresAt})
+}
+
 func (a *api) deleteAdminAccount(response http.ResponseWriter, request *http.Request) {
 	actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionAdminsManage)
 	if !ok {
@@ -891,7 +918,7 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 			adminStoreError(response, err)
 			return
 		}
-		if strings.TrimSpace(prior.Email) == "" {
+		if prior.AccountID == "" && strings.TrimSpace(prior.Email) == "" {
 			writeError(response, http.StatusConflict, "anonymous_ticket", "This report was submitted without a contact email, so no reply can be sent. Use internal notes to record follow-up.")
 			return
 		}
@@ -927,7 +954,7 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 				writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support is temporarily unavailable.")
 				return
 			}
-			if sendEmail {
+			if sendEmail && prior.Email != "" {
 				if _, ok := a.config.EmailSender.(TransactionalEmailSender); !ok {
 					requestLog(request.Context()).Error("Sesame support reply email requires a transactional email sender")
 					writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support is temporarily unavailable.")

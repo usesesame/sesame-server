@@ -9,6 +9,8 @@
   import SupportPage from './pages/SupportPage.svelte'
   import SupportRequestPage from './pages/SupportRequestPage.svelte'
   import ReportAbusePage from './pages/ReportAbusePage.svelte'
+  import RecoverPage from './pages/RecoverPage.svelte'
+  import { accountLabel } from './lib/usernames'
   import PortalSidebar from './lib/PortalSidebar.svelte'
   import PageHeader from './lib/PageHeader.svelte'
   import { loadAuthState, getAccountBootstrap, signOut, type Account, type AuthState } from './lib/auth'
@@ -21,7 +23,7 @@
   const LEGAL_PAGES = ['terms', 'privacy', 'security'] as const
   type FlowPage = (typeof FLOW_PAGES)[number]
   type LegalPageName = (typeof LEGAL_PAGES)[number]
-  type Page = 'account' | 'login' | 'register' | 'oauth-login' | 'support' | 'support-request' | 'report' | FlowPage | LegalPageName | 'not-found'
+  type Page = 'account' | 'login' | 'register' | 'recover' | 'oauth-login' | 'support' | 'support-request' | 'report' | FlowPage | LegalPageName | 'not-found'
 
   export let initialPath = typeof window === 'undefined' ? '/account' : window.location.pathname
 
@@ -34,13 +36,13 @@
       ? 'oauth-login'
       : route === '/support/request'
         ? 'support-request'
-        : (['login', 'register', 'support', 'report', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
+        : (['login', 'register', 'recover', 'support', 'report', ...FLOW_PAGES, ...LEGAL_PAGES] as string[]).includes(route.slice(1))
           ? (route.slice(1) as Page)
           : 'not-found'
   const isFlow = (value: Page): value is FlowPage => (FLOW_PAGES as readonly string[]).includes(value)
   const isLegal = (value: Page): value is LegalPageName => (LEGAL_PAGES as readonly string[]).includes(value)
 
-  const focusedPage = page === 'login' || page === 'register' || page === 'oauth-login' || isFlow(page)
+  const focusedPage = page === 'login' || page === 'register' || page === 'recover' || page === 'oauth-login' || isFlow(page)
   const needsSessionCheck = page === 'account' || page === 'oauth-login' || page === 'support' || page === 'support-request' || page === 'login' || page === 'register'
   const oauthRequestId = page === 'oauth-login' && typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('id') ?? '').trim()
@@ -143,7 +145,7 @@
   {#if shell}
     <PortalSidebar
       current={currentDestination}
-      email={account?.email ?? ''}
+      accountName={accountLabel(account)}
       {supportUnread}
       billingAvailable={billingAvailable === true}
       {signingOut}
@@ -182,6 +184,10 @@
         {authState}
         tab={accountTab}
         onSelectTab={(next) => void goToTab(next)}
+        onAccountChanged={(nextAccount) => {
+          account = nextAccount
+          authState = { state: 'authenticated', account: nextAccount }
+        }}
         onSignedOut={() => {
           account = null
           authState = { state: 'anonymous' }
@@ -202,6 +208,13 @@
         onSignedOut={() => {
           account = null
           authState = { state: 'anonymous' }
+        }}
+      />
+    {:else if page === 'recover'}
+      <RecoverPage
+        onAuthenticated={(nextAccount) => {
+          account = nextAccount
+          authState = { state: 'authenticated', account: nextAccount }
         }}
       />
     {:else if isFlow(page)}

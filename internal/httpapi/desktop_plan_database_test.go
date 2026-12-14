@@ -13,8 +13,9 @@ import (
 )
 
 type desktopAccountAnswer struct {
-	Email string          `json:"email"`
-	Sync  desktopSyncPlan `json:"sync"`
+	Email    string          `json:"email"`
+	Username *string         `json:"username"`
+	Sync     desktopSyncPlan `json:"sync"`
 }
 
 func (e *syncHostEnv) desktopAccountRequest(handler http.Handler, method, token, remote string, headers map[string]string) *httptest.ResponseRecorder {
@@ -370,5 +371,28 @@ func TestTheDesktopAccountRouteSaysUnavailableWhenAReadFails(t *testing.T) {
 	})
 	if recorder := env.desktopAccountRequest(env.handler, http.MethodGet, account.token, env.nextIP(), nil); recorder.Code != http.StatusServiceUnavailable || strings.Contains(recorder.Body.String(), "@") {
 		t.Fatalf("the plan read failing = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestTheDesktopAccountAnswerNamesAUsernameAccountAndOnlyItsConfirmedEmail(t *testing.T) {
+	env := newBillingEnv(t)
+	email := env.newAccount("desktop-plan-email", true)
+	named := env.newAccount("desktop-plan-named", true)
+	if answer := env.desktopAccountOf(email.token); answer.Username != nil || answer.Email != email.id+"@example.invalid" {
+		t.Fatalf("an email account read username %v and email %q", answer.Username, answer.Email)
+	}
+	if _, err := env.db.Exec(`UPDATE sesame_accounts SET username = 'desktop-named', email_verified_at = NULL WHERE id = $1`, named.id); err != nil {
+		t.Fatal(err)
+	}
+	answer := env.desktopAccountOf(named.token)
+	if answer.Username == nil || *answer.Username != "desktop-named" || answer.Email != "" {
+		t.Fatalf("a username account with an unconfirmed email read username %v and email %q", answer.Username, answer.Email)
+	}
+	if _, err := env.db.Exec(`UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, named.id); err != nil {
+		t.Fatal(err)
+	}
+	answer = env.desktopAccountOf(named.token)
+	if answer.Username == nil || *answer.Username != "desktop-named" || answer.Email != named.id+"@example.invalid" {
+		t.Fatalf("a username account with a confirmed email read username %v and email %q", answer.Username, answer.Email)
 	}
 }

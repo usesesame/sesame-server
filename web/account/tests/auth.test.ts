@@ -9,7 +9,7 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 }
 
 function account(overrides: Partial<Account> = {}): Account {
-  return { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true, ...overrides }
+  return { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true, ...overrides }
 }
 
 function bootstrap(overrides: Partial<AccountBootstrap> = {}): AccountBootstrap {
@@ -88,7 +88,7 @@ test('signs in with the CSRF token and returns the account', async () => {
     ? jsonResponse({ token: 'csrf-test' })
     : jsonResponse({ user: account() }))
   const { signIn } = await import('../src/lib/auth')
-  await expect(signIn('tester@example.invalid', 'correct horse battery staple')).resolves.toEqual(account())
+  await expect(signIn({ email: 'tester@example.invalid' }, 'correct horse battery staple')).resolves.toEqual(account())
   const [url, init] = fetchMock.mock.calls[1]
   expect(url).toBe('https://api.test.invalid/v1/auth/login')
   expect(init.method).toBe('POST')
@@ -101,38 +101,117 @@ test('signIn surfaces the API error for rejected credentials', async () => {
     ? jsonResponse({ token: 'csrf-test' })
     : jsonResponse({ error: { code: 'invalid_credentials', message: 'Email or password is incorrect.' } }, 401))
   const { signIn } = await import('../src/lib/auth')
-  await expect(signIn('tester@example.invalid', 'wrong password')).rejects.toMatchObject({
+  await expect(signIn({ email: 'tester@example.invalid' }, 'wrong password')).rejects.toMatchObject({
     code: 'invalid_credentials',
     status: 401,
     message: 'Email or password is incorrect.',
   })
 })
 
-test('register posts the legal acceptance without expecting an account back', async () => {
+test('signs in by username without sending an email field', async () => {
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' })
+    : jsonResponse({ user: account({ username: 'ada', email: undefined }) }))
+  const { signIn } = await import('../src/lib/auth')
+  await signIn({ username: 'ada' }, 'correct horse battery staple')
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ username: 'ada', password: 'correct horse battery staple' })
+})
+
+test('register sends the username, the optional recovery email and the legal acceptance, and returns the code', async () => {
   fetchMock.mockImplementation(async (url: string) => {
     if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
     if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: false })
-    return new Response(null, { status: 202 })
+    return jsonResponse({ user: account({ username: 'ada', email: undefined }), recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', recoveryEmailSent: true }, 201)
   })
   const { register } = await import('../src/lib/auth')
-  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, {
+  const created = await register({ username: 'ada', password: 'correct horse battery staple', recoveryEmail: 'ada@example.invalid', inviteCode: 'INVITE-1' }, {
     termsAccepted: true,
     termsVersion: '2026-12-06',
     privacyAcknowledged: true,
     privacyVersion: '2026-12-06',
-  })).resolves.toBeUndefined()
+  })
+  expect(created).toEqual({ account: account({ username: 'ada', email: undefined }), recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', recoveryEmailSent: true })
   const [url, init] = fetchMock.mock.calls[2]
   expect(url).toBe('https://api.test.invalid/v1/auth/register')
   expect(init.method).toBe('POST')
   expect(JSON.parse(init.body)).toEqual({
-    email: 'tester@example.invalid',
+    username: 'ada',
     password: 'correct horse battery staple',
+    recoveryEmail: 'ada@example.invalid',
+    inviteCode: 'INVITE-1',
     termsAccepted: true,
     termsVersion: '2026-12-06',
     privacyAcknowledged: true,
     privacyVersion: '2026-12-06',
   })
   expect(new Headers(init.headers).get('X-Sesame-CSRF')).toBe('csrf-test')
+})
+
+test('register leaves out an empty recovery email and invitation code', async () => {
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: false })
+    return jsonResponse({ user: account({ username: 'ada', email: undefined }), recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012' }, 201)
+  })
+  const { register } = await import('../src/lib/auth')
+  const created = await register({ username: 'ada', password: 'correct horse battery staple' }, { termsAccepted: true, termsVersion: 'v', privacyAcknowledged: true, privacyVersion: 'v' })
+  expect(created.recoveryEmailSent).toBe(false)
+  const body = JSON.parse(fetchMock.mock.calls[2][1].body)
+  expect('recoveryEmail' in body || 'inviteCode' in body || 'email' in body).toBe(false)
+})
+
+test('the username check spends its own proof of work and reads the answer', async () => {
+  let purpose = ''
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) {
+      purpose = JSON.parse(String(init?.body)).purpose
+      return jsonResponse({ required: true, challenge: 'v1.username-check.fixture', bits: 4 })
+    }
+    return jsonResponse({ available: false })
+  })
+  const { checkUsername } = await import('../src/lib/auth')
+  await expect(checkUsername('ada')).resolves.toBe(false)
+  expect(purpose).toBe('username-check')
+  const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/auth/username/check'))
+  expect(call).toBeTruthy()
+  const body = JSON.parse(String(call?.[1]?.body))
+  expect(body.username).toBe('ada')
+  expect(body.work.challenge).toBe('v1.username-check.fixture')
+})
+
+test('code recovery returns the replacement code', async () => {
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' })
+    : jsonResponse({ user: account({ username: 'ada' }), recoveryCode: 'ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ', otherSessionsRevoked: true }))
+  const { recoverWithCode } = await import('../src/lib/auth')
+  await expect(recoverWithCode('ada', 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', 'a new long password')).resolves.toEqual({ account: account({ username: 'ada' }), recoveryCode: 'ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ' })
+  const [url, init] = fetchMock.mock.calls[1]
+  expect(url).toBe('https://api.test.invalid/v1/auth/recovery-code/confirm')
+  expect(JSON.parse(init.body)).toEqual({ username: 'ada', code: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', newPassword: 'a new long password' })
+})
+
+test('a suspended answer carries its statement, and other answers carry none', async () => {
+  const statement = { id: 'n-1', kind: 'statement-of-reasons', subject: 'Your account is suspended', body: 'The reason, in <b>plain</b> text.', createdAt: '2026-12-13T10:00:00Z' }
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' })
+    : jsonResponse({ error: { code: 'account_suspended', message: 'This Sesame account is suspended.' }, statement }, 423))
+  const { signIn } = await import('../src/lib/auth')
+  await expect(signIn({ username: 'ada' }, 'right password')).rejects.toMatchObject({ code: 'account_suspended', status: 423, statement })
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' })
+    : jsonResponse({ error: { code: 'invalid_credentials', message: 'Wrong.' }, statement }, 401))
+  const error = await signIn({ username: 'ada' }, 'wrong password').catch((reason) => reason)
+  expect(error.statement).toBeUndefined()
+})
+
+test('notices come back as a list, and a missing list is empty', async () => {
+  const item = { id: 'n-2', kind: 'security-password-changed', subject: 'Password changed', body: 'Your password changed.', createdAt: '2026-12-13T10:00:00Z' }
+  fetchMock.mockImplementation(async () => jsonResponse({ notices: [item] }))
+  const { listNotices } = await import('../src/lib/auth')
+  await expect(listNotices()).resolves.toEqual([item])
+  fetchMock.mockImplementation(async () => jsonResponse({}))
+  await expect(listNotices()).resolves.toEqual([])
 })
 
 test('signOut tolerates an already ended session', async () => {
@@ -235,12 +314,12 @@ test('register solves a fresh proof of work for every attempt', async () => {
     }
     return issued === 1
       ? jsonResponse({ error: { code: 'work_required', message: 'Refresh the page and try again.' } }, 400)
-      : new Response(null, { status: 202 })
+      : jsonResponse({ user: account({ username: 'ada', email: undefined }), recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012' }, 201)
   })
   const { register } = await import('../src/lib/auth')
   const legal = { termsAccepted: true, termsVersion: '2026-08-18', privacyAcknowledged: true, privacyVersion: '2026-08-18' }
-  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, legal)).rejects.toMatchObject({ code: 'work_required' })
-  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, legal)).resolves.toBeUndefined()
+  await expect(register({ username: 'ada', password: 'correct horse battery staple' }, legal)).rejects.toMatchObject({ code: 'work_required' })
+  await expect(register({ username: 'ada', password: 'correct horse battery staple' }, legal)).resolves.toMatchObject({ recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012' })
   const bodies = fetchMock.mock.calls
     .filter(([url]) => String(url).endsWith('/v1/auth/register'))
     .map(([, init]) => JSON.parse(String(init.body)).work as { challenge: string; counter: string })
@@ -258,7 +337,7 @@ test('register stops before posting when the check cannot start', async () => {
     return new Response(null, { status: 202 })
   })
   const { register } = await import('../src/lib/auth')
-  await expect(register('tester@example.invalid', 'correct horse battery staple', undefined, {
+  await expect(register({ username: 'ada', password: 'correct horse battery staple' }, {
     termsAccepted: true, termsVersion: '2026-08-18', privacyAcknowledged: true, privacyVersion: '2026-08-18',
   })).rejects.toThrow()
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/register'))).toBe(false)

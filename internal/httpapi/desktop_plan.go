@@ -68,10 +68,17 @@ func (a *api) desktopAccount(response http.ResponseWriter, request *http.Request
 	if a.config.Stripe != nil {
 		interval = a.config.Stripe.IntervalForPrice(plan.PriceID)
 	}
-	writeJSON(response, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"email": user.Email,
 		"sync":  summarizeSyncPlan(access, granted, grantEnds, plan, interval),
-	})
+	}
+	if user.Username != "" {
+		answer["username"] = user.Username
+		if !user.EmailVerified {
+			answer["email"] = ""
+		}
+	}
+	writeJSON(response, http.StatusOK, answer)
 }
 
 func summarizeSyncPlan(access accounts.SyncAccess, granted bool, grantEnds *time.Time, plan billing.PlanState, interval string) desktopSyncPlan {

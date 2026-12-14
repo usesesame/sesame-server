@@ -620,10 +620,11 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{email,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the linked
-  account on the hosted service only. `state` is `included`, `active`,
-  `payment_due`, `email_unverified`, `ended` or `none`, and it follows the same
-  check that hosted Sync uses. The other fields appear only when they apply.
+  `{email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the
+  linked account on the hosted service only. A username account gets its
+  `username`, and its `email` is empty until the recovery email is confirmed.
+  `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
+  or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
 - `DELETE /v1/desktop/connection` revokes the connection from the desktop.
 - `GET /v1/account/devices` returns `{devices:[...]}`.
 - `PATCH /v1/account/devices/{deviceId}` with `{deviceName}` returns `204` and
@@ -667,6 +668,10 @@ normal authorization failure and must link again.
   returns `202 {requestId,status:"open"}`. `category` is one of `general`
   (default), `account`, `import`, `sync`, `browser_helper`, `billing`, or
   `bug`; an unrecognized value is rejected with `400 invalid_ticket_category`.
+  A signed-in account's request uses the account's own email and ignores the
+  body's `email`. An account with no email opens the request with none, gets
+  no receipt email and reads replies in the portal. A guest still needs a valid
+  `email`.
   Admin ticket list and detail responses, and the signed-in account's own
   ticket list and detail responses, all include the stored `category`. The
   admin ticket list additionally accepts a `category` query filter using the
@@ -1156,10 +1161,17 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
 `403 admin_step_up_required` and commits no change.
 
 - `GET /v1/admin/users?query=` finds an account by its full email address,
-  in any letter case, or by its full account id, and returns
-  `{users,total}` with at most that one account. Part of an email finds
+  in any letter case, by its username, or by its full account id, and returns
+  `{users,total}` with at most that one account. Each user carries
+  `username?`, `email`, `emailVerified` and `ready`. Part of an email finds
   nothing, and an empty `query` answers `400 user_search_required`, so the
   console cannot list every account.
+- `POST /v1/admin/invites` takes `{expiresInHours}` from 1 to 168 and answers
+  `201 {inviteUrl,expiresAt}`. The link opens `/register` on the account portal
+  with a one-use invitation that is bound to no address. Only its hash is
+  stored and written to the audit log, so the link is shown once. It needs
+  step-up and `users:manage`, and any other expiry answers
+  `400 invalid_invite_expiry`.
 - `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
   `legal_order` or `person_asked`. Any other reason answers
@@ -1198,7 +1210,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   exempt from automatic closing until staff closes them. It returns
   `200 {ticket,emailSent}`. Replying through
   `POST /v1/admin/support/{ticketID}/reply` to an anonymous abuse ticket with
-  no reporter email answers `409 anonymous_ticket`.
+  no reporter email answers `409 anonymous_ticket`. A reply to a ticket from a
+  signed-in account with no email is posted in the support portal and sends no
+  email. Support tickets carry `accountUsername?` when the requester's account
+  has a username, and the ticket list `query` also matches that username.
 - `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
   `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
   in the same transaction as its audit entry. It answers `503` when the email

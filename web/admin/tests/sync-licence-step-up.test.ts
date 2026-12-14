@@ -7,7 +7,7 @@ const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
 const admin: AdminAccount = { id: 'admin-billing', email: 'billing@example.invalid', role: 'billing', mfaVerified: true, suspended: false, createdAt: '2026-01-01T00:00:00Z', permissions: ['users:read', 'plans:write', 'licences:write'] }
-const account = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
+const account = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })

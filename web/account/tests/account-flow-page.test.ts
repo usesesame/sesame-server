@@ -17,7 +17,7 @@ function apiFailure(message: string, code: string) {
   return Object.assign(new Error(message), { code })
 }
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 beforeEach(() => {
   window.history.replaceState({}, '', `/verify-email#token=${'t'.repeat(40)}`)
@@ -165,4 +165,20 @@ test('says before an email change that it removes every passkey', () => {
   window.history.replaceState({}, '', `/confirm-email-change#token=${'t'.repeat(40)}`)
   render(AccountFlowPage, { mode: 'confirm-email-change', onAuthenticated: vi.fn() })
   expect(screen.getByText(/Your passkeys are removed/)).toBeTruthy()
+})
+
+test('a forgotten password is reset by username or by email, and the code route is offered', async () => {
+  auth.requestPasswordRecovery.mockResolvedValue(undefined)
+  render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
+  expect(screen.getByRole('link', { name: 'Use it instead' }).getAttribute('href')).toBe('/recover')
+  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: ' Ada ' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
+  expect(await screen.findByText('If the account has a verified email, a reset link is on its way.')).toBeTruthy()
+  expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ username: 'ada' })
+  cleanup()
+  render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
+  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'old@example.invalid' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
+  await screen.findByText('If the account has a verified email, a reset link is on its way.')
+  expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ email: 'old@example.invalid' })
 })

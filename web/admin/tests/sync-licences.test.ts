@@ -24,7 +24,7 @@ const paid: SyncLicence = { id: 'licence-billing', product: 'sync', source: 'bil
 const ended: SyncLicence = { id: 'licence-old', product: 'sync', source: 'manual', status: 'revoked', issuedAt: '2026-10-01T00:00:00Z' }
 
 function user(licences: SyncLicence[]): User {
-  return { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences }
+  return { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences }
 }
 
 function mockApp(me: AdminAccount, detail: () => User) {

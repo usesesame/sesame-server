@@ -18,7 +18,7 @@ function admin(role: Role, permissions: Permission[]): AdminAccount {
   return { id: `admin-${role}`, email: `${role}@example.invalid`, role, mfaVerified: true, suspended: false, createdAt: '2026-01-01T00:00:00Z', permissions }
 }
 
-const person: User = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
+const person: User = { id: 'user-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 
 const preview = { payment: { invoiceId: 'in_fictional0001', status: 'paid', amountMinor: 1000, refundableMinor: 1000, currency: 'eur', paidAt: '2026-11-02T10:00:00Z', disputed: false, alreadyRefunded: false, refundablePayments: 1 }, periodEnd: '2027-11-02T10:00:00Z', withdrawn: false, canKeepSync: true }
 

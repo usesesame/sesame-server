@@ -3,14 +3,14 @@ import { attemptTime, nextStep, verificationEmailSentence, type NextStepInput } 
 
 const ready: NextStepInput = {
   email: 'tester@example.invalid',
-  emailVerified: true,
+  ready: true,
   betaGranted: true,
   desktopLinkReady: true,
   connectedDesktops: 0,
 }
 
 test('an address that is not verified comes first and names where the link went', () => {
-  const step = nextStep({ ...ready, emailVerified: false, connectedDesktops: 0 })
+  const step = nextStep({ ...ready, ready: false, connectedDesktops: 0 })
   expect(step?.id).toBe('verify-email')
   expect(step?.body).toContain('tester@example.invalid')
   expect(step?.action).toEqual({ kind: 'verify-email', label: 'Send verification email' })
@@ -43,7 +43,7 @@ test('an account that already has a desktop has nothing left to do', () => {
 })
 
 test('an unverified address wins over every other step', () => {
-  expect(nextStep({ ...ready, emailVerified: false, betaGranted: false, desktopLinkReady: false })?.id).toBe('verify-email')
+  expect(nextStep({ ...ready, ready: false, betaGranted: false, desktopLinkReady: false })?.id).toBe('verify-email')
 })
 
 const at = (iso: string) => `at ${iso.slice(11, 16)}`
@@ -68,7 +68,7 @@ test('a state the portal could not read falls back to the general instruction', 
 })
 
 test('the verify step uses the state sentence and keeps one action', () => {
-  const step = nextStep({ ...ready, email: 'ada@example.test', emailVerified: false, verificationEmail: { state: 'failed' } })
+  const step = nextStep({ ...ready, email: 'ada@example.test', ready: false, verificationEmail: { state: 'failed' } })
   expect(step?.body).toBe('We could not deliver the link to ada@example.test. Check the address is right, then send it again.')
   expect(step?.action).toEqual({ kind: 'verify-email', label: 'Send verification email' })
   expect(step?.secondary).toBeUndefined()
