@@ -94,6 +94,7 @@ func (s *server) desktopLinkingEnabled(r *http.Request) (bool, error) {
 }
 
 func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Sesame-Desktop-Challenge")
 	var challenge string
 	if values := r.Header.Values("Sesame-Desktop-Challenge"); len(values) != 0 {
 		w.Header().Set("Cache-Control", "no-store")

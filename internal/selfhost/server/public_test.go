@@ -85,6 +85,11 @@ func TestCapabilitiesSupportConditionalRequests(t *testing.T) {
 	}
 	second := e.do(req{path: "/v1/capabilities", header: map[string]string{"If-None-Match": etag}})
 	expectStatus(t, second, http.StatusNotModified)
+	for _, response := range []*httptest.ResponseRecorder{first, second} {
+		if response.Header().Get("Vary") != "Sesame-Desktop-Challenge" {
+			t.Errorf("status %d does not distinguish desktop challenges", response.Code)
+		}
+	}
 	if second.Body.Len() != 0 {
 		t.Fatal("a 304 response must have no body")
 	}
@@ -174,7 +179,7 @@ func TestDesktopChallenge(t *testing.T) {
 	for _, value := range []string{nonce, "B" + nonce[1:]} {
 		response := e.do(req{path: "/v1/capabilities", host: "untrusted.example.test", header: map[string]string{name: value, "If-None-Match": "*"}})
 		expectStatus(t, response, http.StatusOK)
-		if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != "" {
+		if response.Header().Get("Vary") != name || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != "" {
 			t.Fatal("challenge response is cacheable")
 		}
 		envelope := decodeBody(t, response)
