@@ -255,6 +255,10 @@ func (a *api) replaceRecoveryCode(response http.ResponseWriter, request *http.Re
 	if !ok {
 		return
 	}
+	if user.Username == "" {
+		writeError(response, http.StatusConflict, "email_account", "This account signs in with its email address and recovers by email.")
+		return
+	}
 	code, codeHash, err := accounts.NewRecoveryCode()
 	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "recovery_code_unavailable", "A new recovery code is temporarily unavailable.")
@@ -266,6 +270,10 @@ func (a *api) replaceRecoveryCode(response http.ResponseWriter, request *http.Re
 	err = store.ReplaceRecoveryCode(request.Context(), user.ID, session.SecurityGeneration, codeHash)
 	if errors.Is(err, accounts.ErrSecurityStateChanged) || errors.Is(err, accounts.ErrNotFound) {
 		writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+		return
+	}
+	if errors.Is(err, accounts.ErrNotUsernameAccount) {
+		writeError(response, http.StatusConflict, "email_account", "This account signs in with its email address and recovers by email.")
 		return
 	}
 	if err != nil {
