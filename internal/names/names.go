@@ -165,27 +165,45 @@ func (c *Claims) Backfill(ctx context.Context, db *sql.DB, systemDomains []strin
 			domains = append(domains, trimmed)
 		}
 	}
-	hashes, err := c.existingNameHashes(ctx, db, domains)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin name backfill: %w", err)
+	}
+	defer tx.Rollback()
+	var done sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT backfilled_at FROM sesame_name_key_check WHERE id FOR UPDATE`).Scan(&done); err != nil {
+		return 0, fmt.Errorf("read name backfill state: %w", err)
+	}
+	if done.Valid {
+		return 0, nil
+	}
+	hashes, err := c.existingNameHashes(ctx, tx, domains)
 	if err != nil {
 		return 0, err
 	}
 	added := 0
 	for _, hash := range hashes {
-		result, err := db.ExecContext(ctx, `
+		result, err := tx.ExecContext(ctx, `
 			INSERT INTO sesame_name_claims (name_hash, claimed_at) VALUES ($1, $2)
 			ON CONFLICT (name_hash) DO NOTHING`, hash, day(now))
 		if err != nil {
-			return added, fmt.Errorf("backfill name: %w", err)
+			return 0, fmt.Errorf("backfill name: %w", err)
 		}
 		if inserted, _ := result.RowsAffected(); inserted > 0 {
 			added++
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sesame_name_key_check SET backfilled_at = $1 WHERE id`, now.UTC()); err != nil {
+		return 0, fmt.Errorf("record name backfill: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit name backfill: %w", err)
+	}
 	return added, nil
 }
 
-func (c *Claims) existingNameHashes(ctx context.Context, db *sql.DB, domains []string) ([][]byte, error) {
-	rows, err := db.QueryContext(ctx, `
+func (c *Claims) existingNameHashes(ctx context.Context, tx *sql.Tx, domains []string) ([][]byte, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT alias.local_part FROM sesame_mail_aliases AS alias
 		WHERE lower(alias.domain) = ANY($1) OR NOT EXISTS (
 			SELECT 1 FROM sesame_mail_custom_domains AS custom

@@ -422,6 +422,24 @@ func TestANewRecoveryCodeNeedsAConfirmationAndEndsTheOldOne(t *testing.T) {
 	}
 }
 
+func TestAnEmailAccountIsRefusedARecoveryCodeBeforeItsConfirmationIsUsed(t *testing.T) {
+	env := newUsernameEnv(t, "public", WorkProofOff, true)
+	owner, ownerID, _ := env.verifiedOwner(t, "emailcode")
+	owner.mustConfirmWithPassword(t)
+	refused := owner.request(http.MethodPost, "/v1/account/recovery-code", nil)
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "email_account") {
+		t.Fatalf("a recovery code for an email account = %d: %s", refused.Code, refused.Body.String())
+	}
+	var set bool
+	if err := env.db.QueryRowContext(context.Background(), `SELECT recovery_code_hash IS NOT NULL FROM sesame_accounts WHERE id = $1`, ownerID).Scan(&set); err != nil || set {
+		t.Fatalf("the refused request stored a recovery code: %v %v", set, err)
+	}
+	chosen := owner.request(http.MethodPost, "/v1/account/username", map[string]any{"username": uniqueUsername("emailcode")})
+	if chosen.Code != http.StatusOK {
+		t.Fatalf("choosing a username after the refusal = %d, so the refusal used the confirmation: %s", chosen.Code, chosen.Body.String())
+	}
+}
+
 func TestChoosingAUsernameNeedsAConfirmationAndAVerifiedEmail(t *testing.T) {
 	env := newUsernameEnv(t, "public", WorkProofOff, true)
 	owner, ownerID, email := env.verifiedOwner(t, "choice")

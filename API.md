@@ -300,7 +300,7 @@ body.
   The name rules and answers are the same as at sign-up.
 - `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.
   It needs a confirmation, described below, and the old code stops working at
-  once. `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and
+  once. An account without a username answers `409 email_account`. `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and
   never the code.
 - `POST /v1/account/recovery-email` with `{email}` returns
   `202 {expiresInSeconds}` and mails a 6-digit code to that address. It needs

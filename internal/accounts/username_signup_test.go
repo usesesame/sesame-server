@@ -681,3 +681,19 @@ func TestAnAccountWithAMailboxKeepsItsMailboxName(t *testing.T) {
 		t.Fatal("the asked-for name was claimed although the mailbox name was used")
 	}
 }
+
+func TestAnEmailAccountCannotStoreARecoveryCode(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	seedEmailAccount(t, db, "acct-email-code", "email-code@example.invalid", true)
+	_, codeHash, err := NewRecoveryCode()
+	if err != nil {
+		t.Fatalf("code: %v", err)
+	}
+	if err := store.ReplaceRecoveryCode(ctx, "acct-email-code", 0, codeHash); !errors.Is(err, ErrNotUsernameAccount) {
+		t.Fatalf("a recovery code for an email account: %v, want ErrNotUsernameAccount", err)
+	}
+	if set, err := store.HasRecoveryCode(ctx, "acct-email-code"); err != nil || set {
+		t.Fatalf("an email account has a recovery code = %v, %v", set, err)
+	}
+}

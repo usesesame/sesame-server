@@ -316,7 +316,11 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		return adminstore.RestrictionNotice{}, false
 	}
 	notice.Send = func(tx *sql.Tx, email string) error {
-		return sender.SendAccountEmailTx(request.Context(), tx, noticeFor(accountID, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL)))
+		message := noticeFor(accountID, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
+		if measure == "account_suspend" {
+			message.SuspensionReason = reason
+		}
+		return sender.SendAccountEmailTx(request.Context(), tx, message)
 	}
 	return notice, true
 }

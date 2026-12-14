@@ -294,6 +294,13 @@ func (s *PostgresStore) ReplaceRecoveryCode(ctx context.Context, accountID strin
 	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
 		return err
 	}
+	var hasUsername bool
+	if err := tx.QueryRowContext(ctx, `SELECT username IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&hasUsername); err != nil {
+		return err
+	}
+	if !hasUsername {
+		return ErrNotUsernameAccount
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET recovery_code_hash = $2 WHERE id = $1 AND suspended_at IS NULL`, accountID, codeHash)
 	if err != nil {
 		return err
