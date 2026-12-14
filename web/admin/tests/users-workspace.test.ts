@@ -31,6 +31,7 @@ function user(overrides: Partial<User> = {}): User {
     id: 'user-test',
     email: 'tester@example.invalid',
     emailVerified: true,
+    ready: true,
     betaAccess: false,
     createdAt: '2026-08-01T00:00:00Z',
     sessionCount: 1,
@@ -97,13 +98,14 @@ test('a lookup with no match says so and sends nothing while typing', async () =
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester' } })
   expect(lookups()).toHaveLength(0)
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
-  expect(await screen.findByText('No account has that email address or id.')).toBeTruthy()
+  expect(await screen.findByText('No account has that username, email address or id.')).toBeTruthy()
   expect(lookups()).toEqual([['/v1/admin/users?query=tester']])
 })
 
 test('opens a user with sessions, devices, and a pending beta warning', async () => {
   const detail = user({
     emailVerified: false,
+    ready: false,
     betaAccess: true,
     sessions: [{ id: 'session-test', label: 'Firefox on Windows', createdAt: '2026-08-30T09:00:00Z', lastSeenAt: '2026-08-31T09:00:00Z', expiresAt: '2026-09-30T09:00:00Z' }],
     devices: [{ id: 'device-test', name: 'Office PC', connectedAt: '2026-08-01T00:00:00Z', expiresAt: '2026-09-01T00:00:00Z' }],
@@ -194,7 +196,7 @@ test('deletes an account only after the inline confirmation', async () => {
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE')
   expect(await screen.findByText('User account deleted.')).toBeTruthy()
   expect(lookups()).toEqual([[lookupPath]])
-  expect(screen.getByText('No account has that email address or id.')).toBeTruthy()
+  expect(screen.getByText('No account has that username, email address or id.')).toBeTruthy()
 })
 
 test('keeps the account when deletion is cancelled', async () => {
@@ -410,17 +412,17 @@ test('says no account matched only after a lookup answers with none', async () =
   await fireEvent.input(screen.getByLabelText('Find a user'), { target: { value: 'nobody@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await waitFor(() => expect(calls).toBe(1))
-  expect(screen.queryByText('No account has that email address or id.')).toBeNull()
+  expect(screen.queryByText('No account has that username, email address or id.')).toBeNull()
   expect(screen.queryByRole('table')).toBeNull()
   refuse(new Error('The lookup could not be finished.'))
   expect(await screen.findByText('The lookup could not be finished.')).toBeTruthy()
-  expect(screen.queryByText('No account has that email address or id.')).toBeNull()
+  expect(screen.queryByText('No account has that username, email address or id.')).toBeNull()
   expect(screen.queryByRole('table')).toBeNull()
   expect(screen.queryByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await waitFor(() => expect(calls).toBe(2))
   answer({ users: [], total: 0 })
-  expect(await screen.findByText('No account has that email address or id.')).toBeTruthy()
+  expect(await screen.findByText('No account has that username, email address or id.')).toBeTruthy()
 })
 
 test('a deletion staged while another account loads is dropped when that account opens', async () => {
@@ -459,7 +461,7 @@ test('warns a user with a reason from the list after the inline confirmation', a
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Warn' }))
   expect(api.mutate).not.toHaveBeenCalled()
-  const reason = screen.getByLabelText('Reason, shown in the email') as HTMLSelectElement
+  const reason = screen.getByLabelText('Reason, shown in the warning') as HTMLSelectElement
   expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
   const confirm = screen.getByRole('button', { name: 'Send warning' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
@@ -537,4 +539,174 @@ test('lets staff set statement of reasons source and facts and suppresses email 
     source: 'notice',
     details: 'Sent phishing links to external recipients.',
   })
+})
+
+test('a username account shows its name, its recovery email state and portal notices', async () => {
+  const named = user({ id: 'user-named', username: 'ada', email: '', emailVerified: false, ready: true, betaAccess: true })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [named], total: 1 }
+    if (path === '/v1/admin/users/user-named') return { user: named }
+    return {}
+  })
+  render(App)
+  await findUser('ada')
+  expect(await screen.findByRole('heading', { level: 2, name: 'ada' })).toBeTruthy()
+  expect(lookups()).toEqual([['/v1/admin/users?query=ada']])
+  const row = screen.getByRole('table').querySelector('tbody tr') as HTMLElement
+  expect(within(row).getByText('No recovery email')).toBeTruthy()
+  expect(within(row).getByText('Eligible')).toBeTruthy()
+  expect(screen.getByText('Username').nextElementSibling?.textContent).toBe('ada')
+  expect(screen.getByText('Recovery email').nextElementSibling?.textContent).toBe('None')
+  expect(screen.queryByText(/Beta is granted but inactive/)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Warn' }))
+  expect(await screen.findByText(/^Send ada a warning in the portal\?/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  expect(await screen.findByText(/Suspend ada\? .*posted to the account notices\./)).toBeTruthy()
+})
+
+test('a username account with a confirmed recovery email is emailed its warning', async () => {
+  const named = user({ id: 'user-mailed', username: 'grace', email: 'grace@example.invalid', emailVerified: true, ready: true })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [named], total: 1 }
+    if (path === '/v1/admin/users/user-mailed') return { user: named }
+    return {}
+  })
+  render(App)
+  await findUser('grace')
+  expect(await screen.findByRole('heading', { level: 2, name: 'grace' })).toBeTruthy()
+  expect(screen.getByText('Recovery email').nextElementSibling?.textContent).toBe('grace@example.invalid')
+  await fireEvent.click(screen.getByRole('button', { name: 'Warn' }))
+  expect(await screen.findByText(/^Email grace a warning\?/)).toBeTruthy()
+})
+
+test('support staff create a one-time invite link and choose how long it lasts', async () => {
+  mockApp(() => ({}))
+  api.mutate.mockResolvedValue({ inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-08T00:00:00Z' })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  await fireEvent.change(screen.getByLabelText('Invite link lasts'), { target: { value: '168' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 168 })
+  const link = await screen.findByLabelText('One-time sign-up link') as HTMLInputElement
+  expect(link.value).toBe('https://account.example.invalid/register?invite=fictional-invite')
+  expect(link.readOnly).toBe(true)
+  expect(screen.getByText(/Works once, until .*It is not shown again\./)).toBeTruthy()
+})
+
+test('an invite defaults to three days', async () => {
+  mockApp(() => ({}))
+  api.mutate.mockResolvedValue({ inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-04T00:00:00Z' })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Create invite link' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 72 })
+})
+
+test('a read only admin sees no invite panel', async () => {
+  mockApp(() => ({}), { role: 'readonly', permissions: ['users:read'] })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await screen.findByLabelText('Find a user')
+  expect(screen.queryByRole('button', { name: 'Create invite link' })).toBeNull()
+})
+
+test('a username account with a mailbox and no recovery email is emailed at its mailbox unless it is suspended', async () => {
+  const boxed = user({ id: 'user-boxed', username: 'lin', email: '', emailVerified: false, ready: true, mailbox: { address: 'lin@example.invalid', outboundEnabled: true } })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [boxed], total: 1 }
+    if (path === '/v1/admin/users/user-boxed') return { user: boxed }
+    return {}
+  })
+  render(App)
+  await findUser('lin')
+  expect(await screen.findByRole('heading', { level: 2, name: 'lin' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Warn' }))
+  expect(await screen.findByText(/^Email lin a warning\?/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  expect(await screen.findByText(/Suspend lin\? .*posted to the account notices\./)).toBeTruthy()
+  expect(screen.queryByText(/Suspend lin\? .*mailbox/)).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
+  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  expect(await screen.findByText(/Pause outgoing mail for lin@example\.invalid\? .*sent to the account mailbox\./)).toBeTruthy()
+})
+
+test('an account with an email and a mailbox names both for a pause and only the email for a suspension', async () => {
+  const both = user({ id: 'user-both', mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: true } })
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [both], total: 1 }
+    if (path === '/v1/admin/users/user-both') return { user: both }
+    return {}
+  })
+  render(App)
+  await findUser()
+  expect(await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  expect(await screen.findByText(/sent to the account email\.$/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
+  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  expect(await screen.findByText(/sent to the account email and mailbox\.$/)).toBeTruthy()
+})
+
+const fictionalInvite = { inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-04T00:00:00Z' }
+
+async function signOutAndInAsAnotherAdmin() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await signIn()
+}
+
+async function signIn() {
+  await fireEvent.input(await screen.findByLabelText('Email'), { target: { value: 'other@example.invalid' } })
+  await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'fictional password' } })
+  await fireEvent.input(screen.getByLabelText('Six-digit code'), { target: { value: '123456' } })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  await screen.findByText('other@example.invalid')
+}
+
+function inviteRoutes(invite: () => Promise<unknown>) {
+  api.mutate.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/invites') return invite()
+    if (path === '/v1/admin/auth/login') return { admin: admin({ id: 'other', email: 'other@example.invalid' }) }
+    return {}
+  })
+}
+
+test('the next admin to sign in on the page does not see the last invite link', async () => {
+  mockApp(() => ({}))
+  inviteRoutes(async () => fictionalInvite)
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  await signOutAndInAsAnotherAdmin()
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Create invite link' })
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(document.body.textContent).not.toContain('fictional-invite')
+})
+
+test('an invite link that arrives after its admin signed out is not shown to the next admin', async () => {
+  mockApp(() => ({}))
+  let deliver: (value: unknown) => void = () => {}
+  inviteRoutes(() => new Promise((resolve) => { deliver = resolve }))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 72 }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await screen.findByLabelText('Email')
+  deliver(fictionalInvite)
+  await signIn()
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Create invite link' })
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(document.body.textContent).not.toContain('fictional-invite')
 })

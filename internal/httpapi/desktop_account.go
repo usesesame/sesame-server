@@ -50,7 +50,7 @@ func (a *api) regenerateDesktopLink(response http.ResponseWriter, request *http.
 	if !ok {
 		return
 	}
-	if !user.BetaAccess || !user.EmailVerified {
+	if !user.BetaAccess || !user.Ready {
 		writeError(response, http.StatusForbidden, "account_access_required", "Verify an eligible beta account before connecting a desktop.")
 		return
 	}

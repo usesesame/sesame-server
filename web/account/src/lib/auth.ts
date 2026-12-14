@@ -1,14 +1,21 @@
-import { API_ROUTES, ApiError, apiRequest, responseError } from './api'
+import { API_ROUTES, ApiError, apiRequest, responseError, type AccountStatement } from './api'
+import type { SignInName } from './usernames'
 import { apiBaseURL } from './runtime-config'
 import { clearSupportDraft } from './support-help'
 import { proveWork } from './workproof'
 
 export interface Account {
   id: string
-  email: string
+  username?: string
+  email?: string
   emailVerified: boolean
+  ready: boolean
   betaAccess: boolean
 }
+
+export type NewRecoveryCode = { account: Account; recoveryCode: string }
+export type NewAccount = NewRecoveryCode & { recoveryEmailSent: boolean }
+export type AccountNotice = AccountStatement
 
 export type RegistrationStatus = {
   mode: 'closed' | 'invite' | 'public'
@@ -101,7 +108,7 @@ export type AccountBootstrap = {
     billing?: boolean
   }
   notificationCounts: { security: number; support: number; product: number }
-  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean }
+  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean; recoveryCodeSet?: boolean }
   verificationEmail?: VerificationEmail
   mail?: unknown
 }
@@ -170,21 +177,95 @@ export async function getRegistrationStatus(): Promise<RegistrationStatus> {
   return await response.json() as RegistrationStatus
 }
 
-export async function register(email: string, password: string, inviteCode: string | undefined, legal: LegalAcceptance, signal?: AbortSignal): Promise<void> {
+export type UsernameRegistration = { username: string; password: string; recoveryEmail?: string; inviteCode?: string }
+
+export async function register(input: UsernameRegistration, legal: LegalAcceptance, signal?: AbortSignal): Promise<NewAccount> {
   const work = await proveWork('register', signal)
   const response = await apiRequest(API_ROUTES.register, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, ...legal, ...(inviteCode ? { inviteCode } : {}), ...(work ? { work } : {}) }),
+    body: JSON.stringify({
+      username: input.username,
+      password: input.password,
+      ...legal,
+      ...(input.recoveryEmail ? { recoveryEmail: input.recoveryEmail } : {}),
+      ...(input.inviteCode ? { inviteCode: input.inviteCode } : {}),
+      ...(work ? { work } : {}),
+    }),
+  })
+  if (!response.ok) throw await requestError(response)
+  const body = await response.json() as { user: Account; recoveryCode: string; recoveryEmailSent?: boolean }
+  return { account: body.user, recoveryCode: body.recoveryCode, recoveryEmailSent: body.recoveryEmailSent === true }
+}
+
+export async function checkUsername(username: string, signal?: AbortSignal): Promise<boolean> {
+  const work = await proveWork('username-check', signal)
+  const response = await apiRequest(API_ROUTES.usernameCheck, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, ...(work ? { work } : {}) }),
+  })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as { available?: boolean }).available === true
+}
+
+export async function recoverWithCode(username: string, code: string, newPassword: string): Promise<NewRecoveryCode> {
+  const response = await apiRequest(API_ROUTES.recoveryCodeConfirm, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, code, newPassword }),
+  })
+  if (!response.ok) throw await requestError(response)
+  const body = await response.json() as { user: Account; recoveryCode: string }
+  return { account: body.user, recoveryCode: body.recoveryCode }
+}
+
+export async function chooseUsername(username: string): Promise<NewRecoveryCode> {
+  const response = await apiRequest(API_ROUTES.username, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }),
+  })
+  if (!response.ok) throw await requestError(response)
+  const body = await response.json() as { user: Account; recoveryCode: string }
+  return { account: body.user, recoveryCode: body.recoveryCode }
+}
+
+export async function replaceRecoveryCode(): Promise<string> {
+  const response = await apiRequest(API_ROUTES.recoveryCode, { method: 'POST' })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as { recoveryCode: string }).recoveryCode
+}
+
+export async function requestRecoveryEmail(email: string): Promise<void> {
+  const response = await apiRequest(API_ROUTES.recoveryEmail, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }),
   })
   if (!response.ok) throw await requestError(response)
 }
 
-export async function signIn(email: string, password: string): Promise<Account> {
+export async function confirmRecoveryEmail(code: string): Promise<Account> {
+  const response = await apiRequest(API_ROUTES.recoveryEmailConfirm, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+  })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as AuthResponse).user
+}
+
+export async function removeRecoveryEmail(): Promise<Account> {
+  const response = await apiRequest(API_ROUTES.recoveryEmail, { method: 'DELETE' })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as AuthResponse).user
+}
+
+export async function listNotices(): Promise<AccountNotice[]> {
+  const response = await apiRequest(API_ROUTES.notices)
+  if (!response.ok) throw await requestError(response)
+  const body = await response.json() as { notices?: AccountNotice[] }
+  return Array.isArray(body.notices) ? body.notices : []
+}
+
+export async function signIn(name: SignInName, password: string): Promise<Account> {
   const response = await apiRequest(API_ROUTES.login, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ ...name, password }),
   })
   if (!response.ok) throw await requestError(response)
   return (await response.json() as AuthResponse).user
@@ -219,9 +300,9 @@ export async function setupPassword(newPassword: string): Promise<void> {
   if (!response.ok) throw await requestError(response)
 }
 
-export async function requestPasswordRecovery(email: string): Promise<void> {
+export async function requestPasswordRecovery(name: SignInName): Promise<void> {
   const response = await apiRequest(API_ROUTES.requestPasswordRecovery, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(name),
   })
   if (!response.ok) throw await requestError(response)
 }

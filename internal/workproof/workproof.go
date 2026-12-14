@@ -114,7 +114,7 @@ func sign(key Key, payload string) string {
 }
 
 func validPurpose(purpose string) bool {
-	return purpose == "register" || purpose == "abuse-report"
+	return purpose == "register" || purpose == "username-check" || purpose == "abuse-report"
 }
 
 func tokenAlphabet(token string) bool {

@@ -26,7 +26,7 @@
 
   $: if (account && !filledFromAccount) {
     filledFromAccount = true
-    if (!email) email = account.email
+    if (!email) email = account.email ?? ''
   }
 
   onDestroy(() => work.abort())

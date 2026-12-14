@@ -8,7 +8,7 @@
   import BillingFacts from './lib/BillingFacts.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
-  import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, auditActor, outboundState, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
@@ -70,6 +70,8 @@
   let inviteEmail = ''
   let inviteRole: Role = 'support'
   let inviteURL = ''
+  let signUpInviteHours = 72
+  let signUpInvite: { inviteUrl: string; expiresAt: string } | null = null
   let busy = false
   let tickets: TicketSummary[] = []
   let ticketTotal = 0
@@ -159,6 +161,7 @@
   })
 
   function applyIdentity(result: AdminIdentity) {
+    signUpInvite = null
     me = result.admin
     deploymentProfile = result.deploymentProfile === 'project' ? 'project' : 'operator'
     billingConfigured = result.billing === true
@@ -187,7 +190,7 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  async function logout() { await mutate('/v1/admin/auth/logout', 'POST'); me = null; page = 'overview' }
+  async function logout() { await mutate('/v1/admin/auth/logout', 'POST'); signUpInvite = null; me = null; page = 'overview' }
 
   function requestStepUp(): Promise<boolean> {
     if (stepUpResolvers.length === 0) {
@@ -662,6 +665,13 @@
   }
 
 
+  async function createSignUpInvite() {
+    busy = true
+    try {
+      signUpInvite = await mutate<{ inviteUrl: string; expiresAt: string }>('/v1/admin/invites', 'POST', { expiresInHours: signUpInviteHours })
+    } catch (reason) { showError(reason) } finally { busy = false }
+  }
+
   async function inviteAdmin() {
     try {
       const result = await mutate<{ setupUrl: string }>('/v1/admin/admins', 'POST', { email: inviteEmail, role: inviteRole })
@@ -838,7 +848,7 @@
       {:else if page === 'support'}
         <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Support status">{supportAnnouncement}</p>
         <div class="toolbar">
-          <input class="search" aria-label="Search tickets" placeholder="Search email or subject" bind:value={ticketQuery} oninput={onTicketSearch} />
+          <input class="search" aria-label="Search tickets" placeholder="Search username, email or subject" bind:value={ticketQuery} oninput={onTicketSearch} />
           <select aria-label="Filter by status" bind:value={ticketStatusFilter} onchange={loadTickets}><option value="">All statuses</option><option value="not_closed">Not closed</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option></select>
           <select aria-label="Filter by priority" bind:value={ticketPriorityFilter} onchange={loadTickets}><option value="">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select>
           <select aria-label="Filter by category" bind:value={ticketCategoryFilter} onchange={loadTickets}><option value="">All categories</option>{#each Object.entries(TICKET_CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
@@ -876,9 +886,9 @@
               <thead><tr><th>Subject</th>{#if !selectedTicket}<th>Requester</th>{/if}<th>Category</th><th>Status</th><th>Priority</th><th>SLA</th><th>Age</th><th>Updated</th></tr></thead>
               <tbody>
                 {#each tickets as ticket (ticket.id)}
-                  <tr role="button" tabindex="0" class:active={selectedTicket?.id === ticket.id} aria-label={`Open ticket ${ticket.subject} from ${ticket.email || 'Anonymous'}`} onclick={() => inspectTicket(ticket.id)} onkeydown={(event) => activateTicketRow(event, ticket.id)}>
-                    <td><strong>{ticket.subject}</strong>{#if selectedTicket}<small class="ticket-requester">{ticket.email || 'Anonymous'}</small>{/if}<small>{ticket.messageCount} message{ticket.messageCount === 1 ? '' : 's'}</small></td>
-                    {#if !selectedTicket}<td>{ticket.email || 'Anonymous'}</td>{/if}
+                  <tr role="button" tabindex="0" class:active={selectedTicket?.id === ticket.id} aria-label={`Open ticket ${ticket.subject} from ${requesterName(ticket)}`} onclick={() => inspectTicket(ticket.id)} onkeydown={(event) => activateTicketRow(event, ticket.id)}>
+                    <td><strong>{ticket.subject}</strong>{#if selectedTicket}<small class="ticket-requester">{requesterName(ticket)}</small>{/if}<small>{ticket.messageCount} message{ticket.messageCount === 1 ? '' : 's'}</small></td>
+                    {#if !selectedTicket}<td>{requesterName(ticket)}</td>{/if}
                     <td><span class="badge badge-neutral">{TICKET_CATEGORY_LABELS[ticket.category]}</span></td>
                     <td><span class="badge" data-status={ticket.status}>{sentenceCase(ticket.status)}</span></td>
                     <td><span class="badge" data-priority={ticket.priority}>{sentenceCase(ticket.priority)}</span></td>
@@ -898,7 +908,7 @@
                 <p class="support-mail-state"><span>Requester receipt email: {ticketMail.deliveryConfigured ? 'on' : 'off, mail is not configured'}</span><span>Staff notification email: {ticketMail.staffNotifyConfigured ? 'on' : 'off'}</span></p>
               {/if}
               <dl>
-                <div><dt>Requester</dt><dd><span>{selectedTicket.email || 'Anonymous'}</span>{#if !selectedTicket.email}<small class="unverified">anonymous</small>{:else if !selectedTicket.accountId}<small class="unverified">not verified</small>{/if}</dd></div>
+                <div><dt>Requester</dt><dd><span>{requesterName(selectedTicket)}</span>{#if !selectedTicket.accountId && !selectedTicket.email}<small class="unverified">anonymous</small>{:else if !selectedTicket.accountId}<small class="unverified">not verified</small>{:else if !selectedTicket.email}<small class="unverified">no email</small>{/if}</dd></div>
                 <div><dt>Assigned to</dt><dd>{assigneeEmail(selectedTicket.assignedAdminId) || 'Unassigned'}</dd></div>
                 <div><dt>Category</dt><dd>{TICKET_CATEGORY_LABELS[selectedTicket.category]}</dd></div>
                 {#if selectedTicket.accountId}<div><dt>Account</dt><dd>{selectedTicket.linkedDevices?.length ? `Linked desktop: ${selectedTicket.linkedDevices.map((device) => device.name).join(', ')}` : 'Signed in, no desktop currently linked'}</dd></div>{:else}<div><dt>Account</dt><dd>{selectedTicket.category === 'abuse' && !selectedTicket.email ? 'Anonymous report' : 'Guest request'}</dd></div>{/if}
@@ -973,13 +983,13 @@
               <div class="thread" role="region" aria-label="Conversation messages" tabindex="0">
                 {#each selectedTicket.messages as message (message.id)}
                   <article class="thread-message" data-role={message.authorRole}>
-                    <div class="message-meta"><strong>{message.authorRole === 'staff' ? message.adminEmail : (selectedTicket.email || 'Anonymous')}</strong><small>{date(message.createdAt)}{#if message.authorRole === 'staff' && message.emailDeliveryReason} · {deliveryReasonLabel(message.emailDeliveryReason)}{#if message.emailAttempts && (message.emailDeliveryReason === 'pending' || message.emailDeliveryReason === 'failed')} · {message.emailAttempts} attempt{message.emailAttempts === 1 ? '' : 's'}{/if}{#if message.emailNextAttemptAt && message.emailDeliveryReason === 'pending'} · retry {date(message.emailNextAttemptAt)}{/if}{/if}</small></div>
+                    <div class="message-meta"><strong>{message.authorRole === 'staff' ? message.adminEmail : requesterName(selectedTicket)}</strong><small>{date(message.createdAt)}{#if message.authorRole === 'staff' && message.emailDeliveryReason} · {deliveryReasonLabel(message.emailDeliveryReason)}{#if message.emailAttempts && (message.emailDeliveryReason === 'pending' || message.emailDeliveryReason === 'failed')} · {message.emailAttempts} attempt{message.emailAttempts === 1 ? '' : 's'}{/if}{#if message.emailNextAttemptAt && message.emailDeliveryReason === 'pending'} · retry {date(message.emailNextAttemptAt)}{/if}{/if}</small></div>
                     <p>{message.body}</p>
                   </article>
                 {/each}
               </div>
               {#if canSupport && selectedTicket.status !== 'closed'}
-                {#if !selectedTicket.email}
+                {#if !selectedTicket.email && !selectedTicket.accountId}
                   <p class="empty">Anonymous report. No reporter email is on file, so no reply email can be sent. Use internal notes to record follow-up.</p>
                 {:else}
                   <div class="reply-composer">
@@ -1007,7 +1017,7 @@
                     <label>Outcome<select aria-label="Abuse decision outcome" bind:value={decisionOutcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                     <textarea aria-label="Decision explanation" bind:value={decisionSummary} placeholder="Explain the decision in 10 to 2,000 characters. Do not include another user's private data." maxlength="2000"></textarea>
                     <div class="reply-actions">
-                      <span class="field-help">{selectedTicket.email ? 'Emails the reporter this decision with redress options under DSA Article 16(5).' : 'Anonymous report. Records the decision on the ticket without sending an email.'}</span>
+                      <span class="field-help">{selectedTicket.email ? 'Emails the reporter this decision with redress options under DSA Article 16(5).' : selectedTicket.accountId ? 'No email is on file. Records the decision on the ticket without sending an email.' : 'Anonymous report. Records the decision on the ticket without sending an email.'}</span>
                       <button class="primary" onclick={sendAbuseDecision} disabled={busy || !decisionOutcome || decisionSummary.trim().length < 10}>{selectedTicket.email ? 'Send decision' : 'Record decision'}</button>
                     </div>
                   </div>
@@ -1034,16 +1044,16 @@
           {/if}
         </div>
       {:else if page === 'users'}
-        <form class="toolbar" onsubmit={findUser}><input class="search" type="search" aria-label="Find a user" placeholder="Full email address or account id" autocomplete="off" bind:value={userQuery} /><button class="primary" type="submit" disabled={!userQuery.trim()}>Find</button></form>
-        {#if lookupState === 'done' && users.length === 0}<p class="empty">No account has that email address or id.</p>{/if}
-        <div class="split-view">{#if users.length}<section class="table-panel"><table><thead><tr><th>Email</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{user.email}</strong><small>{user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.emailVerified ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>{/if}
-          {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{selectedUser.email}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div><div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div></dl>
-            {#if selectedUser.betaAccess && !selectedUser.emailVerified}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
+        <form class="toolbar" onsubmit={findUser}><input class="search" type="search" aria-label="Find a user" placeholder="Username, full email address or account id" autocomplete="off" bind:value={userQuery} /><button class="primary" type="submit" disabled={!userQuery.trim()}>Find</button></form>
+        {#if lookupState === 'done' && users.length === 0}<p class="empty">No account has that username, email address or id.</p>{/if}
+        <div class="split-view">{#if users.length}<section class="table-panel"><table><thead><tr><th>Account</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{accountName(user)}</strong><small>{user.username ? user.email || 'No recovery email' : user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.ready ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>{/if}
+          {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{accountName(selectedUser)}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div>{#if selectedUser.username}<div><dt>Username</dt><dd>{selectedUser.username}</dd></div><div><dt>Recovery email</dt><dd>{selectedUser.email ? `${selectedUser.email}${selectedUser.emailVerified ? '' : ', not confirmed'}` : 'None'}</dd></div>{:else}<div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div>{/if}</dl>
+            {#if selectedUser.betaAccess && !selectedUser.ready}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
             {#if canEditUsers}<div class="action-grid"><button onclick={() => userAction('beta', selectedUser!.betaAccess ? 'DELETE' : 'POST')} disabled={busy}>{selectedUser.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => { cancelPending(); pending = 'user-sessions' }} disabled={busy || pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => { cancelPending(); pending = 'user-warn' }} disabled={busy || pending === 'user-warn'}>Warn</button>{#if selectedUser.mailbox}{#if selectedUser.mailbox.outboundEnabled}<button onclick={openPauseMail} disabled={busy || pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else}<button onclick={() => { cancelPending(); pending = 'user-resume-mail' }} disabled={busy || pending === 'user-resume-mail'}>Resume outgoing mail</button>{/if}{/if}<button onclick={toggleUserSuspension} disabled={busy || pending === 'user-suspend'}>{selectedUser.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if me.role === 'super'}<button class="danger" onclick={() => { cancelPending(); pending = 'user-delete' }} disabled={busy || pending === 'user-delete'}>Delete account</button>{/if}</div>
               {#if pending === 'user-sessions'}
-                <ConfirmRow message={`Sign ${selectedUser.email} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sessions', 'DELETE')} onCancel={cancelPending} />
+                <ConfirmRow message={`Sign ${accountName(selectedUser)} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sessions', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'user-suspend'}
-                <ConfirmRow message={`Suspend ${selectedUser.email}? Every website session ends now, and the account stays suspended until someone unsuspends it. ${suspendReason === 'legal_order' ? 'No email is sent for a legal order.' : 'A statement of reasons email with redress options will be sent to the account email.'}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
+                <ConfirmRow message={`Suspend ${accountName(selectedUser)}? Every website session ends now, and the account stays suspended until someone unsuspends it. ${suspendReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'suspend')}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
                   <label class="confirm-field">Reason<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(SUSPEND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                   {#if suspendReason && suspendReason !== 'legal_order' && suspendReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={suspendSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
@@ -1051,11 +1061,11 @@
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-warn'}
-                <ConfirmRow message={`Email ${selectedUser.email} a warning? It names the reason and says outgoing mail or the account can be stopped next.`} action="Send warning" busy={confirmBusy || busy} ready={warnReason !== ''} onConfirm={() => confirmUserAction('warn', 'POST', { reason: warnReason })} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason, shown in the email<select bind:value={warnReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(WARNING_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                <ConfirmRow message={`${accountHasMail(selectedUser) ? 'Email' : 'Send'} ${accountName(selectedUser)} a warning${accountHasMail(selectedUser) ? '' : ' in the portal'}? It names the reason and says outgoing mail or the account can be stopped next.`} action="Send warning" busy={confirmBusy || busy} ready={warnReason !== ''} onConfirm={() => confirmUserAction('warn', 'POST', { reason: warnReason })} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason, shown in the warning<select bind:value={warnReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(WARNING_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                 </ConfirmRow>
               {:else if pending === 'user-pause-mail'}
-                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? selectedUser.email}? Mail to them still arrives. ${pauseReason === 'legal_order' ? 'No email is sent for a legal order.' : 'A statement of reasons email with redress options will be sent to the account email.'}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== ''} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
+                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}? Mail to them still arrives. ${pauseReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'pause')}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== ''} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
                   <label class="confirm-field">Reason<select bind:value={pauseReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(OUTBOUND_PAUSE_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                   {#if pauseReason && pauseReason !== 'legal_order' && pauseReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={pauseSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
@@ -1063,9 +1073,9 @@
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-resume-mail'}
-                <ConfirmRow tone="change" message={`${outboundState(false, selectedUser.mailbox?.outboundPausedReason ?? '')}. Resume outgoing mail for ${selectedUser.mailbox?.address ?? selectedUser.email}?`} action="Resume outgoing mail" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('mail-outbound', 'DELETE')} onCancel={cancelPending} />
+                <ConfirmRow tone="change" message={`${outboundState(false, selectedUser.mailbox?.outboundPausedReason ?? '')}. Resume outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}?`} action="Resume outgoing mail" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('mail-outbound', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'user-delete'}
-                <ConfirmRow message={`Delete ${selectedUser.email} permanently? This removes the account and cannot be undone.`} action="Delete permanently" busy={confirmBusy || busy} onConfirm={deleteUser} onCancel={cancelPending} />
+                <ConfirmRow message={`Delete ${accountName(selectedUser)} permanently? This removes the account and cannot be undone.`} action="Delete permanently" busy={confirmBusy || busy} onConfirm={deleteUser} onCancel={cancelPending} />
               {/if}
             {/if}
             {#if selectedUser.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{selectedUser.mailbox.address}</small><small>{outboundState(selectedUser.mailbox.outboundEnabled, selectedUser.mailbox.outboundPausedReason)}</small></div></div>{/if}
@@ -1078,9 +1088,9 @@
             {:else}<p class="empty">No Sync licences.</p>{/if}
             {#if canWriteLicences}
               {#if pending === 'licence-end' && liveEndableLicence}
-                <ConfirmRow message={`End the Sync licences granted by hand or kept after a refund for ${selectedUser.email}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
+                <ConfirmRow message={`End the Sync licences granted by hand or kept after a refund for ${accountName(selectedUser)}? Unless they also pay for Sync, their devices stop uploading changes but can still download the synced vault. The change is written to the audit log.`} action="End Sync" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sync-licence', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'licence-grant'}
-                <ConfirmRow tone="change" message={`Grant Sesame Sync to ${selectedUser.email} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
+                <ConfirmRow tone="change" message={`Grant Sesame Sync to ${accountName(selectedUser)} by hand? It lasts until the end date, or until someone ends it if you leave the date empty. The change is written to the audit log.`} action="Grant Sync" busy={confirmBusy || busy} onConfirm={grantSync} onCancel={cancelPending}>
                   <label class="confirm-field">End date, optional<input type="date" bind:value={licenceEnd} /></label>
                 </ConfirmRow>
               {:else if !liveManualLicence}
@@ -1099,7 +1109,7 @@
                 <p class="empty">{refundBlocked(refundPreview)}</p>
                 <div class="action-grid"><button onclick={cancelPending}>Close</button></div>
               {:else if pending === 'refund' && refundPreview}
-                <ConfirmRow message={`Refund the latest payment of ${selectedUser.email}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
+                <ConfirmRow message={`Refund the latest payment of ${accountName(selectedUser)}, ${refundPaymentLine(refundPreview)}? The subscription is cancelled so it never charges again, the person gets an email that names the amount, and the refund is written to the audit log.`} action="Refund payment" busy={confirmBusy || busy} ready={refundReason !== '' && refundAction !== ''} onConfirm={refundLatest} onCancel={cancelPending}>
                   <fieldset class="confirm-field refund-choice">
                     <legend>Sync after the refund</legend>
                     <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={refundAction} disabled={!refundPreview.canKeepSync} /> {refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
@@ -1119,6 +1129,7 @@
             {/each}{:else}<p class="empty">No connected devices.</p>{/if}
           </aside>{/if}
         </div>
+        {#if canEditUsers}<section class="panel"><h2>Invite someone</h2><div class="toolbar"><select aria-label="Invite link lasts" bind:value={signUpInviteHours}><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select><button onclick={createSignUpInvite} disabled={busy}>Create invite link</button></div>{#if signUpInvite}<label>One-time sign-up link<input value={signUpInvite.inviteUrl} readonly onfocus={(event) => event.currentTarget.select()} /></label><p class="invite-note">Works once, until {date(signUpInvite.expiresAt)}. It is not shown again.</p>{/if}</section>{/if}
       {:else if page === 'flags'}
         <section class="panel"><h2>Runtime feature flags</h2><p>Changes take effect without a deployment and are written to the audit log.</p>
           {#each flags as flag (flag.key)}

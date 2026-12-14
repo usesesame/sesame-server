@@ -480,12 +480,12 @@ func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) 
 		return []UserSummary{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT account.id, account.email, account.email_verified_at IS NOT NULL, account.beta_access,
+		SELECT account.id, COALESCE(account.username, ''), COALESCE(account.email, ''), account.email_verified_at IS NOT NULL, account.ready, account.beta_access,
 			account.suspended_at, account.created_at,
 			(SELECT COUNT(*) FROM sesame_sessions session WHERE session.account_id = account.id AND session.expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_desktop_connections device WHERE device.account_id = account.id AND device.expires_at > NOW())
 		FROM sesame_accounts account
-		WHERE LOWER(account.email) = LOWER($1) OR account.id = $1
+		WHERE LOWER(account.email) = LOWER($1) OR account.username = LOWER($1) OR account.id = $1
 		ORDER BY account.created_at DESC LIMIT 2
 	`, term)
 	if err != nil {
@@ -495,7 +495,7 @@ func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) 
 	users := make([]UserSummary, 0)
 	for rows.Next() {
 		var user UserSummary
-		if err := rows.Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess, &user.SuspendedAt, &user.CreatedAt, &user.SessionCount, &user.DeviceCount); err != nil {
+		if err := rows.Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.CreatedAt, &user.SessionCount, &user.DeviceCount); err != nil {
 			return nil, err
 		}
 		users = append(users, user)
@@ -506,10 +506,10 @@ func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) 
 func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	var user UserDetail
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, email_verified_at IS NOT NULL, beta_access, suspended_at,
+		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at,
 			COALESCE(suspended_reason, ''), created_at
 		FROM sesame_accounts WHERE id = $1
-	`, id).Scan(&user.ID, &user.Email, &user.EmailVerified, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.CreatedAt)
+	`, id).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserDetail{}, ErrNotFound
 	}
@@ -625,9 +625,9 @@ func (s *Store) SetBeta(ctx context.Context, actor Account, accountID string, en
 }
 
 func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email string, expiresAt time.Time, ipHash string) (string, error) {
-	email = normalizeEmail(email)
-	if email == "" {
-		return "", errors.New("an invitation needs the email address it is bound to")
+	var boundTo any
+	if normalized := normalizeEmail(email); normalized != "" {
+		boundTo = normalized
 	}
 	token, tokenHash, err := NewToken()
 	if err != nil {
@@ -636,12 +636,13 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 	detail := map[string]any{
 		"maxUses":   1,
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339),
+		"bound":     boundTo != nil,
 	}
 	err = s.mutate(ctx, actor, "user.invite.create", "invite", fmt.Sprintf("%x", tokenHash), ipHash, detail, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO sesame_beta_invites (code_hash, email, max_uses, expires_at)
 			VALUES ($1, $2, 1, $3)
-		`, tokenHash, email, expiresAt)
+		`, tokenHash, boundTo, expiresAt)
 		return err
 	})
 	if err != nil {
@@ -676,7 +677,7 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 			var previousReason string
 			var email string
 			if err := tx.QueryRowContext(ctx, `
-				SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), email
+				SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), COALESCE(email, '')
 				FROM sesame_accounts
 				WHERE id = $1
 				FOR UPDATE

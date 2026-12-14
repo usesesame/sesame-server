@@ -11,9 +11,10 @@ import (
 func TestTheOutboxAcceptsEverySecurityEmailTheAPISends(t *testing.T) {
 	outbox, _, db := testOutbox(t)
 	sender := NewOutboxEmailSender(outbox)
+	accountID := seedNoticeAccount(t, db, "kinds", "", "security-kinds@example.invalid", true)
 	for _, kind := range httpapi.SecurityEmailKinds {
 		if err := sender.SendAccountEmail(context.Background(), httpapi.AccountEmail{
-			Kind: kind, To: "security-kinds@example.invalid", Subject: "Fictional notice", Body: "Fictional notice body.",
+			Kind: kind, AccountID: accountID, To: "security-kinds@example.invalid", Subject: "Fictional notice", Body: "Fictional notice body.",
 			ExpiresAt: time.Now().UTC().Add(time.Hour),
 		}); err != nil {
 			t.Errorf("queue %s: %v", kind, err)

@@ -1,0 +1,356 @@
+package accounts
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+const (
+	contactCodeDigits   = 6
+	contactCodeAttempts = 5
+	noticeListLimit     = 100
+)
+
+var (
+	ErrNotUsernameAccount = errors.New("account signs in by email")
+	ErrContactCodeInvalid = errors.New("contact code does not match")
+	ErrNoRecoveryEmail    = errors.New("account has no recovery email")
+)
+
+type Notice struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Subject   string    `json:"subject"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type ContactStore interface {
+	ListNotices(ctx context.Context, accountID string) ([]Notice, error)
+	LatestSuspensionStatement(ctx context.Context, accountID string) (Notice, bool, error)
+	StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time) error
+	ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time) (User, string, error)
+	RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64) (User, string, error)
+	CreatePasswordRecoveryForUsername(ctx context.Context, username string, tokenHash []byte, expiresAt time.Time) (User, bool, error)
+}
+
+var _ ContactStore = (*PostgresStore)(nil)
+
+type NoticeWriter interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+type NoticeEntry struct {
+	AccountID        string
+	Kind             string
+	Subject          string
+	Body             string
+	SuspensionReason string
+}
+
+func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]string, error) {
+	accountID := entry.AccountID
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
+		SELECT id, $2, $3, $4, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
+	`, accountID, entry.Kind, entry.Subject, entry.Body, entry.SuspensionReason)
+	if err != nil {
+		return nil, fmt.Errorf("record account notice: %w", err)
+	}
+	if inserted, _ := result.RowsAffected(); inserted == 0 {
+		return nil, ErrNotFound
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT email FROM sesame_accounts
+		WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
+		UNION
+		SELECT primary_address FROM sesame_mail_mailboxes WHERE account_id = $1
+	`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list notice addresses: %w", err)
+	}
+	defer rows.Close()
+	var addresses []string
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return nil, fmt.Errorf("scan notice address: %w", err)
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses, rows.Err()
+}
+
+func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]Notice, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id::text, kind, subject, body, created_at FROM sesame_account_notices
+		WHERE account_id = $1
+		ORDER BY created_at DESC, id DESC
+		LIMIT $2
+	`, accountID, noticeListLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	notices := []Notice{}
+	for rows.Next() {
+		var notice Notice
+		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt); err != nil {
+			return nil, err
+		}
+		notice.CreatedAt = notice.CreatedAt.UTC()
+		notices = append(notices, notice)
+	}
+	return notices, rows.Err()
+}
+
+func (s *PostgresStore) LatestSuspensionStatement(ctx context.Context, accountID string) (Notice, bool, error) {
+	var notice Notice
+	err := s.db.QueryRowContext(ctx, `
+		SELECT notice.id::text, notice.kind, notice.subject, notice.body, notice.created_at
+		FROM sesame_account_notices AS notice
+		JOIN sesame_accounts AS account ON account.id = notice.account_id
+		WHERE notice.account_id = $1 AND notice.kind = 'statement-of-reasons'
+		  AND account.suspended_at IS NOT NULL AND notice.created_at >= account.suspended_at
+		  AND notice.suspension_reason = account.suspended_reason
+		ORDER BY notice.created_at DESC, notice.id DESC
+		LIMIT 1
+	`, accountID).Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Notice{}, false, nil
+	}
+	if err != nil {
+		return Notice{}, false, err
+	}
+	notice.CreatedAt = notice.CreatedAt.UTC()
+	return notice, true, nil
+}
+
+func NewContactCode() (string, error) {
+	limit := big.NewInt(1)
+	for i := 0; i < contactCodeDigits; i++ {
+		limit.Mul(limit, big.NewInt(10))
+	}
+	value, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", contactCodeDigits, value), nil
+}
+
+func HashContactCode(accountID, email, code string) []byte {
+	sum := sha256.Sum256([]byte("sesame-contact-code-v1\x00" + accountID + "\x00" + email + "\x00" + code))
+	return sum[:]
+}
+
+func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time) error {
+	if len(codeHash) != sha256.Size {
+		return errors.New("a contact code hash has 32 bytes")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
+		return err
+	}
+	if err := requireActiveUsernameTx(ctx, tx, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_contact_codes (account_id, email, code_hash, security_generation, attempts, expires_at)
+		VALUES ($1, $2, $3, $4, 0, $5)
+		ON CONFLICT (account_id) DO UPDATE
+		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash,
+			security_generation = EXCLUDED.security_generation, attempts = 0, expires_at = EXCLUDED.expires_at
+	`, accountID, email, codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func requireActiveUsernameTx(ctx context.Context, tx *sql.Tx, accountID string) error {
+	var hasUsername, suspended bool
+	err := tx.QueryRowContext(ctx, `SELECT username IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&hasUsername, &suspended)
+	switch {
+	case errors.Is(err, sql.ErrNoRows), err == nil && suspended:
+		return ErrNotFound
+	case err != nil:
+		return err
+	case !hasUsername:
+		return ErrNotUsernameAccount
+	}
+	return nil
+}
+
+func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time) (User, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, "", err
+	}
+	defer tx.Rollback()
+	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
+		return User{}, "", err
+	}
+	if err := requireActiveUsernameTx(ctx, tx, accountID); err != nil {
+		return User{}, "", err
+	}
+	var email, previous string
+	var codeHash []byte
+	var codeGeneration int64
+	var attempts int
+	var expiresAt time.Time
+	var previousVerified bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT code.email, code.code_hash, code.security_generation, code.attempts, code.expires_at,
+			COALESCE(account.email, ''), account.email_verified_at IS NOT NULL
+		FROM sesame_contact_codes AS code
+		JOIN sesame_accounts AS account ON account.id = code.account_id
+		WHERE code.account_id = $1
+		FOR UPDATE OF code
+	`, accountID).Scan(&email, &codeHash, &codeGeneration, &attempts, &expiresAt, &previous, &previousVerified)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, "", ErrContactCodeInvalid
+	}
+	if err != nil {
+		return User{}, "", err
+	}
+	if fresh := time.Now(); fresh.After(now) {
+		now = fresh
+	}
+	if codeGeneration != expectedGeneration || !now.Before(expiresAt) || attempts >= contactCodeAttempts {
+		return User{}, "", s.endContactCode(ctx, tx, accountID)
+	}
+	if !hmac.Equal(HashContactCode(accountID, email, code), codeHash) {
+		if attempts+1 >= contactCodeAttempts {
+			return User{}, "", s.endContactCode(ctx, tx, accountID)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sesame_contact_codes SET attempts = attempts + 1 WHERE account_id = $1`, accountID); err != nil {
+			return User{}, "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return User{}, "", err
+		}
+		return User{}, "", ErrContactCodeInvalid
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, email, now.UTC())
+	if isUniqueViolation(err) {
+		return User{}, "", ErrEmailTaken
+	}
+	if err != nil {
+		return User{}, "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
+		return User{}, "", err
+	}
+	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
+		return User{}, "", err
+	}
+	user, err := userByIDTx(ctx, tx, accountID)
+	if err != nil {
+		return User{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, "", err
+	}
+	if !previousVerified || previous == email {
+		previous = ""
+	}
+	return user, previous, nil
+}
+
+func (s *PostgresStore) endContactCode(ctx context.Context, tx *sql.Tx, accountID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return ErrContactCodeInvalid
+}
+
+func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64) (User, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, "", err
+	}
+	defer tx.Rollback()
+	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
+		return User{}, "", err
+	}
+	if err := requireActiveUsernameTx(ctx, tx, accountID); err != nil {
+		return User{}, "", err
+	}
+	var hasEmail bool
+	var previous string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT email IS NOT NULL, CASE WHEN email_verified_at IS NOT NULL THEN COALESCE(email, '') ELSE '' END
+		FROM sesame_accounts WHERE id = $1
+	`, accountID).Scan(&hasEmail, &previous); err != nil {
+		return User{}, "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
+		return User{}, "", err
+	}
+	if !hasEmail {
+		if err := tx.Commit(); err != nil {
+			return User{}, "", err
+		}
+		return User{}, "", ErrNoRecoveryEmail
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = NULL, email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
+		return User{}, "", err
+	}
+	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
+		return User{}, "", err
+	}
+	user, err := userByIDTx(ctx, tx, accountID)
+	if err != nil {
+		return User{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, "", err
+	}
+	return user, previous, nil
+}
+
+func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, username string, tokenHash []byte, expiresAt time.Time) (User, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, false, err
+	}
+	defer tx.Rollback()
+	var user User
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, username, email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts
+		WHERE username = $1 AND email IS NOT NULL AND email_verified_at IS NOT NULL AND suspended_at IS NULL
+		FOR NO KEY UPDATE
+	`, username).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	found := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		if user.ID, err = newID(); err != nil {
+			return User{}, false, err
+		}
+	} else if err != nil {
+		return User{}, false, err
+	}
+	if err := replaceAccountTokenTx(ctx, tx, user.ID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
+		return User{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, false, err
+	}
+	if !found {
+		return User{}, false, nil
+	}
+	return user, true, nil
+}

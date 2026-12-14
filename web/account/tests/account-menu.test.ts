@@ -20,7 +20,7 @@ function props(overrides: Record<string, unknown> = {}) {
   return {
     calls,
     props: {
-      email: 'tester@example.invalid',
+      accountName: 'tester@example.invalid',
       mail: { url: 'https://mail.example.invalid/', hasMailbox: true },
       theme: 'system' as PortalTheme,
       signingOut: false,

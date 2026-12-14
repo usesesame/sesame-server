@@ -92,8 +92,10 @@ type Account struct {
 
 type UserSummary struct {
 	ID            string     `json:"id"`
+	Username      string     `json:"username,omitempty"`
 	Email         string     `json:"email"`
 	EmailVerified bool       `json:"emailVerified"`
+	Ready         bool       `json:"ready"`
 	BetaAccess    bool       `json:"betaAccess"`
 	SuspendedAt   *time.Time `json:"suspendedAt,omitempty"`
 	CreatedAt     time.Time  `json:"createdAt"`
@@ -391,6 +393,7 @@ func ValidSupportIntakeCategory(c string) bool {
 type TicketSummary struct {
 	ID                 string         `json:"id"`
 	Email              string         `json:"email"`
+	AccountUsername    string         `json:"accountUsername,omitempty"`
 	Subject            string         `json:"subject"`
 	Status             TicketStatus   `json:"status"`
 	Priority           TicketPriority `json:"priority"`

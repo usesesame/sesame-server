@@ -41,7 +41,7 @@ func NewWebAuthnUser(user User, credentials []webauthn.Credential) (*WebAuthnUse
 	if err != nil {
 		return nil, errors.New("account id is not a valid handle")
 	}
-	return &WebAuthnUser{handle: handle, name: user.Email, credentials: credentials}, nil
+	return &WebAuthnUser{handle: handle, name: user.SignInName(), credentials: credentials}, nil
 }
 
 func (u *WebAuthnUser) WebAuthnID() []byte                         { return u.handle }

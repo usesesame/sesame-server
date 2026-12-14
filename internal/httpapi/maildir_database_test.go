@@ -22,6 +22,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/pgpcheck"
 	"usesesame.app/backend/internal/testdb"
@@ -72,6 +73,7 @@ func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler,
 		PrimaryDomain: "mail.example.test",
 		OIDCClientID:  "sesame-mail",
 		SubjectPepper: pepper,
+		Names:         openTestNames(t, store.DB()),
 	})
 	if err != nil {
 		t.Fatalf("new maildir: %v", err)
@@ -347,6 +349,9 @@ func TestMailHTTPEndToEndBearerSessionInternalSecretAndWKD(t *testing.T) {
 		t.Fatalf("wrong OIDC audience status = %d, want 401", wrongAudRec.Code)
 	}
 
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = 'alice-http' WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("name alice: %v", err)
+	}
 	actReq := httptest.NewRequest(http.MethodPost, "/v1/mail/mailbox", strings.NewReader(`{"localPart":"alice-http"}`))
 	actReq.Header.Set("Authorization", "Bearer "+mailToken)
 	actReq.Header.Set("Origin", "https://mail.example.invalid")
@@ -507,7 +512,7 @@ func TestMailWKDErrorRepliesAllowAnyOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open second handle: %v", err)
 	}
-	broken, err := maildir.New(closed, maildir.Config{PrimaryDomain: "mail.example.test", OIDCClientID: "sesame-mail", SubjectPepper: make([]byte, 32)})
+	broken, err := maildir.New(closed, maildir.Config{PrimaryDomain: "mail.example.test", OIDCClientID: "sesame-mail", SubjectPepper: make([]byte, 32), Names: &names.Claims{}})
 	if err != nil {
 		t.Fatalf("new maildir on second handle: %v", err)
 	}
@@ -532,4 +537,57 @@ func TestMailWKDErrorRepliesAllowAnyOrigin(t *testing.T) {
 		limited = get(missingKey)
 	}
 	check("rate limited", limited, http.StatusTooManyRequests)
+}
+
+const testNameKey = "fictional-name-pepper-shared-by-database-tests"
+
+func openTestNames(t *testing.T, db *sql.DB) *names.Claims {
+	t.Helper()
+	claims, err := names.Open(context.Background(), db, testNameKey)
+	if err != nil || !claims.Ready() {
+		t.Fatalf("open name claims: ready=%v err=%v", claims.Ready(), err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+	})
+	return claims
+}
+
+func postMailboxActivation(t *testing.T, handler http.Handler, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/mail/mailbox", strings.NewReader(body))
+	req.RemoteAddr = prefsClientAddr(t)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", "https://mail.example.invalid")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAMailboxOpensOnTheUsernameOverHTTP(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "mailnamed")
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, aliceID)
+	})
+	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", "fictional-mail-client-secret-12345", "https://mail.example.invalid/auth/callback")
+
+	if rec := postMailboxActivation(t, handler, token, `{"localPart":"mail-named"}`); rec.Code != http.StatusConflict || errorCode(t, rec) != "username_required" {
+		t.Fatalf("activation without a username = %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = 'mail-named' WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("name the account: %v", err)
+	}
+	if rec := postMailboxActivation(t, handler, token, `{"localPart":"mail-other"}`); rec.Code != http.StatusConflict || errorCode(t, rec) != "mailbox_name_mismatch" {
+		t.Fatalf("activation on another name = %d %s", rec.Code, rec.Body.String())
+	}
+	rec := postMailboxActivation(t, handler, token, `{}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("activation with no name = %d %s", rec.Code, rec.Body.String())
+	}
+	var mb maildir.Mailbox
+	if err := json.Unmarshal(rec.Body.Bytes(), &mb); err != nil || !strings.HasPrefix(mb.PrimaryAddress, "mail-named@") {
+		t.Fatalf("mailbox = %+v, %v", mb, err)
+	}
 }

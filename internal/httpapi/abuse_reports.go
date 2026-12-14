@@ -268,10 +268,10 @@ func automatedPauseStatementEmail(to, limit, webBaseURL string) AccountEmail {
 
 func (a *api) queueAutomatedPauseStatement(sender TransactionalEmailSender) maildir.PauseNotifier {
 	return func(ctx context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
-		if strings.TrimSpace(pause.Email) == "" || strings.TrimSpace(pause.Limit) == "" {
-			return errors.New("pause statement needs an account email and a limit")
+		if strings.TrimSpace(pause.AccountID) == "" || strings.TrimSpace(pause.Limit) == "" {
+			return errors.New("pause statement needs an account and a limit")
 		}
-		return sender.SendAccountEmailTx(ctx, tx, automatedPauseStatementEmail(pause.Email, pause.Limit, a.config.WebBaseURL))
+		return sender.SendAccountEmailTx(ctx, tx, noticeFor(pause.AccountID, automatedPauseStatementEmail(pause.Email, pause.Limit, a.config.WebBaseURL)))
 	}
 }
 

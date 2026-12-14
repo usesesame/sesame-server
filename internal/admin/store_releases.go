@@ -479,7 +479,7 @@ func (s *Store) SetOwnerReleaseRingMember(ctx context.Context, actor Account, ac
 	return s.mutate(ctx, actor, "release.owner_ring.update", "account", accountID, ipHash, map[string]any{"enabled": enabled, "channel": "owner"}, func(tx *sql.Tx) error {
 		if enabled {
 			var eligible bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sesame_accounts WHERE id = $1 AND email_verified_at IS NOT NULL AND beta_granted_at IS NOT NULL AND suspended_at IS NULL)`, accountID).Scan(&eligible); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sesame_accounts WHERE id = $1 AND ready AND beta_granted_at IS NOT NULL AND suspended_at IS NULL)`, accountID).Scan(&eligible); err != nil {
 				return err
 			}
 			if !eligible {

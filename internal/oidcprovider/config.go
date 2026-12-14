@@ -18,6 +18,7 @@ import (
 const (
 	ScopeOpenID        = "openid"
 	ScopeEmail         = "email"
+	ScopeProfile       = "profile"
 	ScopeOfflineAccess = "offline_access"
 	ScopeProducts      = "sesame:products"
 
@@ -164,7 +165,7 @@ func normalizeClientConfig(client *ClientConfig, allowInsecureLoopback bool) err
 	client.PostLogoutRedirectURIs = postLogouts
 
 	if len(client.AllowedScopes) == 0 {
-		client.AllowedScopes = []string{ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts}
+		client.AllowedScopes = []string{ScopeOpenID, ScopeEmail, ScopeProfile, ScopeOfflineAccess, ScopeProducts}
 	} else {
 		scopes := make([]string, 0, len(client.AllowedScopes)+1)
 		for _, scope := range client.AllowedScopes {
@@ -200,7 +201,7 @@ func normalizeClientConfig(client *ClientConfig, allowInsecureLoopback bool) err
 
 func isKnownScope(scope string) bool {
 	switch scope {
-	case ScopeOpenID, ScopeEmail, ScopeOfflineAccess, ScopeProducts:
+	case ScopeOpenID, ScopeEmail, ScopeProfile, ScopeOfflineAccess, ScopeProducts:
 		return true
 	}
 	return false

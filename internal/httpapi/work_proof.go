@@ -31,7 +31,7 @@ const (
 
 func (a *api) workBits(purpose string) int {
 	switch purpose {
-	case "register":
+	case "register", "username-check":
 		return configuredWorkBits(a.config.RegisterWorkBits, DefaultRegisterWorkBits)
 	case "abuse-report":
 		return configuredWorkBits(a.config.AbuseReportWorkBits, DefaultAbuseReportWorkBits)
