@@ -24,36 +24,42 @@
 
   onDestroy(() => checking?.abort())
 
-  export function markTaken() {
+  function settle(verdict: Exclude<Status, 'checking'>) {
+    checking?.abort()
+    checking = undefined
     checkedName = name
-    status = 'taken'
+    status = verdict
+  }
+
+  export function markTaken() {
+    settle('taken')
   }
 
   export function markRefused() {
-    checkedName = name
-    status = 'refused'
+    settle('refused')
   }
 
   async function check() {
     if (!name || usernameProblem(name) || name === checkedName) return
     checking?.abort()
     const controller = new AbortController()
+    const requested = name
     checking = controller
     status = 'checking'
+    let verdict: Exclude<Status, 'checking'>
     try {
-      const available = await checkUsername(name, controller.signal)
-      if (controller.signal.aborted) return
-      checkedName = name
-      status = available ? 'available' : 'taken'
+      verdict = await checkUsername(requested, controller.signal) ? 'available' : 'taken'
     } catch (reason) {
-      if (controller.signal.aborted) return
-      if (reason instanceof ApiError && reason.code === 'invalid_username') {
-        checkedName = name
-        status = 'refused'
-      } else {
-        status = 'idle'
-      }
+      verdict = reason instanceof ApiError && reason.code === 'invalid_username' ? 'refused' : 'idle'
     }
+    if (controller.signal.aborted) return
+    checking = undefined
+    if (requested !== name || verdict === 'idle') {
+      status = 'idle'
+      return
+    }
+    checkedName = requested
+    status = verdict
   }
 
 </script>

@@ -399,6 +399,7 @@
       onAccountChanged(await removeRecoveryEmail())
       recoveryEmailPassword = ''
       recoveryEmailForm = ''
+      recoveryEmailPending = ''
       notice = 'Recovery email removed.'
     } catch (reason) { recoveryEmailError = failureMessage(reason, 'The recovery email could not be removed.') }
     finally { recoveryEmailBusy = false }

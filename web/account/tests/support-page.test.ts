@@ -100,6 +100,12 @@ test('tells a signed-in requester when reply email is turned off', async () => {
   expect(screen.getByRole('link', { name: 'Change your reply email setting' }).getAttribute('href')).toBe('/account/notifications')
 })
 
+test('tells an account with no email that a recovery email only brings replies to new requests', async () => {
+  mockEmailExpectations(true, true)
+  render(SupportPage, { account: { id: 'account-named', username: 'ada', emailVerified: false, ready: true, betaAccess: true } })
+  expect(await screen.findByText('Replies appear here in the portal. Add a recovery email to get replies to new requests by email.', { exact: false })).toBeTruthy()
+})
+
 test('says email is unavailable when the deployment has no mail configured', async () => {
   mockEmailExpectations(false)
   render(SupportPage, { account: null })

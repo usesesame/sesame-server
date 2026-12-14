@@ -1204,6 +1204,37 @@ test('a username account removes its recovery email after a confirmation', async
   expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.removeRecoveryEmail.mock.invocationCallOrder[0])
 })
 
+for (const removal of ['removed', 'refused'] as const) {
+  test(`a code sent to a new recovery email is ${removal === 'removed' ? 'dropped when' : 'kept when'} the current address is ${removal}`, async () => {
+    const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
+    mockAccess(bootstrap({ account: withEmail }))
+    auth.reauthenticate.mockResolvedValue(undefined)
+    auth.requestRecoveryEmail.mockResolvedValue(undefined)
+    if (removal === 'removed') auth.removeRecoveryEmail.mockResolvedValue(named)
+    else auth.removeRecoveryEmail.mockRejectedValue(new Error('Recovery email is temporarily unavailable.'))
+    render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged: vi.fn(), tab: 'security' })
+    await fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    let form = document.getElementById('recovery-email-form') as HTMLFormElement
+    await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'grace@example.invalid' } })
+    await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+    await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
+    expect(await screen.findByLabelText('Code')).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    form = document.getElementById('recovery-email-form') as HTMLFormElement
+    await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+    await fireEvent.click(within(form).getByRole('button', { name: 'Remove recovery email' }))
+    await vi.waitFor(() => expect(auth.removeRecoveryEmail).toHaveBeenCalled())
+    if (removal === 'removed') {
+      await vi.waitFor(() => expect(screen.queryByLabelText('Code')).toBeNull())
+      expect(screen.queryByText('grace@example.invalid')).toBeNull()
+    } else {
+      expect((await within(form).findByRole('alert')).textContent).toContain('Recovery email is temporarily unavailable.')
+      expect(screen.getByLabelText('Code')).toBeTruthy()
+      expect(screen.getByText('grace@example.invalid')).toBeTruthy()
+    }
+  })
+}
+
 test('a new recovery code needs a confirmation and is shown once', async () => {
   mockAccess(bootstrap({ account: named, security: { activeSessions: 1, connectedDesktops: 0, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false, recoveryCodeSet: true } }))
   auth.reauthenticate.mockResolvedValue(undefined)

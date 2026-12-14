@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte'
-  import { getRegistrationStatus, register, signIn, type Account, type RegistrationStatus } from '../lib/auth'
+  import { getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus } from '../lib/auth'
   import { ApiError, type AccountStatement } from '../lib/api'
   import { LEGAL_VERSION } from '../lib/legal'
   import { parseSafeOAuthNext } from '../lib/oauth-next'
@@ -32,7 +32,11 @@
   let registrationError = ''
   let registration: RegistrationStatus | null = null
   let step: 'form' | 'code' | 'email' = 'form'
-  let created: { account: Account; recoveryCode: string; recoveryEmail: string } | null = null
+  let created: { account: Account; recoveryCode: string; recoveryEmail: string; recoveryEmailSent: boolean } | null = null
+  let resendPassword = ''
+  let resending = false
+  let resendError = ''
+  let resendErrorElement: HTMLElement | undefined
   let error = ''
   let statement: AccountStatement | null = null
   let legalAccepted = false
@@ -182,7 +186,7 @@
         privacyVersion: LEGAL_VERSION,
       }, work.signal)
       onAuthenticated(result.account)
-      created = { account: result.account, recoveryCode: result.recoveryCode, recoveryEmail: result.recoveryEmailSent ? chosenEmail : '' }
+      created = { account: result.account, recoveryCode: result.recoveryCode, recoveryEmail: chosenEmail, recoveryEmailSent: result.recoveryEmailSent }
       step = 'code'
     } catch (reason) {
       failure = reason
@@ -214,6 +218,26 @@
     }
     created = null
     goOn()
+  }
+
+  async function resendRecoveryEmail() {
+    if (!created || resending) return
+    resendError = ''
+    resending = true
+    const address = created.recoveryEmail
+    try {
+      await reauthenticate(resendPassword)
+      await requestRecoveryEmail(address)
+      created = { ...created, recoveryEmailSent: true }
+    } catch (reason) {
+      resendError = reason instanceof Error ? reason.message : 'The code could not be sent.'
+    } finally {
+      resendPassword = ''
+      resending = false
+    }
+    if (!resendError) return
+    await tick()
+    resendErrorElement?.focus()
   }
 
   async function submit() {
@@ -262,7 +286,19 @@
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
       <h1>Confirm your recovery email</h1>
       <div class="auth-form">
-        <ContactCodeForm email={created.recoveryEmail} onConfirmed={(account) => { onAuthenticated(account); created = null; goOn() }} skipLabel="Later" onSkip={() => { created = null; goOn() }} />
+        {#if created.recoveryEmailSent}
+          <ContactCodeForm email={created.recoveryEmail} onConfirmed={(account) => { onAuthenticated(account); created = null; goOn() }} skipLabel="Later" onSkip={() => { created = null; goOn() }} />
+        {:else}
+          <form class="account-form contact-code-form" on:submit|preventDefault={resendRecoveryEmail}>
+            <Notice kind="danger" title={`We couldn't send a code to ${created.recoveryEmail}.`} body="Enter your password to try again." role="alert" />
+            <PasswordField id="auth-resend-password" label="Password" autocomplete="current-password" bind:value={resendPassword} disabled={resending} />
+            {#if resendError}<p class="inline-notice inline-danger" role="alert" tabindex="-1" bind:this={resendErrorElement}><Icon name="error" size={15} />{resendError}</p>{/if}
+            <div class="button-row">
+              <button class="button" type="submit" disabled={resending}>{resending ? 'Sending…' : 'Send code'}</button>
+              <button class="button button-soft" type="button" on:click={() => { created = null; goOn() }} disabled={resending}>Later</button>
+            </div>
+          </form>
+        {/if}
       </div>
     {:else}
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
