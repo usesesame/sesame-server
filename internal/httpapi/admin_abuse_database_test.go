@@ -611,7 +611,7 @@ func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
 		return statement, found
 	}
 
-	act("suspend", "payment_fraud")
+	act("suspend", "abuse")
 	act("mail-outbound", "abuse")
 	if statement, found := shown(); !found || !strings.Contains(statement.Body, "suspended your Sesame account") || strings.Contains(statement.Body, "paused outgoing mail") {
 		t.Fatalf("statement shown after a later mail pause = %+v %v", statement, found)
@@ -630,13 +630,13 @@ func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
 		t.Fatalf("the pause statement left the notice list: %+v", notices)
 	}
 
-	act("suspend", "payment_fraud")
+	act("suspend", "abuse")
 	if _, found := shown(); !found {
 		t.Fatal("a repeated suspension with the same reason lost its statement")
 	}
 	act("suspend", "legal_order")
 	if statement, found := shown(); found {
-		t.Fatalf("the payment fraud statement shown after the reason changed to legal_order = %+v", statement)
+		t.Fatalf("the abuse statement shown after the reason changed to legal_order = %+v", statement)
 	}
 }
 
