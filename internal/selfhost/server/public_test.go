@@ -180,7 +180,7 @@ func TestDesktopChallenge(t *testing.T) {
 		response := e.do(req{path: "/v1/capabilities", host: "untrusted.example.test", header: map[string]string{name: value, "If-None-Match": "*"}})
 		expectStatus(t, response, http.StatusOK)
 		if response.Header().Get("Vary") != name || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != "" {
-			t.Fatal("challenge response is cacheable")
+			t.Fatalf("unexpected challenge headers: Vary=%q Cache-Control=%q ETag=%q", response.Header().Get("Vary"), response.Header().Get("Cache-Control"), response.Header().Get("ETag"))
 		}
 		envelope := decodeBody(t, response)
 		payload, _ := base64.RawURLEncoding.DecodeString(envelope["payload"].(string))
