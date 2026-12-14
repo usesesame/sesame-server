@@ -52,6 +52,8 @@ var (
 	ErrNamesUnavailable      = errors.New("mail names cannot be claimed right now")
 	ErrDNSVerificationFailed = errors.New("dns txt verification record not found")
 	ErrAppPasswordInvalid    = errors.New("app password is invalid")
+	ErrUsernameRequired      = errors.New("account needs a username before it opens a mailbox")
+	ErrMailboxNameMismatch   = errors.New("a mailbox opens on the account username")
 )
 
 type DNSResolver interface {

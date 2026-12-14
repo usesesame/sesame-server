@@ -90,7 +90,7 @@ func TestMailUnsubscribeSendsOnlyValidLinksAndHidesFailures(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "unsubsend")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "unsub-send")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "unsub-send")
 	remote := prefsClientAddr(t)
 
 	for _, body := range []string{
@@ -134,7 +134,7 @@ func TestMailUnsubscribeHasAnHourlyLimitPerAccount(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "unsublimit")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "unsub-limit")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "unsub-limit")
 	base := prefsClientAddr(t)
 	prefix := base[:strings.LastIndex(base[:strings.LastIndex(base, ":")], ".")]
 
@@ -158,7 +158,7 @@ func TestMailUnsubscribeIsUnavailableWithoutASender(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "unsubnone")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "unsub-none")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "unsub-none")
 	rec := unsubscribeRequest(t, handler, token, prefsClientAddr(t), `{"url":"https://list.example.test/u"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d", rec.Code)

@@ -74,7 +74,7 @@ func TestBootstrapSaysWhetherTheAccountHasAMailbox(t *testing.T) {
 	}
 
 	bobToken := mintOIDCAccessTokenForClient(t, handler, bobCookies, bobCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, bobToken, "boot-bob")
+	activateMailboxForPrefs(t, handler, store, bobID, bobToken, "boot-bob")
 	if mail, _ := bootstrapMailField(t, handler, aliceCookies); mail["hasMailbox"] != false {
 		t.Fatalf("another account's mailbox shows for alice: %#v", mail)
 	}
@@ -83,7 +83,7 @@ func TestBootstrapSaysWhetherTheAccountHasAMailbox(t *testing.T) {
 	}
 
 	aliceToken := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, aliceToken, "boot-alice")
+	activateMailboxForPrefs(t, handler, store, aliceID, aliceToken, "boot-alice")
 	if mail, _ := bootstrapMailField(t, handler, aliceCookies); mail["hasMailbox"] != true {
 		t.Fatalf("after activation, mail = %#v", mail)
 	}

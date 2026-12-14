@@ -104,7 +104,7 @@ func TestMailKeyPinsNeedATokenAndAMailbox(t *testing.T) {
 		}
 	}
 
-	activateMailboxForPrefs(t, handler, token, "pins-auth")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "pins-auth")
 	rec := keyPinsRequest(t, handler, http.MethodGet, token, mailOriginForPins, "")
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"version":0,"sealed":null}` {
 		t.Fatalf("new mailbox key pins = %d %s", rec.Code, rec.Body.String())
@@ -131,8 +131,8 @@ func TestMailKeyPinsSaveWithVersionChecksPerMailbox(t *testing.T) {
 	cleanupPrefsAccounts(t, store, aliceID, bobID)
 	alice := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
 	bob := mintOIDCAccessTokenForClient(t, handler, bobCookies, bobCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, alice, "pins-alice")
-	activateMailboxForPrefs(t, handler, bob, "pins-bob")
+	activateMailboxForPrefs(t, handler, store, aliceID, alice, "pins-alice")
+	activateMailboxForPrefs(t, handler, store, bobID, bob, "pins-bob")
 
 	rec := keyPinsRequest(t, handler, http.MethodPut, alice, mailOriginForPins, keyPinsBody(t, 0, keyPinsSealedFixture))
 	if rec.Code != http.StatusOK {
@@ -167,7 +167,7 @@ func TestMailKeyPinsRefuseMalformedBodies(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "pinsbad")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "pins-bad")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "pins-bad")
 
 	huge := "-----BEGIN PGP MESSAGE-----\n\n" + strings.Repeat("wV4D65Or\n", 600*1024/9) + "-----END PGP MESSAGE-----"
 	cases := map[string]string{
@@ -224,7 +224,7 @@ func TestMailKeyPinsAcceptTheLargestSealedListAsJSON(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "pinsbig")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "pins-big")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "pins-big")
 
 	sealed := largestSealedKeyPins(t)
 	body := keyPinsBody(t, 0, sealed)
@@ -245,7 +245,7 @@ func TestMailKeyPinsAllowOneWriterPerVersion(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "pinsrace")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	activateMailboxForPrefs(t, handler, token, "pins-race")
+	activateMailboxForPrefs(t, handler, store, aliceID, token, "pins-race")
 
 	for _, version := range []int64{0, 1} {
 		var wg sync.WaitGroup
@@ -284,7 +284,7 @@ func TestMailKeyPinsAreDeletedWithTheAccount(t *testing.T) {
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "pinsgone")
 	cleanupPrefsAccounts(t, store, aliceID)
 	token := mintOIDCAccessTokenForClient(t, handler, aliceCookies, aliceCSRF, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
-	mb := activateMailboxForPrefs(t, handler, token, "pins-gone")
+	mb := activateMailboxForPrefs(t, handler, store, aliceID, token, "pins-gone")
 	if rec := keyPinsRequest(t, handler, http.MethodPut, token, mailOriginForPins, keyPinsBody(t, 0, keyPinsSealedFixture)); rec.Code != http.StatusOK {
 		t.Fatalf("save status=%d body=%s", rec.Code, rec.Body.String())
 	}

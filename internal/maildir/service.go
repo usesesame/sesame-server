@@ -48,6 +48,7 @@ func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
 
 type accountState struct {
 	ID                 string
+	Username           string
 	Ready              bool
 	Suspended          bool
 	SecurityGeneration int64
@@ -232,6 +233,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			a.id,
+			COALESCE(a.username, ''),
 			a.ready,
 			a.suspended_at IS NOT NULL,
 			a.security_generation,
@@ -249,6 +251,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		WHERE a.id = $1
 	`, accountID, accounts.MailProduct, now).Scan(
 		&state.ID,
+		&state.Username,
 		&state.Ready,
 		&state.Suspended,
 		&state.SecurityGeneration,
@@ -293,9 +296,17 @@ func (s *Service) ActivateMailbox(ctx context.Context, accountID, desiredLocalPa
 		return Mailbox{}, false, err
 	}
 
-	localPart, err := normalizeAndValidateLocalPart(desiredLocalPart)
+	if state.Username == "" {
+		return Mailbox{}, false, ErrUsernameRequired
+	}
+	localPart, err := normalizeAndValidateLocalPart(state.Username)
 	if err != nil {
 		return Mailbox{}, false, err
+	}
+	if requested := strings.TrimSpace(desiredLocalPart); requested != "" {
+		if normalized, err := normalizeAndValidateLocalPart(requested); err != nil || normalized != localPart {
+			return Mailbox{}, false, ErrMailboxNameMismatch
+		}
 	}
 	domain := s.cfg.PrimaryDomain
 	address := localPart + "@" + domain
@@ -346,15 +357,6 @@ func (s *Service) ActivateMailbox(ctx context.Context, accountID, desiredLocalPa
 		return Mailbox{}, false, fmt.Errorf("insert primary alias: %w", err)
 	}
 
-	if err := s.claimName(ctx, tx, localPart, now); err != nil {
-		if errors.Is(err, ErrConflict) {
-			_ = tx.Rollback()
-			if raced, getErr := s.GetMailbox(ctx, accountID); getErr == nil {
-				return raced, false, nil
-			}
-		}
-		return Mailbox{}, false, err
-	}
 	if err := tx.Commit(); err != nil {
 		return Mailbox{}, false, fmt.Errorf("commit activate mailbox: %w", err)
 	}

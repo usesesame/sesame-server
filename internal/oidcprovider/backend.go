@@ -7,6 +7,7 @@ import (
 
 type AccountSnapshot struct {
 	ID                 string
+	Username           string
 	Email              string
 	EmailVerified      bool
 	Suspended          bool

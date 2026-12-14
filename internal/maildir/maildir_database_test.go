@@ -326,7 +326,7 @@ func TestSuspensionBlocksEveryPathWithNoSelfReactivation(t *testing.T) {
 	ctx := context.Background()
 
 	accountID := seedAccount(t, store, "susp", true, true)
-	mb, created, err := svc.ActivateMailbox(ctx, accountID, "alice")
+	mb, created, err := openMailbox(t, svc, store, accountID, "alice")
 	if err != nil || !created {
 		t.Fatalf("activate mailbox: %v created=%v", err, created)
 	}
@@ -392,11 +392,11 @@ func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 
 	aliceID := seedAccount(t, store, "alice", true, false)
 	bobID := seedAccount(t, store, "bob", true, false)
-	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "alice-gate")
+	alice, _, err := openMailbox(t, svc, store, aliceID, "alice-gate")
 	if err != nil {
 		t.Fatalf("activate alice: %v", err)
 	}
-	bob, _, err := svc.ActivateMailbox(ctx, bobID, "bob-gate")
+	bob, _, err := openMailbox(t, svc, store, bobID, "bob-gate")
 	if err != nil {
 		t.Fatalf("activate bob: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 	ctx := context.Background()
 
 	paidID := seedAccount(t, store, "paidburst", true, true)
-	mb, _, err := svc.ActivateMailbox(ctx, paidID, "burst-sender")
+	mb, _, err := openMailbox(t, svc, store, paidID, "burst-sender")
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -510,7 +510,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 	}
 
 	delayedID := seedAccount(t, store, "delayedbounce", true, true)
-	mb2, _, err := svc.ActivateMailbox(ctx, delayedID, "delayed-sender")
+	mb2, _, err := openMailbox(t, svc, store, delayedID, "delayed-sender")
 	if err != nil {
 		t.Fatalf("activate mb2: %v", err)
 	}
@@ -534,7 +534,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 	}
 
 	compID := seedAccount(t, store, "complaint", true, true)
-	mb3, _, err := svc.ActivateMailbox(ctx, compID, "complaint-sender")
+	mb3, _, err := openMailbox(t, svc, store, compID, "complaint-sender")
 	if err != nil {
 		t.Fatalf("activate mb3: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestOverflowSafeQuotaAndFeedbackValidation(t *testing.T) {
 	ctx := context.Background()
 
 	accountID := seedAccount(t, store, "overflow", true, false)
-	mb, _, err := svc.ActivateMailbox(ctx, accountID, "overflow-box")
+	mb, _, err := openMailbox(t, svc, store, accountID, "overflow-box")
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -602,11 +602,11 @@ func TestConcurrencyRacesAntiSquattingIDORAndAppPasswordLifecycle(t *testing.T) 
 
 	aliceID := seedAccount(t, store, "race-a", true, true)
 	bobID := seedAccount(t, store, "race-b", true, true)
-	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "race-alice")
+	alice, _, err := openMailbox(t, svc, store, aliceID, "race-alice")
 	if err != nil {
 		t.Fatalf("activate alice: %v", err)
 	}
-	_, _, err = svc.ActivateMailbox(ctx, bobID, "race-bob")
+	_, _, err = openMailbox(t, svc, store, bobID, "race-bob")
 	if err != nil {
 		t.Fatalf("activate bob: %v", err)
 	}
@@ -715,11 +715,11 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 
 	aliceID := seedAccount(t, store, "hard-a", true, true)
 	bobID := seedAccount(t, store, "hard-b", true, true)
-	alice, _, err := svc.ActivateMailbox(ctx, aliceID, "hard-alice")
+	alice, _, err := openMailbox(t, svc, store, aliceID, "hard-alice")
 	if err != nil {
 		t.Fatalf("activate alice: %v", err)
 	}
-	_, _, err = svc.ActivateMailbox(ctx, bobID, "hard-bob")
+	_, _, err = openMailbox(t, svc, store, bobID, "hard-bob")
 	if err != nil {
 		t.Fatalf("activate bob: %v", err)
 	}
@@ -809,7 +809,7 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 		t.Fatalf("new limitSvc: %v", err)
 	}
 	limUserID := seedAccount(t, store, "domlim", true, true)
-	if _, _, err := limitSvc.ActivateMailbox(ctx, limUserID, "domlim-box"); err != nil {
+	if _, _, err := openMailbox(t, limitSvc, store, limUserID, "domlim-box"); err != nil {
 		t.Fatalf("activate domlim: %v", err)
 	}
 	if _, err := limitSvc.ClaimCustomDomain(ctx, limUserID, "first-lim.example.test"); err != nil {
@@ -863,7 +863,7 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 	}
 
 	complainerID := seedAccount(t, store, "resumecomplaint", true, true)
-	complainer, _, err := svc.ActivateMailbox(ctx, complainerID, "resume-complaint")
+	complainer, _, err := openMailbox(t, svc, store, complainerID, "resume-complaint")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +881,7 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 	}
 
 	senderID := seedAccount(t, store, "resumeburst", true, true)
-	sender, _, err := svc.ActivateMailbox(ctx, senderID, "resume-burst")
+	sender, _, err := openMailbox(t, svc, store, senderID, "resume-burst")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -952,7 +952,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	ctx := context.Background()
 
 	burstID := seedAccount(t, store, "sorburst", true, true)
-	burst, _, err := svc.ActivateMailbox(ctx, burstID, "sor-burst")
+	burst, _, err := openMailbox(t, svc, store, burstID, "sor-burst")
 	if err != nil {
 		t.Fatalf("activate burst: %v", err)
 	}
@@ -964,7 +964,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	}
 
 	complaintID := seedAccount(t, store, "sorcomplaint", true, true)
-	complaint, _, err := svc.ActivateMailbox(ctx, complaintID, "sor-complaint")
+	complaint, _, err := openMailbox(t, svc, store, complaintID, "sor-complaint")
 	if err != nil {
 		t.Fatalf("activate complaint: %v", err)
 	}
@@ -975,7 +975,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	}
 
 	bounceID := seedAccount(t, store, "sorbounce", true, true)
-	bounce, _, err := svc.ActivateMailbox(ctx, bounceID, "sor-bounce")
+	bounce, _, err := openMailbox(t, svc, store, bounceID, "sor-bounce")
 	if err != nil {
 		t.Fatalf("activate bounce: %v", err)
 	}
@@ -986,7 +986,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	}
 
 	ratioID := seedAccount(t, store, "sorratio", true, true)
-	ratio, _, err := svc.ActivateMailbox(ctx, ratioID, "sor-ratio")
+	ratio, _, err := openMailbox(t, svc, store, ratioID, "sor-ratio")
 	if err != nil {
 		t.Fatalf("activate ratio: %v", err)
 	}
@@ -1029,7 +1029,7 @@ func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 	ctx := context.Background()
 
 	complaintID := seedAccount(t, store, "sorfailc", true, true)
-	complaint, _, err := svc.ActivateMailbox(ctx, complaintID, "sor-fail-complaint")
+	complaint, _, err := openMailbox(t, svc, store, complaintID, "sor-fail-complaint")
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -1037,7 +1037,7 @@ func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 		t.Fatal("feedback succeeded although the statement could not be queued")
 	}
 	burstID := seedAccount(t, store, "sorfailb", true, true)
-	burst, _, err := svc.ActivateMailbox(ctx, burstID, "sor-fail-burst")
+	burst, _, err := openMailbox(t, svc, store, burstID, "sor-fail-burst")
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -1074,11 +1074,11 @@ func TestAuthenticatedSubmissionRefusesSenderHeadersTheMailboxDoesNotOwn(t *test
 
 	adaID := seedAccount(t, store, "ada", true, false)
 	graceID := seedAccount(t, store, "grace", true, false)
-	ada, _, err := svc.ActivateMailbox(ctx, adaID, "ada-header")
+	ada, _, err := openMailbox(t, svc, store, adaID, "ada-header")
 	if err != nil {
 		t.Fatalf("activate ada: %v", err)
 	}
-	grace, _, err := svc.ActivateMailbox(ctx, graceID, "grace-header")
+	grace, _, err := openMailbox(t, svc, store, graceID, "grace-header")
 	if err != nil {
 		t.Fatalf("activate grace: %v", err)
 	}
@@ -1166,7 +1166,7 @@ func TestMailNamesAreNeverReusedAfterDeletion(t *testing.T) {
 	ctx := context.Background()
 
 	userDeleted := seedAccount(t, store, "names-user", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, userDeleted, "rasa-user"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, userDeleted, "rasa-user"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := svc.ClaimAlias(ctx, userDeleted, "rasa-alias", "alias.example.test"); err != nil {
@@ -1176,7 +1176,7 @@ func TestMailNamesAreNeverReusedAfterDeletion(t *testing.T) {
 		t.Fatalf("user delete: %v", err)
 	}
 	adminDeleted := seedAccount(t, store, "names-admin", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, adminDeleted, "rasa-admin"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, adminDeleted, "rasa-admin"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, adminDeleted); err != nil {
@@ -1185,11 +1185,11 @@ func TestMailNamesAreNeverReusedAfterDeletion(t *testing.T) {
 
 	newcomer := seedAccount(t, store, "names-new", true, true)
 	for _, name := range []string{"rasa-user", "RASA-USER", "rasa-alias", "rasa-admin"} {
-		if _, _, err := svc.ActivateMailbox(ctx, newcomer, name); !errors.Is(err, maildir.ErrConflict) {
-			t.Fatalf("mailbox %q after deletion: %v, want ErrConflict", name, err)
+		if _, _, err := openMailbox(t, svc, store, newcomer, name); !errors.Is(err, names.ErrTaken) {
+			t.Fatalf("mailbox %q after deletion: %v, want names.ErrTaken", name, err)
 		}
 	}
-	if _, _, err := svc.ActivateMailbox(ctx, newcomer, "rasa-new"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, newcomer, "rasa-new"); err != nil {
 		t.Fatalf("activate a fresh name: %v", err)
 	}
 	for _, name := range []string{"rasa-user", "rasa-alias", "rasa-admin"} {
@@ -1206,15 +1206,15 @@ func TestRefusedNameClaimLeavesNoMailboxBehind(t *testing.T) {
 	ctx := context.Background()
 
 	first := seedAccount(t, store, "names-first", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, first, "held-name"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, first, "held-name"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if err := store.DeleteAccount(ctx, first); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	second := seedAccount(t, store, "names-second", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, second, "held-name"); !errors.Is(err, maildir.ErrConflict) {
-		t.Fatalf("activate a held name: %v, want ErrConflict", err)
+	if _, _, err := openMailbox(t, svc, store, second, "held-name"); !errors.Is(err, names.ErrTaken) {
+		t.Fatalf("activate a held name: %v, want names.ErrTaken", err)
 	}
 	var mailboxes, aliases int
 	if err := store.DB().QueryRowContext(ctx, `
@@ -1226,7 +1226,7 @@ func TestRefusedNameClaimLeavesNoMailboxBehind(t *testing.T) {
 	if mailboxes != 0 || aliases != 0 {
 		t.Fatalf("refused activation left %d mailboxes and %d aliases", mailboxes, aliases)
 	}
-	if _, _, err := svc.ActivateMailbox(ctx, second, "other-name"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, second, "other-name"); err != nil {
 		t.Fatalf("activate another name after the refusal: %v", err)
 	}
 }
@@ -1239,7 +1239,7 @@ func TestOwnDomainAliasesDoNotUseTheSharedNames(t *testing.T) {
 	ctx := context.Background()
 
 	owner := seedAccount(t, store, "names-owner", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, owner, "domain-owner"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, owner, "domain-owner"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "own.example.test")
@@ -1254,7 +1254,7 @@ func TestOwnDomainAliasesDoNotUseTheSharedNames(t *testing.T) {
 		t.Fatalf("own domain alias: %v", err)
 	}
 	other := seedAccount(t, store, "names-other", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, other, "own-name"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, other, "own-name"); err != nil {
 		t.Fatalf("a Sesame mailbox with a name used only on a person's own domain: %v", err)
 	}
 }
@@ -1267,7 +1267,7 @@ func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
 	claims := testNames(t, store)
 
 	early := seedAccount(t, store, "names-early", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, early, "early-name"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, early, "early-name"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := svc.ClaimAlias(ctx, early, "early-alias", "alias.example.test"); err != nil {
@@ -1290,8 +1290,8 @@ func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
 	}
 	late := seedAccount(t, store, "names-late", true, true)
 	for _, name := range []string{"early-name", "early-alias"} {
-		if _, _, err := svc.ActivateMailbox(ctx, late, name); !errors.Is(err, maildir.ErrConflict) {
-			t.Fatalf("mailbox %q from before claims: %v, want ErrConflict", name, err)
+		if _, _, err := openMailbox(t, svc, store, late, name); !errors.Is(err, names.ErrTaken) {
+			t.Fatalf("mailbox %q from before claims: %v, want names.ErrTaken", name, err)
 		}
 	}
 }
@@ -1305,7 +1305,7 @@ func TestBackfillWithoutMailDomainsRecordsSesameNamesOnly(t *testing.T) {
 	claims := testNames(t, store)
 
 	owner := seedAccount(t, store, "names-offline", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, owner, "offline-box"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, owner, "offline-box"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := svc.ClaimAlias(ctx, owner, "offline-alias", "alias.example.test"); err != nil {
@@ -1350,7 +1350,7 @@ func TestADeletedOwnDomainLeavesItsNamesFreeAfterARestart(t *testing.T) {
 	}
 
 	owner := seedAccount(t, store, "names-dropped-domain", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, owner, "dropped-owner"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, owner, "dropped-owner"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "dropped.example.test")
@@ -1388,7 +1388,7 @@ func TestAFailedBackfillRunsAgainAtTheNextStart(t *testing.T) {
 	claims := testNames(t, store)
 
 	owner := seedAccount(t, store, "names-interrupted", true, true)
-	if _, _, err := svc.ActivateMailbox(ctx, owner, "interrupted-box"); err != nil {
+	if _, _, err := openMailbox(t, svc, store, owner, "interrupted-box"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
@@ -1422,13 +1422,13 @@ func TestAFailedBackfillRunsAgainAtTheNextStart(t *testing.T) {
 	}
 }
 
-func TestClosedNameClaimsRefuseNewMailboxesOnly(t *testing.T) {
+func TestClosedNameClaimsStillOpenANamedMailboxButRefuseAliases(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
 	ctx := context.Background()
 	open := newTestService(t, store, clock, newFakeDNS())
 	existing := seedAccount(t, store, "names-existing", true, true)
-	if _, _, err := open.ActivateMailbox(ctx, existing, "kept-box"); err != nil {
+	if _, _, err := openMailbox(t, open, store, existing, "kept-box"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
 	closed, err := maildir.New(store.DB(), maildir.Config{
@@ -1445,15 +1445,44 @@ func TestClosedNameClaimsRefuseNewMailboxesOnly(t *testing.T) {
 		t.Fatalf("existing mailbox with claims closed: %v", err)
 	}
 	fresh := seedAccount(t, store, "names-fresh", true, true)
-	if _, _, err := closed.ActivateMailbox(ctx, fresh, "fresh-box"); !errors.Is(err, maildir.ErrNamesUnavailable) {
-		t.Fatalf("activate with claims closed: %v, want ErrNamesUnavailable", err)
+	if err := chooseTestUsername(store, fresh, "fresh-box"); err != nil {
+		t.Fatalf("choose a username: %v", err)
+	}
+	if mb, _, err := closed.ActivateMailbox(ctx, fresh, ""); err != nil || mb.PrimaryAddress != "fresh-box@mail.example.test" {
+		t.Fatalf("a named account with claims closed = %+v, %v; want its mailbox", mb, err)
 	}
 	if _, err := closed.ClaimAlias(ctx, existing, "fresh-alias", "mail.example.test"); !errors.Is(err, maildir.ErrNamesUnavailable) {
 		t.Fatalf("alias with claims closed: %v, want ErrNamesUnavailable", err)
 	}
-	if _, err := closed.GetMailbox(ctx, fresh); !errors.Is(err, maildir.ErrNotFound) {
-		t.Fatalf("refused activation left a mailbox: %v", err)
+}
+
+func openMailbox(t *testing.T, svc *maildir.Service, store *accounts.PostgresStore, accountID, name string) (maildir.Mailbox, bool, error) {
+	t.Helper()
+	if err := chooseTestUsername(store, accountID, name); err != nil {
+		return maildir.Mailbox{}, false, err
 	}
+	return svc.ActivateMailbox(context.Background(), accountID, name)
+}
+
+func chooseTestUsername(store *accounts.PostgresStore, accountID, name string) error {
+	ctx := context.Background()
+	var generation int64
+	if err := store.DB().QueryRowContext(ctx, `SELECT security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&generation); err != nil {
+		return err
+	}
+	claims, err := names.Open(ctx, store.DB(), testNameKey)
+	if err != nil {
+		return err
+	}
+	_, err = store.ChooseUsername(ctx, accounts.UsernameChoice{
+		AccountID:          accountID,
+		ExpectedGeneration: generation,
+		Username:           name,
+		RecoveryCodeHash:   make([]byte, 32),
+		Names:              claims,
+		Now:                time.Now().UTC(),
+	})
+	return err
 }
 
 func seedUsernameMailAccount(t *testing.T, store *accounts.PostgresStore, username string) string {
@@ -1558,7 +1587,7 @@ func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
 	}
 
 	accountID := seedAccount(t, store, "notready", true, true)
-	mb, _, err := svc.ActivateMailbox(ctx, accountID, "notready-box")
+	mb, _, err := openMailbox(t, svc, store, accountID, "notready-box")
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -1574,7 +1603,7 @@ func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
-	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NULL, username = NULL WHERE id = $1`, accountID); err != nil {
 		t.Fatalf("clear verification: %v", err)
 	}
 
@@ -1608,5 +1637,108 @@ func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
 	}
 	if _, err := svc.ClaimAlias(ctx, accountID, "notready-alias", "mail.example.test"); !errors.Is(err, maildir.ErrEmailUnverified) {
 		t.Fatalf("claim alias = %v, want ErrEmailUnverified", err)
+	}
+}
+
+func countNameClaims(t *testing.T, store *accounts.PostgresStore) int {
+	t.Helper()
+	var count int
+	if err := store.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_name_claims`).Scan(&count); err != nil {
+		t.Fatalf("count name claims: %v", err)
+	}
+	return count
+}
+
+func mailboxCount(t *testing.T, store *accounts.PostgresStore, accountID string) int {
+	t.Helper()
+	var count int
+	if err := store.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_mail_mailboxes WHERE account_id = $1`, accountID).Scan(&count); err != nil {
+		t.Fatalf("count mailboxes: %v", err)
+	}
+	return count
+}
+
+func TestAnAccountWithoutAUsernameCannotOpenAMailbox(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	accountID := seedAccount(t, store, "unnamed", true, true)
+	before := countNameClaims(t, store)
+	for _, requested := range []string{"", "unnamed-box"} {
+		if _, _, err := svc.ActivateMailbox(ctx, accountID, requested); !errors.Is(err, maildir.ErrUsernameRequired) {
+			t.Fatalf("activate %q without a username = %v, want ErrUsernameRequired", requested, err)
+		}
+	}
+	if count := mailboxCount(t, store, accountID); count != 0 {
+		t.Fatalf("mailboxes after the refusal = %d, want 0", count)
+	}
+	if after := countNameClaims(t, store); after != before {
+		t.Fatalf("name claims went from %d to %d", before, after)
+	}
+	if taken, err := claims.Taken(ctx, "unnamed-box"); err != nil || taken {
+		t.Fatalf("unnamed-box taken = %v, %v; want free", taken, err)
+	}
+}
+
+func TestAMailboxOpensOnlyOnTheAccountsUsername(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	accountID := seedAccount(t, store, "named", true, true)
+	if err := chooseTestUsername(store, accountID, "named-owner"); err != nil {
+		t.Fatalf("choose a username: %v", err)
+	}
+	before := countNameClaims(t, store)
+	for _, requested := range []string{"someone-else", "not a name"} {
+		if _, _, err := svc.ActivateMailbox(ctx, accountID, requested); !errors.Is(err, maildir.ErrMailboxNameMismatch) {
+			t.Fatalf("activate %q = %v, want ErrMailboxNameMismatch", requested, err)
+		}
+	}
+	if count := mailboxCount(t, store, accountID); count != 0 {
+		t.Fatalf("mailboxes after the refusal = %d, want 0", count)
+	}
+	if taken, err := claims.Taken(ctx, "someone-else"); err != nil || taken {
+		t.Fatalf("someone-else taken = %v, %v; want free", taken, err)
+	}
+	mb, created, err := svc.ActivateMailbox(ctx, accountID, "")
+	if err != nil || !created || mb.PrimaryAddress != "named-owner@mail.example.test" {
+		t.Fatalf("activate with no name = %+v created=%v err=%v", mb, created, err)
+	}
+	if after := countNameClaims(t, store); after != before {
+		t.Fatalf("name claims went from %d to %d", before, after)
+	}
+
+	matching := seedAccount(t, store, "matching", true, true)
+	if err := chooseTestUsername(store, matching, "named-match"); err != nil {
+		t.Fatalf("choose a username: %v", err)
+	}
+	if mb, created, err := svc.ActivateMailbox(ctx, matching, " Named-Match "); err != nil || !created || mb.PrimaryAddress != "named-match@mail.example.test" {
+		t.Fatalf("activate with the username = %+v created=%v err=%v", mb, created, err)
+	}
+}
+
+func TestAnOlderAccountWithAMailboxButNoUsernameKeepsIt(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	accountID := seedAccount(t, store, "older", true, true)
+	opened, _, err := openMailbox(t, svc, store, accountID, "older-box")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET username = NULL WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("drop the username: %v", err)
+	}
+	mb, created, err := svc.ActivateMailbox(ctx, accountID, "")
+	if err != nil || created || mb.ID != opened.ID || mb.PrimaryAddress != "older-box@mail.example.test" {
+		t.Fatalf("activate for an older account = %+v created=%v err=%v, want its mailbox", mb, created, err)
 	}
 }
