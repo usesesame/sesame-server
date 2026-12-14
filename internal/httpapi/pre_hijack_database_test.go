@@ -33,13 +33,26 @@ type preHijackEmails struct {
 	mu     sync.Mutex
 	links  map[string]string
 	bodies map[string]string
+	db     *sql.DB
 }
 
-func (e *preHijackEmails) SendAccountEmail(_ context.Context, message AccountEmail) error {
+func (e *preHijackEmails) SendAccountEmail(ctx context.Context, message AccountEmail) error {
+	addresses := []string{message.To, message.CopyTo}
+	if e.db != nil && IsAccountNoticeKind(message.Kind) {
+		var err error
+		if addresses, err = recordTestNotice(ctx, e.db, message); err != nil {
+			return err
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.links[message.Kind+"\x00"+strings.ToLower(message.To)] = message.ActionURL
-	e.bodies[message.Kind+"\x00"+strings.ToLower(message.To)] = message.Body
+	for _, address := range addresses {
+		if address == "" {
+			continue
+		}
+		e.links[message.Kind+"\x00"+strings.ToLower(address)] = message.ActionURL
+		e.bodies[message.Kind+"\x00"+strings.ToLower(address)] = message.Body
+	}
 	return nil
 }
 
@@ -385,7 +398,7 @@ func TestPreHijackVerificationRevokesUnverifiedCredentials(t *testing.T) {
 	pendingCode := env.seedDesktopLinkCode(t, accountID)
 
 	denied := attacker.request(http.MethodPost, "/v1/account/desktop-link", nil)
-	if denied.Code != http.StatusForbidden {
+	if denied.Code != http.StatusForbidden || errorCode(t, denied) != "account_access_required" {
 		t.Fatalf("unverified desktop link status = %d: %s", denied.Code, denied.Body.String())
 	}
 

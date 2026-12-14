@@ -21,6 +21,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/pgpcheck"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -274,6 +275,29 @@ func newTestPGPKey(t *testing.T, created time.Time, expireAfter time.Duration) s
 	return "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + b64 + "\n=" + crcB64 + "\n-----END PGP PUBLIC KEY BLOCK-----\n"
 }
 
+const testNameKey = "fictional-name-pepper-shared-by-database-tests"
+
+func testNames(t *testing.T, store *accounts.PostgresStore) *names.Claims {
+	t.Helper()
+	claims, err := names.Open(context.Background(), store.DB(), testNameKey)
+	if err != nil || !claims.Ready() {
+		t.Fatalf("open name claims: ready=%v err=%v", claims.Ready(), err)
+	}
+	forgetNameBackfill(t, store)
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+		_, _ = store.DB().ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
+	})
+	return claims
+}
+
+func forgetNameBackfill(t *testing.T, store *accounts.PostgresStore) {
+	t.Helper()
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`); err != nil {
+		t.Fatalf("forget the name backfill: %v", err)
+	}
+}
+
 func newTestService(t *testing.T, store *accounts.PostgresStore, clock *fakeClock, dns *fakeDNS) *maildir.Service {
 	t.Helper()
 	pepper := []byte("fictional-maildir-subject-pepper-32bytes!")
@@ -282,6 +306,7 @@ func newTestService(t *testing.T, store *accounts.PostgresStore, clock *fakeCloc
 		AllowedDomains:          []string{"alias.example.test"},
 		OIDCClientID:            "sesame-mail",
 		SubjectPepper:           pepper,
+		Names:                   testNames(t, store),
 		FreeQuotaBytes:          1024 * 1024,
 		PaidQuotaBytes:          10 * 1024 * 1024,
 		InboundMissingKeyAction: maildir.InboundActionTempFail,
@@ -774,6 +799,7 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 		PrimaryDomain:    "mail.example.test",
 		OIDCClientID:     "sesame-mail",
 		SubjectPepper:    []byte("fictional-maildir-subject-pepper-32bytes!"),
+		Names:            testNames(t, store),
 		MaxCustomDomains: 2,
 		PendingDomainTTL: time.Hour,
 		DNSResolver:      dns,
@@ -1130,5 +1156,457 @@ func TestAuthenticatedSubmissionRefusesSenderHeadersTheMailboxDoesNotOwn(t *test
 	})
 	if err != nil || response.Action != "reject" {
 		t.Fatalf("DATA without a message got %+v err=%v, want reject", response, err)
+	}
+}
+
+func TestMailNamesAreNeverReusedAfterDeletion(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	userDeleted := seedAccount(t, store, "names-user", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, userDeleted, "rasa-user"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, userDeleted, "rasa-alias", "alias.example.test"); err != nil {
+		t.Fatalf("alias: %v", err)
+	}
+	if err := store.DeleteAccount(ctx, userDeleted); err != nil {
+		t.Fatalf("user delete: %v", err)
+	}
+	adminDeleted := seedAccount(t, store, "names-admin", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, adminDeleted, "rasa-admin"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, adminDeleted); err != nil {
+		t.Fatalf("admin delete: %v", err)
+	}
+
+	newcomer := seedAccount(t, store, "names-new", true, true)
+	for _, name := range []string{"rasa-user", "RASA-USER", "rasa-alias", "rasa-admin"} {
+		if _, _, err := svc.ActivateMailbox(ctx, newcomer, name); !errors.Is(err, maildir.ErrConflict) {
+			t.Fatalf("mailbox %q after deletion: %v, want ErrConflict", name, err)
+		}
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, newcomer, "rasa-new"); err != nil {
+		t.Fatalf("activate a fresh name: %v", err)
+	}
+	for _, name := range []string{"rasa-user", "rasa-alias", "rasa-admin"} {
+		if _, err := svc.ClaimAlias(ctx, newcomer, name, "mail.example.test"); !errors.Is(err, maildir.ErrConflict) {
+			t.Fatalf("alias %q after deletion: %v, want ErrConflict", name, err)
+		}
+	}
+}
+
+func TestRefusedNameClaimLeavesNoMailboxBehind(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+
+	first := seedAccount(t, store, "names-first", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, first, "held-name"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if err := store.DeleteAccount(ctx, first); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	second := seedAccount(t, store, "names-second", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, second, "held-name"); !errors.Is(err, maildir.ErrConflict) {
+		t.Fatalf("activate a held name: %v, want ErrConflict", err)
+	}
+	var mailboxes, aliases int
+	if err := store.DB().QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM sesame_mail_mailboxes WHERE account_id = $1),
+			(SELECT COUNT(*) FROM sesame_mail_aliases WHERE local_part = 'held-name')`, second).Scan(&mailboxes, &aliases); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if mailboxes != 0 || aliases != 0 {
+		t.Fatalf("refused activation left %d mailboxes and %d aliases", mailboxes, aliases)
+	}
+	if _, _, err := svc.ActivateMailbox(ctx, second, "other-name"); err != nil {
+		t.Fatalf("activate another name after the refusal: %v", err)
+	}
+}
+
+func TestOwnDomainAliasesDoNotUseTheSharedNames(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+
+	owner := seedAccount(t, store, "names-owner", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "domain-owner"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "own.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.own.example.test", domainClaim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "own-name", "own.example.test"); err != nil {
+		t.Fatalf("own domain alias: %v", err)
+	}
+	other := seedAccount(t, store, "names-other", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, other, "own-name"); err != nil {
+		t.Fatalf("a Sesame mailbox with a name used only on a person's own domain: %v", err)
+	}
+}
+
+func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	early := seedAccount(t, store, "names-early", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, early, "early-name"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, early, "early-alias", "alias.example.test"); err != nil {
+		t.Fatalf("alias: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
+		t.Fatalf("forget claims: %v", err)
+	}
+	forgetNameBackfill(t, store)
+	added, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now())
+	if err != nil || added != 2 {
+		t.Fatalf("backfill added %d, %v; want 2", added, err)
+	}
+	again, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now())
+	if err != nil || again != 0 {
+		t.Fatalf("second backfill added %d, %v; want 0", again, err)
+	}
+	if err := store.DeleteAccount(ctx, early); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	late := seedAccount(t, store, "names-late", true, true)
+	for _, name := range []string{"early-name", "early-alias"} {
+		if _, _, err := svc.ActivateMailbox(ctx, late, name); !errors.Is(err, maildir.ErrConflict) {
+			t.Fatalf("mailbox %q from before claims: %v, want ErrConflict", name, err)
+		}
+	}
+}
+
+func TestBackfillWithoutMailDomainsRecordsSesameNamesOnly(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	owner := seedAccount(t, store, "names-offline", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "offline-box"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "offline-alias", "alias.example.test"); err != nil {
+		t.Fatalf("alias: %v", err)
+	}
+	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "offline.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.offline.example.test", domainClaim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "offline-own", "offline.example.test"); err != nil {
+		t.Fatalf("own domain alias: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
+		t.Fatalf("forget claims: %v", err)
+	}
+	forgetNameBackfill(t, store)
+	added, err := claims.Backfill(ctx, store.DB(), nil, clock.Now())
+	if err != nil || added != 2 {
+		t.Fatalf("backfill with no Mail domains added %d, %v; want 2", added, err)
+	}
+	for name, want := range map[string]bool{"offline-box": true, "offline-alias": true, "offline-own": false} {
+		taken, err := claims.Taken(ctx, name)
+		if err != nil || taken != want {
+			t.Fatalf("%s taken = %v, %v; want %v", name, taken, err, want)
+		}
+	}
+}
+
+func TestADeletedOwnDomainLeavesItsNamesFreeAfterARestart(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+	claims := testNames(t, store)
+	if _, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	owner := seedAccount(t, store, "names-dropped-domain", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "dropped-owner"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "dropped.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.dropped.example.test", domainClaim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "dropped-own", "dropped.example.test"); err != nil {
+		t.Fatalf("own domain alias: %v", err)
+	}
+	if err := svc.DeleteCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("delete domain: %v", err)
+	}
+	for _, domains := range [][]string{svc.SystemDomains(), nil} {
+		if added, err := claims.Backfill(ctx, store.DB(), domains, clock.Now()); err != nil || added != 0 {
+			t.Fatalf("restart with domains %v added %d, %v; want 0", domains, added, err)
+		}
+	}
+	if taken, err := claims.Taken(ctx, "dropped-own"); err != nil || taken {
+		t.Fatalf("a name used only on a deleted own domain taken = %v, %v", taken, err)
+	}
+	if taken, err := claims.Taken(ctx, "dropped-owner"); err != nil || !taken {
+		t.Fatalf("the mailbox name taken = %v, %v", taken, err)
+	}
+}
+
+func TestAFailedBackfillRunsAgainAtTheNextStart(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	owner := seedAccount(t, store, "names-interrupted", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "interrupted-box"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
+		t.Fatalf("forget claims: %v", err)
+	}
+	dropFault := func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DROP TRIGGER IF EXISTS fictional_backfill_fault ON sesame_name_key_check`)
+		_, _ = store.DB().ExecContext(context.Background(), `DROP FUNCTION IF EXISTS fictional_backfill_fault()`)
+	}
+	dropFault()
+	t.Cleanup(dropFault)
+	if _, err := store.DB().ExecContext(ctx, `
+		CREATE FUNCTION fictional_backfill_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'fictional fault while recording the backfill'; END $$`); err != nil {
+		t.Fatalf("fault function: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `
+		CREATE TRIGGER fictional_backfill_fault BEFORE UPDATE ON sesame_name_key_check
+		FOR EACH ROW EXECUTE FUNCTION fictional_backfill_fault()`); err != nil {
+		t.Fatalf("fault trigger: %v", err)
+	}
+	if _, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err == nil {
+		t.Fatal("a backfill that could not record itself reported success")
+	}
+	if taken, err := claims.Taken(ctx, "interrupted-box"); err != nil || taken {
+		t.Fatalf("a failed backfill kept part of its work: taken = %v, %v", taken, err)
+	}
+	dropFault()
+	if added, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err != nil || added != 1 {
+		t.Fatalf("the next start added %d, %v; want 1", added, err)
+	}
+}
+
+func TestClosedNameClaimsRefuseNewMailboxesOnly(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	ctx := context.Background()
+	open := newTestService(t, store, clock, newFakeDNS())
+	existing := seedAccount(t, store, "names-existing", true, true)
+	if _, _, err := open.ActivateMailbox(ctx, existing, "kept-box"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	closed, err := maildir.New(store.DB(), maildir.Config{
+		PrimaryDomain: "mail.example.test",
+		OIDCClientID:  "sesame-mail",
+		SubjectPepper: []byte("fictional-maildir-subject-pepper-32bytes!"),
+		Names:         &names.Claims{},
+		Now:           clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("new closed service: %v", err)
+	}
+	if _, err := closed.GetMailbox(ctx, existing); err != nil {
+		t.Fatalf("existing mailbox with claims closed: %v", err)
+	}
+	fresh := seedAccount(t, store, "names-fresh", true, true)
+	if _, _, err := closed.ActivateMailbox(ctx, fresh, "fresh-box"); !errors.Is(err, maildir.ErrNamesUnavailable) {
+		t.Fatalf("activate with claims closed: %v, want ErrNamesUnavailable", err)
+	}
+	if _, err := closed.ClaimAlias(ctx, existing, "fresh-alias", "mail.example.test"); !errors.Is(err, maildir.ErrNamesUnavailable) {
+		t.Fatalf("alias with claims closed: %v, want ErrNamesUnavailable", err)
+	}
+	if _, err := closed.GetMailbox(ctx, fresh); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("refused activation left a mailbox: %v", err)
+	}
+}
+
+func seedUsernameMailAccount(t *testing.T, store *accounts.PostgresStore, username string) string {
+	t.Helper()
+	ctx := context.Background()
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	accountID := fmt.Sprintf("%x", raw)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, password_hash) VALUES ($1, $2, 'fictional-mail-hash')`, accountID, username); err != nil {
+		t.Fatalf("seed username account: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+	})
+	if _, err := store.DB().ExecContext(ctx, `
+		INSERT INTO sesame_licences (id, account_id, product, status, source, issued_at)
+		VALUES ($1, $2, 'mail', 'active', 'manual', NOW())
+	`, "lic-"+accountID, accountID); err != nil {
+		t.Fatalf("grant mail licence: %v", err)
+	}
+	return accountID
+}
+
+func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	recorder := &pauseRecorder{}
+	svc.SetPauseNotifier(recorder.notify)
+	ctx := context.Background()
+
+	accountID := seedUsernameMailAccount(t, store, "fictional-finch")
+	mb, _, err := svc.ActivateMailbox(ctx, accountID, "fictional-finch")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if !mb.Ready {
+		t.Fatalf("mailbox = %+v, want ready", mb)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("fictional-finch")); err != nil {
+		t.Fatalf("key directory: %v", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, mb.OIDCSub); err != nil {
+		t.Fatalf("directory by subject: %v", err)
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, mb.PrimaryAddress); err != nil {
+		t.Fatalf("directory by recipient: %v", err)
+	}
+
+	inbound, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+	})
+	if err != nil || inbound.Action == "reject" {
+		t.Fatalf("inbound = %+v err=%v, want it accepted", inbound, err)
+	}
+
+	claim, err := svc.ClaimCustomDomain(ctx, accountID, "finch.example.test")
+	if err != nil {
+		t.Fatalf("claim custom domain: %v", err)
+	}
+	dns.Set("_sesame-verify.finch.example.test", claim.TXTValue)
+	if domain, err := svc.VerifyCustomDomain(ctx, accountID, claim.ID); err != nil || domain.Status != maildir.DomainStatusVerified {
+		t.Fatalf("verify custom domain = %+v err=%v", domain, err)
+	}
+
+	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); err != nil {
+		t.Fatalf("verify app password: %v", err)
+	}
+
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action == "reject" {
+		t.Fatalf("one recipient = %+v err=%v, want it allowed", resp, err)
+	}
+	if resp, err := burstHook(svc, mb, 21); err != nil || resp.Action != "reject" {
+		t.Fatalf("burst = %+v err=%v, want it refused", resp, err)
+	}
+	if len(recorder.pauses) != 1 || recorder.pauses[0].AccountID != accountID || recorder.pauses[0].Email != "" {
+		t.Fatalf("pause statements = %+v, want one with no address", recorder.pauses)
+	}
+}
+
+func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+
+	pendingID := seedAccount(t, store, "notready-new", false, true)
+	if _, _, err := svc.ActivateMailbox(ctx, pendingID, "notready-new"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("activate for an unverified account = %v, want ErrEmailUnverified", err)
+	}
+
+	accountID := seedAccount(t, store, "notready", true, true)
+	mb, _, err := svc.ActivateMailbox(ctx, accountID, "notready-box")
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatalf("register key: %v", err)
+	}
+	claim, err := svc.ClaimCustomDomain(ctx, accountID, "notready.example.test")
+	if err != nil {
+		t.Fatalf("claim custom domain: %v", err)
+	}
+	dns.Set("_sesame-verify.notready.example.test", claim.TXTValue)
+	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	if err != nil {
+		t.Fatalf("create app password: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("clear verification: %v", err)
+	}
+
+	if _, err := svc.LookupWKDKey(ctx, "mail.example.test", pgpcheck.WKDHash("notready-box")); !errors.Is(err, maildir.ErrNotFound) {
+		t.Fatalf("key directory = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.LookupDirectoryBySubject(ctx, mb.OIDCSub); err == nil {
+		t.Fatal("directory by subject answered for an account that is not ready")
+	}
+	if _, err := svc.LookupDirectoryByRecipient(ctx, mb.PrimaryAddress); err == nil {
+		t.Fatal("directory by recipient answered for an account that is not ready")
+	}
+	inbound, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "RCPT"},
+		Envelope: maildir.MTAHookEnvelope{To: []maildir.MTAHookAddress{{Address: mb.PrimaryAddress}}},
+	})
+	if err != nil || inbound.Response == nil || inbound.Response.Status != 550 {
+		t.Fatalf("inbound = %+v err=%v, want 550", inbound, err)
+	}
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action != "reject" || resp.Response == nil || resp.Response.Status != 550 {
+		t.Fatalf("submission = %+v err=%v, want 550", resp, err)
+	}
+	if _, err := svc.VerifyCustomDomain(ctx, accountID, claim.ID); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("verify custom domain = %v, want ErrEmailUnverified", err)
+	}
+	if _, err := svc.CreateAppPassword(ctx, accountID, "Second Client"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("create app password = %v, want ErrEmailUnverified", err)
+	}
+	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
+		t.Fatalf("verify app password = %v, want ErrAppPasswordInvalid", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, accountID, "notready-alias", "mail.example.test"); !errors.Is(err, maildir.ErrEmailUnverified) {
+		t.Fatalf("claim alias = %v, want ErrEmailUnverified", err)
 	}
 }

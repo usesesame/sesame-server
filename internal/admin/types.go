@@ -92,8 +92,10 @@ type Account struct {
 
 type UserSummary struct {
 	ID            string     `json:"id"`
+	Username      string     `json:"username,omitempty"`
 	Email         string     `json:"email"`
 	EmailVerified bool       `json:"emailVerified"`
+	Ready         bool       `json:"ready"`
 	BetaAccess    bool       `json:"betaAccess"`
 	SuspendedAt   *time.Time `json:"suspendedAt,omitempty"`
 	CreatedAt     time.Time  `json:"createdAt"`

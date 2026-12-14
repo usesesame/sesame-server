@@ -27,6 +27,11 @@ test('a passkey sign-in and a password sign-in read differently', () => {
   expect(describeActivity({ type: 'sign_in', label: 'Firefox on Linux' })).toEqual({ title: 'Signed in with your password', detail: 'Firefox on Linux' })
 })
 
+test('a recovery code reset and an email link reset read differently', () => {
+  expect(describeActivity({ type: 'password_recovered', label: 'Firefox on Linux', metadata: { method: 'recovery_code' } })).toEqual({ title: 'Reset the password with the recovery code', detail: 'Firefox on Linux' })
+  expect(describeActivity({ type: 'password_recovered', label: 'Firefox on Linux' })).toEqual({ title: 'Reset the password from an email link', detail: 'Firefox on Linux' })
+})
+
 test('the label names the desktop or passkey and generic labels are left out', () => {
   expect(describeActivity({ type: 'desktop_revoked', label: 'Sesame desktop' })).toEqual({ title: 'Removed a desktop', detail: '' })
   expect(describeActivity({ type: 'desktop_linked', label: 'Studio desktop' })).toEqual({ title: 'Connected a desktop', detail: 'Studio desktop' })

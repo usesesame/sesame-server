@@ -21,6 +21,7 @@ type Licence struct {
 type Access struct {
 	BetaAccess       bool      `json:"betaAccess"`
 	EmailVerified    bool      `json:"emailVerified"`
+	Ready            bool      `json:"ready"`
 	DownloadsAllowed bool      `json:"downloadsAllowed"`
 	Licences         []Licence `json:"licences"`
 }
@@ -72,8 +73,8 @@ type DownloadTicket struct {
 
 func (s *PostgresStore) AccountAccess(ctx context.Context, accountID string) (Access, error) {
 	var access Access
-	err := s.db.QueryRowContext(ctx, `SELECT beta_access, email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).
-		Scan(&access.BetaAccess, &access.EmailVerified)
+	err := s.db.QueryRowContext(ctx, `SELECT beta_access, email_verified_at IS NOT NULL, ready FROM sesame_accounts WHERE id = $1`, accountID).
+		Scan(&access.BetaAccess, &access.EmailVerified, &access.Ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Access{}, ErrNotFound
 	}
@@ -113,7 +114,7 @@ func (s *PostgresStore) AccountAccess(ctx context.Context, accountID string) (Ac
 			break
 		}
 	}
-	access.DownloadsAllowed = access.EmailVerified && (access.BetaAccess || activeLicence)
+	access.DownloadsAllowed = access.Ready && (access.BetaAccess || activeLicence)
 	return access, rows.Err()
 }
 

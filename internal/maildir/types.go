@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"time"
+
+	"usesesame.app/backend/internal/names"
 )
 
 const (
@@ -47,6 +49,7 @@ var (
 	ErrInvalidInput          = errors.New("invalid mail input")
 	ErrConflict              = errors.New("mail resource conflict")
 	ErrLimitReached          = errors.New("mail resource limit reached")
+	ErrNamesUnavailable      = errors.New("mail names cannot be claimed right now")
 	ErrDNSVerificationFailed = errors.New("dns txt verification record not found")
 	ErrAppPasswordInvalid    = errors.New("app password is invalid")
 )
@@ -66,6 +69,7 @@ type Config struct {
 	AllowedDomains          []string
 	OIDCClientID            string
 	SubjectPepper           []byte
+	Names                   *names.Claims
 	FreeQuotaBytes          int64
 	PaidQuotaBytes          int64
 	MaxAliasesFree          int
@@ -85,7 +89,7 @@ type Mailbox struct {
 	PrimaryAddress       string         `json:"primaryAddress"`
 	MailShard            string         `json:"mailShard"`
 	PlanTier             string         `json:"planTier"`
-	EmailVerified        bool           `json:"emailVerified"`
+	Ready                bool           `json:"ready"`
 	PGPFingerprint       string         `json:"pgpFingerprint,omitempty"`
 	PGPKeyUploadedAt     *time.Time     `json:"pgpKeyUploadedAt,omitempty"`
 	PGPExpiresAt         *time.Time     `json:"pgpExpiresAt,omitempty"`

@@ -22,6 +22,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/pgpcheck"
 	"usesesame.app/backend/internal/testdb"
@@ -72,6 +73,7 @@ func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler,
 		PrimaryDomain: "mail.example.test",
 		OIDCClientID:  "sesame-mail",
 		SubjectPepper: pepper,
+		Names:         openTestNames(t, store.DB()),
 	})
 	if err != nil {
 		t.Fatalf("new maildir: %v", err)
@@ -507,7 +509,7 @@ func TestMailWKDErrorRepliesAllowAnyOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open second handle: %v", err)
 	}
-	broken, err := maildir.New(closed, maildir.Config{PrimaryDomain: "mail.example.test", OIDCClientID: "sesame-mail", SubjectPepper: make([]byte, 32)})
+	broken, err := maildir.New(closed, maildir.Config{PrimaryDomain: "mail.example.test", OIDCClientID: "sesame-mail", SubjectPepper: make([]byte, 32), Names: &names.Claims{}})
 	if err != nil {
 		t.Fatalf("new maildir on second handle: %v", err)
 	}
@@ -532,4 +534,18 @@ func TestMailWKDErrorRepliesAllowAnyOrigin(t *testing.T) {
 		limited = get(missingKey)
 	}
 	check("rate limited", limited, http.StatusTooManyRequests)
+}
+
+const testNameKey = "fictional-name-pepper-shared-by-database-tests"
+
+func openTestNames(t *testing.T, db *sql.DB) *names.Claims {
+	t.Helper()
+	claims, err := names.Open(context.Background(), db, testNameKey)
+	if err != nil || !claims.Ready() {
+		t.Fatalf("open name claims: ready=%v err=%v", claims.Ready(), err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+	})
+	return claims
 }
