@@ -697,3 +697,79 @@ func TestAnEmailAccountCannotStoreARecoveryCode(t *testing.T) {
 		t.Fatalf("an email account has a recovery code = %v, %v", set, err)
 	}
 }
+
+func TestALegacyMailboxNameOutsideTheNameRulesIsNotGivenAsAUsername(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	claims := signupClaims(t, db)
+	seedEmailAccount(t, db, "acct-legacy-box", "legacy-box@example.invalid", true)
+	clear := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_mail_mailboxes WHERE account_id = 'acct-legacy-box'`)
+	}
+	clear()
+	t.Cleanup(clear)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, mail_shard, quota_bytes)
+		VALUES ('fictional-mailbox-0002', 'acct-legacy-box', 'fictional-sub-legacy-box', 'account@mail.example.test', 'shard-a', 1024)
+	`); err != nil {
+		t.Fatalf("seed mailbox: %v", err)
+	}
+	if _, err := store.ChooseUsername(ctx, usernameChoice(t, claims, "acct-legacy-box", "fictional-legacy-name", 0)); !errors.Is(err, names.ErrInvalid) {
+		t.Fatalf("choice with a reserved legacy mailbox name: %v, want names.ErrInvalid", err)
+	}
+	var username sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT username FROM sesame_accounts WHERE id = 'acct-legacy-box'`).Scan(&username); err != nil || username.Valid {
+		t.Fatalf("username after the refusal = %v, %v", username, err)
+	}
+}
+
+func TestAStatementRecordedAfterWaitingForTheAccountBelongsToItsSuspension(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	seedEmailAccount(t, db, "acct-late-statement", "late-statement@example.invalid", true)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var started time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = clock_timestamp(), suspended_reason = 'abuse' WHERE id = 'acct-late-statement'`); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+	if _, err := RecordNotice(ctx, tx, NoticeEntry{
+		AccountID: "acct-late-statement", Kind: "statement-of-reasons", Subject: "Fictional late statement",
+		Body: "Fictional statement body.", SuspensionReason: "abuse",
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	statement, found, err := store.LatestSuspensionStatement(ctx, "acct-late-statement")
+	if err != nil || !found || statement.Subject != "Fictional late statement" {
+		t.Fatalf("a statement recorded after the suspension committed = %+v %v %v", statement, found, err)
+	}
+}
+
+func TestAContactCodeExpiresByTheClockAfterTheLock(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	claims := signupClaims(t, db)
+	user, _ := seedRecoverableAccount(t, store, db, claims, "fictional-stale-clock", 97)
+	email := "stale-clock@example.invalid"
+	expiresAt := time.Now().Add(-time.Second)
+	if err := store.StartRecoveryEmail(ctx, user.ID, user.SecurityGeneration, email, HashContactCode(user.ID, email, "123456"), expiresAt); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, _, err := store.ConfirmRecoveryEmail(ctx, user.ID, user.SecurityGeneration, "123456", expiresAt.Add(-time.Minute)); !errors.Is(err, ErrContactCodeInvalid) {
+		t.Fatalf("a code past its expiry with an earlier clock reading: %v, want ErrContactCodeInvalid", err)
+	}
+	var recovery sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT email FROM sesame_accounts WHERE id = $1`, user.ID).Scan(&recovery); err != nil || recovery.Valid {
+		t.Fatalf("recovery email after an expired code = %v, %v", recovery, err)
+	}
+}

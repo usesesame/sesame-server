@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -13,16 +14,39 @@ import (
 
 const startNameKey = "fictional-name-pepper-shared-by-database-tests"
 
+func forgetStartNames(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, statement := range []string{
+		`DELETE FROM sesame_name_claims`,
+		`UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`,
+	} {
+		if _, err := db.ExecContext(context.Background(), statement); err != nil {
+			t.Fatalf("reset the name fixture: %v", err)
+		}
+	}
+}
+
+func requireStartNameFree(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	probe, err := names.Open(context.Background(), db, startNameKey)
+	if err != nil || !probe.Ready() {
+		t.Fatalf("open claims: %v", err)
+	}
+	if taken, err := probe.Taken(context.Background(), name); err != nil || taken {
+		t.Fatalf("%s before the restart: taken = %v, %v", name, taken, err)
+	}
+}
+
 func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	ctx := context.Background()
 	db := store.DB()
-	clear := func() {
+	clear := func() { forgetStartNames(t, db) }
+	clear()
+	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
 		_, _ = db.ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
-	}
-	clear()
-	t.Cleanup(clear)
+	})
 	env := func(key string) string {
 		switch key {
 		case "SESAME_MAIL_PRIMARY_DOMAIN":
@@ -66,6 +90,7 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 	clear()
+	requireStartNameFree(t, db, "start-early")
 
 	if _, _, _, _, err := startMailDir(ctx, env, db, time.Now()); err != nil {
 		t.Fatalf("second start: %v", err)
@@ -127,12 +152,12 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	ctx := context.Background()
 	db := store.DB()
-	clear := func() {
+	clear := func() { forgetStartNames(t, db) }
+	clear()
+	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
 		_, _ = db.ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
-	}
-	clear()
-	t.Cleanup(clear)
+	})
 	mailOn := func(key string) string {
 		switch key {
 		case "SESAME_MAIL_PRIMARY_DOMAIN":
@@ -182,6 +207,7 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 	clear()
+	requireStartNameFree(t, db, "start-offline")
 
 	off, claims, _, _, err := startMailDir(ctx, mailOff, db, time.Now())
 	if err != nil || off != nil {

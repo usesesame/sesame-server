@@ -59,8 +59,8 @@ type NoticeEntry struct {
 func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]string, error) {
 	accountID := entry.AccountID
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason)
-		SELECT id, $2, $3, $4, NULLIF($5, '') FROM sesame_accounts WHERE id = $1
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
+		SELECT id, $2, $3, $4, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
 	`, accountID, entry.Kind, entry.Subject, entry.Body, entry.SuspensionReason)
 	if err != nil {
 		return nil, fmt.Errorf("record account notice: %w", err)
@@ -223,6 +223,9 @@ func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID stri
 	}
 	if err != nil {
 		return User{}, "", err
+	}
+	if fresh := time.Now(); fresh.After(now) {
+		now = fresh
 	}
 	if codeGeneration != expectedGeneration || !now.Before(expiresAt) || attempts >= contactCodeAttempts {
 		return User{}, "", s.endContactCode(ctx, tx, accountID)
