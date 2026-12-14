@@ -283,10 +283,19 @@ func testNames(t *testing.T, store *accounts.PostgresStore) *names.Claims {
 	if err != nil || !claims.Ready() {
 		t.Fatalf("open name claims: ready=%v err=%v", claims.Ready(), err)
 	}
+	forgetNameBackfill(t, store)
 	t.Cleanup(func() {
 		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+		_, _ = store.DB().ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
 	})
 	return claims
+}
+
+func forgetNameBackfill(t *testing.T, store *accounts.PostgresStore) {
+	t.Helper()
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`); err != nil {
+		t.Fatalf("forget the name backfill: %v", err)
+	}
 }
 
 func newTestService(t *testing.T, store *accounts.PostgresStore, clock *fakeClock, dns *fakeDNS) *maildir.Service {
@@ -1267,6 +1276,7 @@ func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
 		t.Fatalf("forget claims: %v", err)
 	}
+	forgetNameBackfill(t, store)
 	added, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now())
 	if err != nil || added != 2 {
 		t.Fatalf("backfill added %d, %v; want 2", added, err)
@@ -1315,6 +1325,7 @@ func TestBackfillWithoutMailDomainsRecordsSesameNamesOnly(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
 		t.Fatalf("forget claims: %v", err)
 	}
+	forgetNameBackfill(t, store)
 	added, err := claims.Backfill(ctx, store.DB(), nil, clock.Now())
 	if err != nil || added != 2 {
 		t.Fatalf("backfill with no Mail domains added %d, %v; want 2", added, err)
@@ -1324,6 +1335,90 @@ func TestBackfillWithoutMailDomainsRecordsSesameNamesOnly(t *testing.T) {
 		if err != nil || taken != want {
 			t.Fatalf("%s taken = %v, %v; want %v", name, taken, err, want)
 		}
+	}
+}
+
+func TestADeletedOwnDomainLeavesItsNamesFreeAfterARestart(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	dns := newFakeDNS()
+	svc := newTestService(t, store, clock, dns)
+	ctx := context.Background()
+	claims := testNames(t, store)
+	if _, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+
+	owner := seedAccount(t, store, "names-dropped-domain", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "dropped-owner"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	domainClaim, err := svc.ClaimCustomDomain(ctx, owner, "dropped.example.test")
+	if err != nil {
+		t.Fatalf("claim domain: %v", err)
+	}
+	dns.Set("_sesame-verify.dropped.example.test", domainClaim.TXTValue)
+	if _, err := svc.VerifyCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+	if _, err := svc.ClaimAlias(ctx, owner, "dropped-own", "dropped.example.test"); err != nil {
+		t.Fatalf("own domain alias: %v", err)
+	}
+	if err := svc.DeleteCustomDomain(ctx, owner, domainClaim.ID); err != nil {
+		t.Fatalf("delete domain: %v", err)
+	}
+	for _, domains := range [][]string{svc.SystemDomains(), nil} {
+		if added, err := claims.Backfill(ctx, store.DB(), domains, clock.Now()); err != nil || added != 0 {
+			t.Fatalf("restart with domains %v added %d, %v; want 0", domains, added, err)
+		}
+	}
+	if taken, err := claims.Taken(ctx, "dropped-own"); err != nil || taken {
+		t.Fatalf("a name used only on a deleted own domain taken = %v, %v", taken, err)
+	}
+	if taken, err := claims.Taken(ctx, "dropped-owner"); err != nil || !taken {
+		t.Fatalf("the mailbox name taken = %v, %v", taken, err)
+	}
+}
+
+func TestAFailedBackfillRunsAgainAtTheNextStart(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	ctx := context.Background()
+	claims := testNames(t, store)
+
+	owner := seedAccount(t, store, "names-interrupted", true, true)
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "interrupted-box"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_name_claims`); err != nil {
+		t.Fatalf("forget claims: %v", err)
+	}
+	dropFault := func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DROP TRIGGER IF EXISTS fictional_backfill_fault ON sesame_name_key_check`)
+		_, _ = store.DB().ExecContext(context.Background(), `DROP FUNCTION IF EXISTS fictional_backfill_fault()`)
+	}
+	dropFault()
+	t.Cleanup(dropFault)
+	if _, err := store.DB().ExecContext(ctx, `
+		CREATE FUNCTION fictional_backfill_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'fictional fault while recording the backfill'; END $$`); err != nil {
+		t.Fatalf("fault function: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `
+		CREATE TRIGGER fictional_backfill_fault BEFORE UPDATE ON sesame_name_key_check
+		FOR EACH ROW EXECUTE FUNCTION fictional_backfill_fault()`); err != nil {
+		t.Fatalf("fault trigger: %v", err)
+	}
+	if _, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err == nil {
+		t.Fatal("a backfill that could not record itself reported success")
+	}
+	if taken, err := claims.Taken(ctx, "interrupted-box"); err != nil || taken {
+		t.Fatalf("a failed backfill kept part of its work: taken = %v, %v", taken, err)
+	}
+	dropFault()
+	if added, err := claims.Backfill(ctx, store.DB(), svc.SystemDomains(), clock.Now()); err != nil || added != 1 {
+		t.Fatalf("the next start added %d, %v; want 1", added, err)
 	}
 }
 
