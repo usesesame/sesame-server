@@ -28,7 +28,7 @@ func ProjectTotalsAt(ctx context.Context, q rowQuerier, asOf, newSince time.Time
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $1),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $1 AND email_verified_at IS NOT NULL),
+			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at < $1 AND ready),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= $2 AND created_at < $1),
 			(SELECT COUNT(*) FROM (
 				SELECT account_id FROM sesame_account_events WHERE event_type IN ('sign_in', 'password_recovered') AND created_at >= $1::timestamptz - INTERVAL '30 days' AND created_at < $1
@@ -39,7 +39,7 @@ func ProjectTotalsAt(ctx context.Context, q rowQuerier, asOf, newSince time.Time
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE `+linkedDesktopCondition("$1")+` AND last_seen_at >= $1::timestamptz - INTERVAL '7 days'),
 			(SELECT COUNT(*) FROM sesame_sync3_vaults WHERE created_at < $1),
 			(SELECT COUNT(DISTINCT licence.account_id) FROM sesame_licences licence JOIN sesame_accounts account ON account.id = licence.account_id
-				WHERE account.email_verified_at IS NOT NULL AND licence.product = $3 AND licence.issued_at < $1 AND `+liveLicenceCondition("$1")+`),
+				WHERE account.ready AND licence.product = $3 AND licence.issued_at < $1 AND `+liveLicenceCondition("$1")+`),
 			(SELECT COUNT(*) FROM sesame_support_requests WHERE created_at >= $2 AND created_at < $1)
 	`, asOf.UTC(), newSince.UTC(), SyncProduct).Scan(&totals.Accounts, &totals.VerifiedAccounts, &totals.NewAccounts, &totals.SignedIn30d, &totals.DesktopsLinked, &totals.DesktopsActive7d, &totals.SyncVaults, &totals.SyncLicences, &totals.NewTickets)
 	return totals, err

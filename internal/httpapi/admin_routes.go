@@ -49,6 +49,10 @@ type inviteAdminRequest struct {
 	Role  adminstore.Role `json:"role"`
 }
 
+type createSignUpInviteRequest struct {
+	ExpiresInHours int `json:"expiresInHours"`
+}
+
 type updateAdminRequest struct {
 	Role      adminstore.Role `json:"role"`
 	Suspended bool            `json:"suspended"`
@@ -189,7 +193,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, "account_suspend", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "account_suspend", reason, input.Source, input.Details)
 				if !okNotice {
 					return
 				}
@@ -216,7 +220,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, "mail_outbound_pause", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "mail_outbound_pause", reason, input.Source, input.Details)
 				if !okNotice {
 					return
 				}
@@ -244,7 +248,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				return
 			}
 			if err := a.config.Admin.WarnUser(request.Context(), actor, accountID, input.Reason, a.adminIPHash(request), func(tx *sql.Tx, email string) error {
-				return sender.SendAccountEmailTx(request.Context(), tx, abuseWarningEmail(email, input.Reason, a.config.WebBaseURL))
+				return sender.SendAccountEmailTx(request.Context(), tx, noticeFor(accountID, abuseWarningEmail(email, input.Reason, a.config.WebBaseURL)))
 			}); err != nil {
 				adminStoreError(response, err)
 				return
@@ -282,7 +286,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 
 var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
 
-func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
+func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
 	source := strings.TrimSpace(rawSource)
 	if !statementSources[source] {
 		writeError(response, http.StatusBadRequest, "invalid_statement_source", "Choose whether this decision came from a notice or from Sesame's own review.")
@@ -316,7 +320,11 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		return adminstore.RestrictionNotice{}, false
 	}
 	notice.Send = func(tx *sql.Tx, email string) error {
-		return sender.SendAccountEmailTx(request.Context(), tx, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
+		message := noticeFor(accountID, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
+		if measure == "account_suspend" {
+			message.SuspensionReason = reason
+		}
+		return sender.SendAccountEmailTx(request.Context(), tx, message)
 	}
 	return notice, true
 }
@@ -549,6 +557,29 @@ func (a *api) inviteAdminAccount(response http.ResponseWriter, request *http.Req
 	}
 	setupURL := strings.TrimSuffix(a.config.AdminOrigin, "/") + "/setup?token=" + url.QueryEscape(token)
 	writeJSON(response, http.StatusCreated, map[string]any{"admin": created, "setupUrl": setupURL, "expiresAt": time.Now().UTC().Add(time.Hour)})
+}
+
+func (a *api) createSignUpInvite(response http.ResponseWriter, request *http.Request) {
+	actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
+	if !ok {
+		return
+	}
+	var input createSignUpInviteRequest
+	if !decodeAdminJSON(response, request, &input) {
+		return
+	}
+	if input.ExpiresInHours < 1 || input.ExpiresInHours > 168 {
+		writeError(response, http.StatusBadRequest, "invalid_invite_expiry", "Use an expiry from 1 to 168 hours.")
+		return
+	}
+	expiresAt := time.Now().UTC().Add(time.Duration(input.ExpiresInHours) * time.Hour)
+	token, err := a.config.Admin.CreateBetaInvite(request.Context(), actor, "", expiresAt, a.adminIPHash(request))
+	if err != nil {
+		adminStoreError(response, err)
+		return
+	}
+	inviteURL := strings.TrimSuffix(a.config.WebBaseURL, "/") + "/register?invite=" + url.QueryEscape(token)
+	writeJSON(response, http.StatusCreated, map[string]any{"inviteUrl": inviteURL, "expiresAt": expiresAt})
 }
 
 func (a *api) deleteAdminAccount(response http.ResponseWriter, request *http.Request) {
@@ -887,7 +918,7 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 			adminStoreError(response, err)
 			return
 		}
-		if strings.TrimSpace(prior.Email) == "" {
+		if prior.AccountID == "" && strings.TrimSpace(prior.Email) == "" {
 			writeError(response, http.StatusConflict, "anonymous_ticket", "This report was submitted without a contact email, so no reply can be sent. Use internal notes to record follow-up.")
 			return
 		}
@@ -923,7 +954,7 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 				writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support is temporarily unavailable.")
 				return
 			}
-			if sendEmail {
+			if sendEmail && prior.Email != "" {
 				if _, ok := a.config.EmailSender.(TransactionalEmailSender); !ok {
 					requestLog(request.Context()).Error("Sesame support reply email requires a transactional email sender")
 					writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support is temporarily unavailable.")

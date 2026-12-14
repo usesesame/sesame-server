@@ -30,15 +30,15 @@ func (s *PostgresStore) SyncAccess(ctx context.Context, accountID string) (SyncA
 }
 
 func (s *PostgresStore) ProductAccess(ctx context.Context, accountID, product string) (SyncAccess, error) {
-	var verified, suspended bool
-	err := s.db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified, &suspended)
+	var ready, suspended bool
+	err := s.db.QueryRowContext(ctx, `SELECT ready, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&ready, &suspended)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SyncAccess{}, ErrNotFound
 	}
 	if err != nil {
 		return SyncAccess{}, err
 	}
-	if !verified {
+	if !ready {
 		return SyncAccess{Denial: SyncDeniedEmailUnverified}, nil
 	}
 	if suspended {
@@ -85,15 +85,15 @@ func (s *PostgresStore) ProductAccess(ctx context.Context, accountID, product st
 }
 
 func (s *PostgresStore) ActiveProducts(ctx context.Context, accountID string) ([]string, error) {
-	var verified, suspended bool
-	err := s.db.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&verified, &suspended)
+	var ready, suspended bool
+	err := s.db.QueryRowContext(ctx, `SELECT ready, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&ready, &suspended)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !verified || suspended {
+	if !ready || suspended {
 		return []string{}, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `

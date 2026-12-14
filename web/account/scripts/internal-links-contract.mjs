@@ -17,6 +17,7 @@ const knownRoutes = new Set([
   '/account/activity',
   '/login',
   '/register',
+  '/recover',
   '/oauth/login',
   '/support',
   '/support/request',

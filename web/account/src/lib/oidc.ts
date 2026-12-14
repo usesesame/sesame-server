@@ -23,6 +23,8 @@ export function describeOIDCScope(scope: string): string {
       return 'Verify your Sesame account identity'
     case 'email':
       return 'Read your verified Sesame account email address'
+    case 'profile':
+      return 'Read your Sesame username'
     case 'products':
       return 'Check your active Sesame plans'
     case 'offline_access':

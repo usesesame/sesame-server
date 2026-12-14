@@ -53,7 +53,7 @@ func newPKCEPair(t *testing.T) (string, string) {
 	return verifier, challenge
 }
 
-func newTestProvider(t *testing.T, backend oidcprovider.Backend, issuer string, clock *testClock) *oidcprovider.Provider {
+func newTestProvider(t *testing.T, backend oidcprovider.Backend, issuer string, clock *testClock, options ...func(*oidcprovider.Config)) *oidcprovider.Provider {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -67,7 +67,7 @@ func newTestProvider(t *testing.T, backend oidcprovider.Backend, issuer string, 
 	if _, err := rand.Read(pepper); err != nil {
 		t.Fatalf("generate pepper: %v", err)
 	}
-	provider, err := oidcprovider.New(oidcprovider.Config{
+	config := oidcprovider.Config{
 		Issuer:                issuer,
 		LoginBaseURL:          issuer + "/oauth/login",
 		SigningKey:            priv,
@@ -93,7 +93,11 @@ func newTestProvider(t *testing.T, backend oidcprovider.Backend, issuer string, 
 		},
 		Backend: backend,
 		Now:     clock.Now,
-	})
+	}
+	for _, option := range options {
+		option(&config)
+	}
+	provider, err := oidcprovider.New(config)
 	if err != nil {
 		t.Fatalf("new oidc provider: %v", err)
 	}

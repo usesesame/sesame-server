@@ -19,5 +19,6 @@ describe('OIDC account login helpers', () => {
     expect(isValidOIDCRequestId('bad/id')).toBe(false)
     expect(formatOIDCClientName('sesame-mail')).toBe('Sesame Mail')
     expect(describeOIDCScope('openid')).toContain('identity')
+    expect(describeOIDCScope('profile')).toBe('Read your Sesame username')
   })
 })
