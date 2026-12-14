@@ -149,6 +149,26 @@ test('labels a guest request without an account', async () => {
   expect(await screen.findByText('Guest request')).toBeTruthy()
 })
 
+test('names a signed-in requester without email by username and still offers a portal reply', async () => {
+  const named = { email: '', accountUsername: 'ada', accountId: 'account-named' }
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary(named)], total: 1 }
+    if (path === '/v1/admin/support/ticket-test') return { ticket: ticketDetail(named) }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  expect(await screen.findByRole('button', { name: 'Open ticket Cannot sign in from ada' })).toBeTruthy()
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  const requester = (await screen.findByText('Requester')).nextElementSibling as HTMLElement
+  expect(within(requester).getByText('ada')).toBeTruthy()
+  expect(within(requester).getByText('no email')).toBeTruthy()
+  expect(within(requester).queryByText('anonymous')).toBeNull()
+  expect(screen.getByLabelText('Reply to user')).toBeTruthy()
+  expect(screen.queryByText(/Anonymous report\. No reporter email is on file/)).toBeNull()
+})
+
 test('posts a staff reply and keeps the returned ticket', async () => {
   const replied = ticketDetail({
     status: 'waiting',

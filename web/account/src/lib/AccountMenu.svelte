@@ -5,7 +5,7 @@
   import type { PortalTheme } from './portal-theme'
 
   interface Props {
-    email: string
+    accountName: string
     mail: MailLink | null
     theme: PortalTheme
     signingOut: boolean
@@ -13,7 +13,7 @@
     onSignOut: () => void
   }
 
-  const { email, mail, theme, signingOut, onThemeChange, onSignOut }: Props = $props()
+  const { accountName, mail, theme, signingOut, onThemeChange, onSignOut }: Props = $props()
 
   const themes: Array<{ id: PortalTheme; label: string }> = [
     { id: 'system', label: 'System' },
@@ -24,7 +24,7 @@
   let open = $state(false)
   let container = $state<HTMLDivElement | null>(null)
   let trigger = $state<HTMLButtonElement | null>(null)
-  const initial = $derived((email.trim()[0] ?? '?').toUpperCase())
+  const initial = $derived((accountName.trim()[0] ?? '?').toUpperCase())
 
   function close(returnFocus: boolean): void {
     if (!open) return
@@ -70,7 +70,7 @@
 <div class="account-menu" bind:this={container}>
   {#if open}
     <div class="account-popover">
-      <p class="account-email">{email}</p>
+      <p class="account-name">{accountName}</p>
       <div class="account-separator"></div>
       <div id="portal-account-menu" class="account-items" role="menu" aria-label="Account">
         {#if mail?.hasMailbox}
@@ -108,12 +108,12 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-controls="portal-account-menu"
-    aria-label={email ? `Account menu for ${email}` : 'Account menu'}
+    aria-label={accountName ? `Account menu for ${accountName}` : 'Account menu'}
     onclick={() => (open ? close(false) : (open = true))}
     onkeydown={triggerKeydown}
   >
     <span class="account-initial" aria-hidden="true">{initial}</span>
-    <span class="account-label">{email}</span>
+    <span class="account-label">{accountName}</span>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5-5 5 5" /></svg>
   </button>
 </div>
@@ -126,7 +126,7 @@
   .account-initial { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 50%; color: var(--gold-text); background: var(--gold-soft-bg); font-weight: var(--weight-bold); }
   .account-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .account-popover { position: absolute; z-index: 40; bottom: calc(100% + 6px); left: 0; display: grid; width: 100%; gap: 2px; padding: 5px; border-radius: var(--control-radius); background: var(--popover-bg); box-shadow: var(--shadow-pop); }
-  .account-email { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-2); font-size: var(--type-2); overflow-wrap: anywhere; }
+  .account-name { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-2); font-size: var(--type-2); overflow-wrap: anywhere; }
   .account-separator { height: 1px; margin: 3px var(--space-2); background: var(--border); }
   .account-items { display: grid; gap: 2px; }
   .account-items > a, .account-items > button { display: flex; min-height: 34px; align-items: center; border: 0; border-radius: var(--control-radius); padding: var(--space-2) var(--space-3); color: var(--text); background: transparent; font: inherit; font-size: var(--type-2); text-align: left; text-decoration: none; cursor: pointer; }

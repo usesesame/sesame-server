@@ -30,7 +30,7 @@ vi.mock('../src/lib/support-answers', () => ({
 
 import SupportPage from '../src/pages/SupportPage.svelte'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 function summary(overrides: Partial<SupportTicketSummary> = {}): SupportTicketSummary {
   return { id: 'ticket-sync', subject: 'Sync keeps failing', status: 'open', category: 'sync', appVersion: '', diagnosticCode: '', browserIntegration: '', requestId: '', messageCount: 1, unreadCount: 0, createdAt: '2026-10-01T10:00:00Z', updatedAt: '2026-10-20T10:00:00Z', autoClosed: false, canClose: true, canReopen: false, ...overrides }

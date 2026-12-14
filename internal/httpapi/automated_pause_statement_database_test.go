@@ -20,6 +20,7 @@ func TestAutomaticPauseQueuesAnAutomatedStatementOfReasons(t *testing.T) {
 		service, err := maildir.New(config.Accounts.(*accounts.PostgresStore).DB(), maildir.Config{
 			PrimaryDomain: "mail.example.invalid",
 			SubjectPepper: []byte("fictional-pause-statement-pepper-32"),
+			Names:         openTestNames(t, config.Accounts.(*accounts.PostgresStore).DB()),
 		})
 		if err != nil {
 			t.Fatalf("maildir: %v", err)

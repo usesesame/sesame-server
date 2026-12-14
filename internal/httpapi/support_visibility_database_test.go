@@ -16,6 +16,9 @@ type transactionalRecordingSender struct {
 }
 
 func (s *transactionalRecordingSender) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
+	if err := refuseNoticeWithoutAccount(message); err != nil {
+		return err
+	}
 	s.sent = append(s.sent, message)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id, status, next_attempt_at)

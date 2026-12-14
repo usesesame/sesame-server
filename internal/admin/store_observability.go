@@ -17,7 +17,7 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 			(SELECT COUNT(*) FROM sesame_accounts),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= NOW() - INTERVAL '7 days'),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE beta_access = TRUE),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE email_verified_at IS NULL),
+			(SELECT COUNT(*) FROM sesame_accounts WHERE NOT ready),
 			(SELECT COUNT(*) FROM sesame_accounts WHERE suspended_at IS NOT NULL),
 			(SELECT COUNT(*) FROM sesame_admin_sessions WHERE expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_support_requests WHERE `+notClosedTicketCondition+`),

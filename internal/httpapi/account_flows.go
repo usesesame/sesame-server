@@ -35,11 +35,14 @@ type TransactionalEmailSender interface {
 type AccountEmail struct {
 	Kind             string
 	To               string
+	AccountID        string
+	CopyTo           string
 	ActionURL        string
 	ExpiresAt        time.Time
 	Subject          string
 	Body             string
 	SupportMessageID string
+	SuspensionReason string
 	Discard          bool
 }
 
@@ -53,7 +56,8 @@ type verificationRequest struct {
 }
 
 type recoveryRequest struct {
-	Email string `json:"email"`
+	Email    string `json:"email"`
+	Username string `json:"username,omitempty"`
 }
 
 type recoveryConfirmRequest struct {
@@ -111,7 +115,7 @@ func (a *api) requestEmailVerification(response http.ResponseWriter, request *ht
 	if !ok {
 		return
 	}
-	if user.EmailVerified {
+	if user.EmailVerified || user.Username != "" {
 		response.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -197,6 +201,10 @@ func (a *api) requestPasswordRecovery(response http.ResponseWriter, request *htt
 	if !decodeJSONBodyWith(response, request, &input, "invalid_request", "Recovery details could not be read.") {
 		return
 	}
+	if input.Username != "" {
+		a.requestPasswordRecoveryByName(response, request, input)
+		return
+	}
 	email, valid := normalizedEmail(input.Email)
 	if !valid {
 		// Keep the response identical to a missing account.
@@ -208,7 +216,7 @@ func (a *api) requestPasswordRecovery(response http.ResponseWriter, request *htt
 		return
 	}
 	// Keyed by the target address; a 429 here would disclose recent activity for that address.
-	if known, _, isKnown := a.knownBrowserForAccount(request, email, time.Now()); isKnown {
+	if known, _, isKnown := a.knownBrowserForAccount(request, email, time.Now(), a.config.Accounts.FindByEmail); isKnown {
 		if !a.identityWithinBudget(request, "password-recovery-known-browser", known.budgetIdentity(), identityMailLimit, identityMailWindow) {
 			response.WriteHeader(http.StatusAccepted)
 			return
@@ -364,6 +372,10 @@ func (a *api) requestEmailChange(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
+	if user.Username != "" {
+		writeError(response, http.StatusConflict, "username_account", "This account signs in with a username. Change its recovery email instead.")
+		return
+	}
 	if a.config.EmailSender == nil {
 		writeError(response, http.StatusServiceUnavailable, "email_delivery_unavailable", "Account email is temporarily unavailable.")
 		return
@@ -458,10 +470,11 @@ func (a *api) confirmEmailChange(response http.ResponseWriter, request *http.Req
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), result.User.ID, "email_changed", "Sesame account", nil)
-	a.sendSecurityNotification(request.Context(), result.User, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
-	if result.PreviousEmail != "" && result.PreviousEmail != result.User.Email {
-		a.sendSecurityEmail(request.Context(), result.PreviousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed away from this address. Other website sessions were signed out and every passkey on the account was removed.")
+	previousEmail := ""
+	if !strings.EqualFold(result.PreviousEmail, result.User.Email) {
+		previousEmail = result.PreviousEmail
 	}
+	a.sendSecurityNotice(request.Context(), result.User, previousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": result.User, "otherSessionsRevoked": true})
 }
 
@@ -680,6 +693,21 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
 		return
 	}
+	security := map[string]any{
+		"activeSessions":          len(sessions),
+		"connectedDesktops":       len(devices),
+		"recentAuthenticationAt":  session.AuthenticatedAt,
+		"credentialSetupRequired": setupRequired,
+		"passwordSet":             passwordHash != "",
+	}
+	if codes, ok := a.config.Accounts.(accounts.UsernameStore); ok {
+		set, err := codes.HasRecoveryCode(request.Context(), user.ID)
+		if err != nil {
+			writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
+			return
+		}
+		security["recoveryCodeSet"] = set
+	}
 	payload := map[string]any{
 		"account":           user,
 		"access":            access,
@@ -693,13 +721,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 			"billing":        a.billingAvailable(),
 		},
 		"notificationCounts": map[string]int{"security": 0, "support": supportUnread, "product": 0},
-		"security": map[string]any{
-			"activeSessions":          len(sessions),
-			"connectedDesktops":       len(devices),
-			"recentAuthenticationAt":  session.AuthenticatedAt,
-			"credentialSetupRequired": setupRequired,
-			"passwordSet":             passwordHash != "",
-		},
+		"security":           security,
 	}
 	if mail, known := a.bootstrapMail(request.Context(), user.ID); known {
 		payload["mail"] = mail
@@ -1003,7 +1025,7 @@ func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, t
 
 func (a *api) verificationEmailDelivery(ctx context.Context, user accounts.User) (accounts.VerificationEmailDelivery, bool) {
 	store, configured := a.config.Accounts.(accounts.VerificationEmailStore)
-	if !configured || user.EmailVerified {
+	if !configured || user.EmailVerified || user.Username != "" {
 		return accounts.VerificationEmailDelivery{}, false
 	}
 	delivery, err := store.VerificationEmailDelivery(ctx, user.ID)

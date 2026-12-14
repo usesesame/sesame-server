@@ -121,3 +121,28 @@ export const REFUND_REASON_LABELS: Record<string, string> = {
   charged_in_error: 'Charged by mistake',
   goodwill: 'Goodwill',
 }
+
+type NamedAccount = { id: string; username?: string; email: string; emailVerified: boolean; mailbox?: { address: string } }
+
+export function accountName(account: NamedAccount): string {
+  return account.username || account.email || account.id
+}
+
+function mailsTheEmail(account: NamedAccount): boolean {
+  return account.email !== '' && (!account.username || account.emailVerified)
+}
+
+export function accountHasMail(account: NamedAccount): boolean {
+  return mailsTheEmail(account) || Boolean(account.mailbox)
+}
+
+export function statementDelivery(account: NamedAccount, restriction: 'suspend' | 'pause'): string {
+  const mailbox = restriction === 'pause' && Boolean(account.mailbox)
+  if (mailsTheEmail(account)) return `A statement of reasons email with redress options will be sent to the account email${mailbox ? ' and mailbox' : ''}.`
+  if (mailbox) return 'A statement of reasons email with redress options will be sent to the account mailbox.'
+  return 'A statement of reasons with redress options is posted to the account notices.'
+}
+
+export function requesterName(ticket: { email: string; accountUsername?: string }): string {
+  return ticket.accountUsername || ticket.email || 'Anonymous'
+}

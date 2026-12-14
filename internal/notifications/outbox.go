@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/httpapi"
 )
 
@@ -267,15 +270,85 @@ func NewOutboxEmailSender(outbox Outbox) *OutboxEmailSender {
 }
 
 func (s *OutboxEmailSender) SendAccountEmail(ctx context.Context, message httpapi.AccountEmail) error {
+	if httpapi.IsAccountNoticeKind(message.Kind) {
+		notices, err := s.noticeOutbox(message)
+		if err != nil {
+			return err
+		}
+		return notices.EnqueueAccountNotice(ctx, message)
+	}
+	if strings.TrimSpace(message.To) == "" {
+		return nil
+	}
 	_, err := s.outbox.Enqueue(ctx, message)
 	return err
 }
 
 func (s *OutboxEmailSender) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
+	if httpapi.IsAccountNoticeKind(message.Kind) {
+		notices, err := s.noticeOutbox(message)
+		if err != nil {
+			return err
+		}
+		return notices.EnqueueAccountNoticeTx(ctx, tx, message)
+	}
+	if strings.TrimSpace(message.To) == "" {
+		return nil
+	}
 	transactional, ok := s.outbox.(TransactionalOutbox)
 	if !ok {
 		return errors.New("email outbox does not support transactional enqueue")
 	}
 	_, err := transactional.EnqueueTx(ctx, tx, message)
 	return err
+}
+
+func (s *OutboxEmailSender) noticeOutbox(message httpapi.AccountEmail) (AccountNoticeOutbox, error) {
+	if strings.TrimSpace(message.AccountID) == "" {
+		return nil, errors.New("an account notice needs an account")
+	}
+	notices, ok := s.outbox.(AccountNoticeOutbox)
+	if !ok {
+		return nil, errors.New("email outbox does not record account notices")
+	}
+	return notices, nil
+}
+
+type AccountNoticeOutbox interface {
+	EnqueueAccountNotice(ctx context.Context, message httpapi.AccountEmail) error
+	EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error
+}
+
+func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpapi.AccountEmail) error {
+	tx, err := o.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := o.EnqueueAccountNoticeTx(ctx, tx, message); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
+	addresses, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
+		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
+		SuspensionReason: message.SuspensionReason,
+	})
+	if err != nil {
+		return err
+	}
+	if copyTo := strings.TrimSpace(message.CopyTo); copyTo != "" && !slices.ContainsFunc(addresses, func(address string) bool { return strings.EqualFold(address, copyTo) }) {
+		addresses = append(addresses, copyTo)
+	}
+	for _, address := range addresses {
+		delivery := message
+		delivery.To = address
+		delivery.CopyTo = ""
+		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, delivery); err != nil {
+			return err
+		}
+	}
+	return nil
 }

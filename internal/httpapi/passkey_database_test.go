@@ -297,3 +297,81 @@ func addTestPasskey(t *testing.T, store *accounts.PostgresStore, accountID strin
 		t.Fatalf("remove the session that added the passkey: %v", err)
 	}
 }
+
+func TestASuspendedAccountSeesItsStatementAfterAPasskeySignIn(t *testing.T) {
+	ctx := context.Background()
+	store := testdb.Open(t, accounts.Open)
+	lockDatabaseTests(t, store.DB())
+	wa, err := webauthn.New(&webauthn.Config{RPID: passkeyTestRP, RPDisplayName: "Fictional account", RPOrigins: []string{passkeyTestOrigin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := make([]byte, 16)
+	if _, err := rand.Read(handle); err != nil {
+		t.Fatal(err)
+	}
+	accountID := hex.EncodeToString(handle)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $2, 'fictional-unused-hash')`, accountID, accountID+"@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, accountID); err != nil {
+			t.Error(err)
+		}
+	})
+	c := newPasskeyTestClient(t)
+	c.handler = New(Config{AllowedOrigin: passkeyTestOrigin, Accounts: store, Passkeys: wa})
+	c.store.credential.ID = handle
+	credential, err := json.Marshal(c.store.credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addTestPasskey(t, store, accountID, handle, credential)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 hour', suspended_reason = 'abuse' WHERE id = $1`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason) VALUES ($1, 'statement-of-reasons', 'Fictional passkey statement', 'Fictional statement body.', 'abuse')`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if begin := c.request("/v1/auth/passkey/login/begin", nil); begin.Code != http.StatusOK {
+		t.Fatalf("begin status %d", begin.Code)
+	}
+	cookie := c.cookies["sesame_wan"]
+	if cookie == nil {
+		t.Fatal("ceremony cookie missing")
+	}
+	ceremonyID, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_webauthn_sessions WHERE id = $1`, ceremonyID); err != nil {
+			t.Error(err)
+		}
+	})
+	var data []byte
+	if err := store.DB().QueryRowContext(ctx, `SELECT data FROM sesame_webauthn_sessions WHERE id = $1`, ceremonyID).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	var session webauthn.SessionData
+	if err := json.Unmarshal(data, &session); err != nil {
+		t.Fatal(err)
+	}
+	c.challenge = session.Challenge
+	var body map[string]any
+	if err := json.Unmarshal(c.bodyWithCounter(false, 5, passkeyTestOrigin, false, 1), &body); err != nil {
+		t.Fatal(err)
+	}
+	body["response"].(map[string]any)["userHandle"] = base64.RawURLEncoding.EncodeToString(handle)
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := c.request("/v1/auth/passkey/login/finish", encoded)
+	if response.Code != http.StatusLocked || suspendedStatementSubject(t, response) != "Fictional passkey statement" {
+		t.Fatalf("suspended passkey sign-in = %d %s, want 423 with the statement", response.Code, response.Body.String())
+	}
+	if c.cookies["sesame_session"] != nil {
+		t.Fatal("a suspended passkey sign-in set a session cookie")
+	}
+}

@@ -11,11 +11,12 @@
     requestPasswordRecovery,
     type Account,
   } from '../lib/auth'
+  import { signInName } from '../lib/usernames'
 
   export let mode: 'forgot-password' | 'reset-password' | 'verify-email' | 'confirm-email-change'
   export let onAuthenticated: (account: Account) => void
 
-  let email = ''
+  let identity = ''
   let newPassword = ''
   let verifyPassword = ''
   let confirmPassword = ''
@@ -77,7 +78,7 @@
     let failure = ''
     try {
       if (mode === 'forgot-password') {
-        await requestPasswordRecovery(email)
+        await requestPasswordRecovery(signInName(identity))
       } else if (mode === 'reset-password') {
         onAuthenticated(await confirmPasswordRecovery(token, newPassword))
       } else if (mode === 'verify-email') {
@@ -110,7 +111,7 @@
     <div class="auth-form">
       {#if complete}
         {#if mode === 'forgot-password'}
-          <p>If that address has an account, a reset link is on its way.</p>
+          <p>If the account has a verified email, a reset link is on its way.</p>
           <a class="button button-secondary" href="/login">Back to sign in</a>
         {:else if mode === 'verify-email' && setupRequired && !passwordSet}
           <p>Your email address is verified. This account has no password yet, so choose one to sign in again. You can also <a href="/account/security">add a passkey</a> from your account security settings.</p>
@@ -123,8 +124,8 @@
         <form class="account-form" on:submit|preventDefault={() => submit()}>
           {#if mode === 'forgot-password'}
             <div class="field">
-              <label for="flow-email">Email</label>
-              <input id="flow-email" type="email" bind:value={email} autocomplete="email" autocapitalize="none" spellcheck="false" inputmode="email" required maxlength="254" disabled={submitting} />
+              <label for="flow-identity">Username or email</label>
+              <input id="flow-identity" type="text" bind:value={identity} autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254" disabled={submitting} />
             </div>
           {:else if mode === 'reset-password'}
             <PasswordField id="flow-password" label="New password" bind:value={newPassword} bind:revealed={showPassword} autocomplete="new-password" minlength={12} describedby="flow-password-note" disabled={submitting} />
@@ -146,6 +147,7 @@
         </form>
       {/if}
     </div>
+    {#if mode === 'forgot-password'}<p class="auth-switch">Have your recovery code? <a href="/recover">Use it instead</a></p>{/if}
     {#if !complete && mode === 'forgot-password'}<p class="auth-switch">Remembered it? <a href="/login">Sign in</a></p>{/if}
   </div>
 </section>

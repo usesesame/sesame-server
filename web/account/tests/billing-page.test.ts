@@ -4,8 +4,8 @@ import type { Account } from '../src/lib/auth'
 import type { BillingState } from '../src/lib/billing'
 import BillingPage from '../src/pages/BillingPage.svelte'
 
-const verified: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false }
-const unverified: Account = { ...verified, emailVerified: false }
+const verified: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: false }
+const unverified: Account = { ...verified, emailVerified: false, ready: false }
 const authenticated = (account: Account) => ({ state: 'authenticated', account }) as const
 
 type Reply = { status: number; body: unknown; headers?: Record<string, string> } | 'network'

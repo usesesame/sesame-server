@@ -16,7 +16,7 @@ import App from '../src/App.svelte'
 const support: AdminAccount = { id: 'admin-support', email: 'support@example.invalid', role: 'support', mfaVerified: true, suspended: false, createdAt: '2026-01-01T00:00:00Z', permissions: ['users:read', 'support:read', 'support:manage'] }
 
 function person(id: string, email: string): User {
-  return { id, email, emailVerified: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
+  return { id, email, emailVerified: true, ready: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 0, deviceCount: 0, sessions: [], devices: [], licences: [] }
 }
 
 const facts = {

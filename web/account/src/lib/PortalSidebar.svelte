@@ -9,7 +9,7 @@
   import { siteOrigin } from './runtime-config'
 
   export let current: string
-  export let email = ''
+  export let accountName = ''
   export let supportUnread = 0
   export let billingAvailable = false
   export let signingOut = false
@@ -76,7 +76,7 @@
         {/each}
       </nav>
       <div class="sidebar-foot">
-        <AccountMenu {email} {mail} {theme} {signingOut} onThemeChange={changeTheme} {onSignOut} />
+        <AccountMenu {accountName} {mail} {theme} {signingOut} onThemeChange={changeTheme} {onSignOut} />
         <a class="sidebar-origin" href={siteOrigin}>{siteHost}</a>
         {#if signOutError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{signOutError}</p>{/if}
       </div>

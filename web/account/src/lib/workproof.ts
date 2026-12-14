@@ -1,7 +1,7 @@
 import { API_ROUTES, apiRequest, responseError } from './api'
 import { findCounter } from './workproof-solve'
 
-export type WorkPurpose = 'register' | 'abuse-report'
+export type WorkPurpose = 'register' | 'username-check' | 'abuse-report'
 export type WorkProof = { challenge: string; counter: string }
 
 type IssuedWork = { required: boolean; challenge?: string; bits?: number }
