@@ -17,7 +17,10 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	ctx := context.Background()
 	db := store.DB()
-	clear := func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`) }
+	clear := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+		_, _ = db.ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
+	}
 	clear()
 	t.Cleanup(clear)
 	env := func(key string) string {
@@ -124,7 +127,10 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	ctx := context.Background()
 	db := store.DB()
-	clear := func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`) }
+	clear := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+		_, _ = db.ExecContext(context.Background(), `UPDATE sesame_name_key_check SET backfilled_at = NULL WHERE id`)
+	}
 	clear()
 	t.Cleanup(clear)
 	mailOn := func(key string) string {

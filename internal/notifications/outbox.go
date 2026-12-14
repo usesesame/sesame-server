@@ -332,7 +332,10 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 }
 
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
-	addresses, err := accounts.RecordNotice(ctx, tx, message.AccountID, message.Kind, message.Subject, message.Body)
+	addresses, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
+		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
+		SuspensionReason: message.SuspensionReason,
+	})
 	if err != nil {
 		return err
 	}

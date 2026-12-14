@@ -497,6 +497,16 @@ func (e *preHijackEnv) recordNotice(t *testing.T, accountID, kind, subject, age 
 	}
 }
 
+func (e *preHijackEnv) recordSuspensionStatement(t *testing.T, accountID, subject, age string) {
+	t.Helper()
+	if _, err := e.db.ExecContext(context.Background(), `
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
+		VALUES ($1, 'statement-of-reasons', $2, 'Fictional statement body.', 'abuse', NOW() - $3::interval)
+	`, accountID, subject, age); err != nil {
+		t.Fatalf("record suspension statement: %v", err)
+	}
+}
+
 func suspendedStatementSubject(t *testing.T, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	var payload struct {
@@ -513,10 +523,10 @@ func TestASuspendedAccountSeesItsStatementOnlyAfterTheRightPassword(t *testing.T
 	env := newUsernameEnv(t, "public", WorkProofOff, true)
 	username := uniqueUsername("statement")
 	result := env.signUpWithUsername(t, newPreHijackClient(t, env), username)
-	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, result.User.ID); err != nil {
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 minute', suspended_reason = 'abuse' WHERE id = $1`, result.User.ID); err != nil {
 		t.Fatal(err)
 	}
-	env.recordNotice(t, result.User.ID, "statement-of-reasons", "Fictional earlier statement", "1 hour")
+	env.recordSuspensionStatement(t, result.User.ID, "Fictional earlier statement", "1 hour")
 	env.recordNotice(t, result.User.ID, "security-sign-in", "Fictional sign-in notice", "0 seconds")
 	signIn := func(password string) *httptest.ResponseRecorder {
 		return newPreHijackClient(t, env).request(http.MethodPost, "/v1/auth/login", map[string]any{"username": username, "password": password})
@@ -528,7 +538,7 @@ func TestASuspendedAccountSeesItsStatementOnlyAfterTheRightPassword(t *testing.T
 	if old := signIn(ownerPassword); old.Code != http.StatusLocked || suspendedStatementSubject(t, old) != "" {
 		t.Fatalf("a statement from before the suspension was shown: %d %s", old.Code, old.Body.String())
 	}
-	env.recordNotice(t, result.User.ID, "statement-of-reasons", "Fictional current statement", "0 seconds")
+	env.recordSuspensionStatement(t, result.User.ID, "Fictional current statement", "0 seconds")
 	if locked := signIn(ownerPassword); locked.Code != http.StatusLocked || suspendedStatementSubject(t, locked) != "Fictional current statement" {
 		t.Fatalf("the right password for a suspended account = %d: %s", locked.Code, locked.Body.String())
 	}

@@ -48,11 +48,20 @@ type NoticeWriter interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func RecordNotice(ctx context.Context, tx NoticeWriter, accountID, kind, subject, body string) ([]string, error) {
+type NoticeEntry struct {
+	AccountID        string
+	Kind             string
+	Subject          string
+	Body             string
+	SuspensionReason string
+}
+
+func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]string, error) {
+	accountID := entry.AccountID
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_notices (account_id, kind, subject, body)
-		SELECT id, $2, $3, $4 FROM sesame_accounts WHERE id = $1
-	`, accountID, kind, subject, body)
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason)
+		SELECT id, $2, $3, $4, NULLIF($5, '') FROM sesame_accounts WHERE id = $1
+	`, accountID, entry.Kind, entry.Subject, entry.Body, entry.SuspensionReason)
 	if err != nil {
 		return nil, fmt.Errorf("record account notice: %w", err)
 	}
@@ -111,6 +120,7 @@ func (s *PostgresStore) LatestSuspensionStatement(ctx context.Context, accountID
 		JOIN sesame_accounts AS account ON account.id = notice.account_id
 		WHERE notice.account_id = $1 AND notice.kind = 'statement-of-reasons'
 		  AND account.suspended_at IS NOT NULL AND notice.created_at >= account.suspended_at
+		  AND notice.suspension_reason = account.suspended_reason
 		ORDER BY notice.created_at DESC, notice.id DESC
 		LIMIT 1
 	`, accountID).Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt)

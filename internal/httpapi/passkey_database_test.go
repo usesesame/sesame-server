@@ -327,10 +327,10 @@ func TestASuspendedAccountSeesItsStatementAfterAPasskeySignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTestPasskey(t, store, accountID, handle, credential)
-	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, accountID); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 hour', suspended_reason = 'abuse' WHERE id = $1`, accountID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_account_notices (account_id, kind, subject, body) VALUES ($1, 'statement-of-reasons', 'Fictional passkey statement', 'Fictional statement body.')`, accountID); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason) VALUES ($1, 'statement-of-reasons', 'Fictional passkey statement', 'Fictional statement body.', 'abuse')`, accountID); err != nil {
 		t.Fatal(err)
 	}
 	if begin := c.request("/v1/auth/passkey/login/begin", nil); begin.Code != http.StatusOK {
