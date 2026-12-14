@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/httpapi"
+	"usesesame.app/backend/internal/testdb"
 )
 
 func seedNoticeAccount(t *testing.T, db *sql.DB, label, username, email string, verified bool) string {
@@ -176,5 +178,35 @@ func TestEveryAccountNoticeKindIsRecorded(t *testing.T) {
 		if httpapi.IsAccountNoticeKind(kind) {
 			t.Errorf("%s should not be an account notice", kind)
 		}
+	}
+}
+
+func TestASuspensionStatementKeepsItsReasonThroughTheOutbox(t *testing.T) {
+	outbox, _, db := testOutbox(t)
+	store := testdb.Open(t, accounts.Open)
+	sender := NewOutboxEmailSender(outbox)
+	ctx := context.Background()
+	id := seedNoticeAccount(t, db, "suspension", "", "notice-suspension@example.invalid", true)
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 second', suspended_reason = 'abuse' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := sender.SendAccountEmailTx(ctx, tx, httpapi.AccountEmail{
+		Kind: "statement-of-reasons", AccountID: id, To: "notice-suspension@example.invalid",
+		Subject: "Fictional suspension statement", Body: "Fictional notice body.",
+		ExpiresAt: time.Now().UTC().Add(time.Hour), SuspensionReason: "abuse",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	statement, found, err := store.LatestSuspensionStatement(ctx, id)
+	if err != nil || !found || statement.Subject != "Fictional suspension statement" {
+		t.Fatalf("the statement sent through the outbox = %+v %v %v", statement, found, err)
 	}
 }
