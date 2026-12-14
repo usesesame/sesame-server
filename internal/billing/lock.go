@@ -91,7 +91,7 @@ func (l *AccountLock) AccountExists(ctx context.Context) (bool, error) {
 
 func (l *AccountLock) AccountEmail(ctx context.Context) (string, error) {
 	var email string
-	err := l.conn.QueryRowContext(ctx, `SELECT email FROM sesame_accounts WHERE id = $1`, l.accountID).Scan(&email)
+	err := l.conn.QueryRowContext(ctx, `SELECT COALESCE(email, '') FROM sesame_accounts WHERE id = $1`, l.accountID).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrAccountNotFound
 	}

@@ -235,3 +235,22 @@ func TestRefusesEveryOtherSpellingOfAChallenge(t *testing.T) {
 		t.Fatalf("an overlong token: got %v", err)
 	}
 }
+
+func TestANameCheckProofOnlyPaysForANameCheck(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	check, err := Issue(testKey, "username-check", 8, now)
+	if err != nil {
+		t.Fatalf("issue a name check: %v", err)
+	}
+	counter := Solve(t, check.Token, 8)
+	if _, err := Verify(testKey, check.Token, counter, "register", 8, now); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a name check proof spent on sign-up: got %v", err)
+	}
+	if _, err := Verify(testKey, check.Token, counter, "username-check", 8, now); err != nil {
+		t.Fatalf("a name check proof spent on a name check: %v", err)
+	}
+	signup, _ := Issue(testKey, "register", 8, now)
+	if _, err := Verify(testKey, signup.Token, Solve(t, signup.Token, 8), "username-check", 8, now); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a sign-up proof spent on a name check: got %v", err)
+	}
+}

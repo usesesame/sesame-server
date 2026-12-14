@@ -18,6 +18,7 @@ import (
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncv3http"
@@ -95,6 +96,7 @@ type Config struct {
 	MailUnsubscribe      MailUnsubscriber
 	MailInternalSecret   string
 	MailOrigin           string
+	Names                *names.Claims
 	RegisterWorkBits     int
 	AbuseReportWorkBits  int
 }
@@ -295,6 +297,7 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "POST /v1/support/access", service.redeemSupportAccess)
 	service.route(mux, web, "POST /v1/support/access/reply", service.replyToSupportAccess)
 	service.route(mux, web, "POST /v1/auth/register", service.register)
+	service.route(mux, web, "POST /v1/auth/username/check", service.checkUsername)
 	service.route(mux, web, "POST /v1/auth/work-challenge", service.issueWorkChallenge)
 	service.route(mux, privateWebRead, "GET /v1/auth/csrf", service.csrf)
 	service.route(mux, web, "POST /v1/auth/login", service.login)
@@ -304,11 +307,18 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "POST /v1/auth/email/verification/confirm", service.confirmEmailVerification)
 	service.route(mux, web, "POST /v1/auth/password/recovery/request", service.requestPasswordRecovery)
 	service.route(mux, web, "POST /v1/auth/password/recovery/confirm", service.confirmPasswordRecovery)
+	service.route(mux, web, "POST /v1/auth/recovery-code/confirm", service.confirmRecoveryCode)
 	service.route(mux, web, "POST /v1/account/reauthenticate", service.reauthenticate)
 	service.route(mux, web, "POST /v1/account/reauthenticate/passkey/begin", service.passkeyConfirmBegin)
 	service.route(mux, web, "POST /v1/account/reauthenticate/passkey/finish", service.passkeyConfirmFinish)
 	service.route(mux, web, "POST /v1/account/email/change/request", service.requestEmailChange)
 	service.route(mux, web, "POST /v1/account/email/change/confirm", service.confirmEmailChange)
+	service.route(mux, web, "POST /v1/account/username", service.chooseUsername)
+	service.route(mux, web, "POST /v1/account/recovery-code", service.replaceRecoveryCode)
+	service.route(mux, web, "POST /v1/account/recovery-email", service.startRecoveryEmail)
+	service.route(mux, web, "POST /v1/account/recovery-email/confirm", service.confirmRecoveryEmail)
+	service.route(mux, web, "DELETE /v1/account/recovery-email", service.removeRecoveryEmail)
+	service.route(mux, privateWebRead, "GET /v1/account/notices", service.listAccountNotices)
 	service.route(mux, privateWebRead, "GET /v1/account/sessions", service.listAccountSessions)
 	service.route(mux, web, "DELETE /v1/account/sessions", service.revokeAllAccountSessions)
 	service.route(mux, web, "DELETE /v1/account/sessions/{sessionID}", service.accountSession)

@@ -342,14 +342,14 @@ func (b *PostgresBackend) LookupRefreshToken(ctx context.Context, tokenHash []by
 	var scopes string
 	var authReqID, sessionID sql.NullString
 	var rotatedAt, revokedAt sql.NullTime
-	var verified, suspended sql.NullBool
+	var ready, suspended sql.NullBool
 	var accountGen sql.NullInt64
 
 	err = tx.QueryRowContext(ctx, `
 		SELECT r.id, r.family_id, r.auth_request_id, r.account_id, r.session_id, r.client_id,
 		       r.security_generation, r.scopes, r.auth_time, r.rotated_at, r.revoked_at,
 		       r.expires_at, r.absolute_expires_at,
-		       a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
+		       a.ready, a.suspended_at IS NOT NULL, a.security_generation
 		FROM sesame_oidc_refresh_tokens AS r
 		LEFT JOIN sesame_accounts AS a ON a.id = r.account_id
 		WHERE r.token_hash = $1
@@ -357,7 +357,7 @@ func (b *PostgresBackend) LookupRefreshToken(ctx context.Context, tokenHash []by
 		&record.ID, &record.FamilyID, &authReqID, &record.AccountID, &sessionID, &record.ClientID,
 		&record.SecurityGeneration, &scopes, &record.AuthTime, &rotatedAt, &revokedAt,
 		&record.ExpiresAt, &record.AbsoluteExpiresAt,
-		&verified, &suspended, &accountGen,
+		&ready, &suspended, &accountGen,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefreshTokenRecord{}, false, ErrInvalidToken
@@ -377,7 +377,7 @@ func (b *PostgresBackend) LookupRefreshToken(ctx context.Context, tokenHash []by
 	if revokedAt.Valid || !record.ExpiresAt.After(now.UTC()) || !record.AbsoluteExpiresAt.After(now.UTC()) {
 		return RefreshTokenRecord{}, false, ErrInvalidToken
 	}
-	if !verified.Valid || !verified.Bool || !suspended.Valid || suspended.Bool || !accountGen.Valid || accountGen.Int64 != record.SecurityGeneration {
+	if !ready.Valid || !ready.Bool || !suspended.Valid || suspended.Bool || !accountGen.Valid || accountGen.Int64 != record.SecurityGeneration {
 		return RefreshTokenRecord{}, false, ErrInvalidToken
 	}
 	if sessionID.Valid {
@@ -473,14 +473,14 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	err := b.db.QueryRowContext(ctx, `
 		SELECT t.id, t.family_id, t.auth_request_id, t.account_id, t.session_id, t.client_id,
 		       t.security_generation, t.scopes, t.expires_at,
-		       a.email, a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
+		       COALESCE(a.username, ''), COALESCE(a.email, ''), a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
 		FROM sesame_oidc_access_tokens AS t
 		JOIN sesame_accounts AS a ON a.id = t.account_id
 		WHERE t.id = $1
 		  AND t.revoked_at IS NULL
 		  AND t.expires_at > $2
 		  AND a.suspended_at IS NULL
-		  AND a.email_verified_at IS NOT NULL
+		  AND a.ready
 		  AND a.security_generation = t.security_generation
 		  AND (
 			t.session_id IS NULL
@@ -492,7 +492,7 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	`, tokenID, now.UTC()).Scan(
 		&token.ID, &token.FamilyID, &authReqID, &token.AccountID, &sessionID, &token.ClientID,
 		&token.SecurityGeneration, &scopes, &token.ExpiresAt,
-		&snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
+		&snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccessTokenRecord{}, AccountSnapshot{}, ErrInvalidToken
@@ -518,17 +518,18 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 
 func (b *PostgresBackend) LookupAccountSnapshot(ctx context.Context, accountID string, now time.Time) (AccountSnapshot, error) {
 	var snapshot AccountSnapshot
+	var ready bool
 	err := b.db.QueryRowContext(ctx, `
-		SELECT id, email, email_verified_at IS NOT NULL, suspended_at IS NOT NULL, security_generation
+		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, suspended_at IS NOT NULL, security_generation
 		FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&snapshot.ID, &snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration)
+	`, accountID).Scan(&snapshot.ID, &snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &ready, &snapshot.Suspended, &snapshot.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountSnapshot{}, ErrAccountIneligible
 	}
 	if err != nil {
 		return AccountSnapshot{}, err
 	}
-	if !snapshot.EmailVerified || snapshot.Suspended {
+	if !ready || snapshot.Suspended {
 		return snapshot, ErrAccountIneligible
 	}
 	products, err := b.activeProducts(ctx, snapshot.ID, now.UTC())
@@ -613,19 +614,19 @@ func (b *PostgresBackend) RevokeAccountClientTokens(ctx context.Context, account
 }
 
 func assertAccountEligibleTx(ctx context.Context, tx *sql.Tx, accountID string, expectedGeneration int64) error {
-	var verified, suspended bool
+	var ready, suspended bool
 	var generation int64
 	err := tx.QueryRowContext(ctx, `
-		SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL, security_generation
+		SELECT ready, suspended_at IS NOT NULL, security_generation
 		FROM sesame_accounts WHERE id = $1 FOR KEY SHARE
-	`, accountID).Scan(&verified, &suspended, &generation)
+	`, accountID).Scan(&ready, &suspended, &generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAccountIneligible
 	}
 	if err != nil {
 		return err
 	}
-	if !verified || suspended || generation != expectedGeneration {
+	if !ready || suspended || generation != expectedGeneration {
 		return ErrAccountIneligible
 	}
 	return nil

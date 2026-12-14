@@ -10,6 +10,7 @@
   } from '../lib/oidc'
   import Icon from '../lib/Icon.svelte'
   import Notice from '../lib/Notice.svelte'
+  import { accountLabel } from '../lib/usernames'
 
   export let account: Account | null = null
   export let authState: AuthState = { state: 'loading' }
@@ -31,7 +32,7 @@
   $: registerHref = nextPath ? `/register?next=${encodeURIComponent(nextPath)}` : '/register'
   $: appName = oidcRequest ? formatOIDCClientName(oidcRequest.clientId) : 'Sesame'
 
-  $: if (validId && authState.state === 'authenticated' && account?.emailVerified && loadedForId !== requestId) {
+  $: if (validId && authState.state === 'authenticated' && account?.ready && loadedForId !== requestId) {
     loadedForId = requestId
     void loadRequest(requestId)
   }
@@ -111,9 +112,9 @@
         <a class="button auth-submit" href={loginHref}>Sign in</a>
         <a class="button button-secondary" href={registerHref}>Create account</a>
       </div>
-    {:else if !account.emailVerified}
+    {:else if !account.ready}
       <h1>Verify your email first</h1>
-      <p class="auth-lede">Signed in as {account.email}.</p>
+      <p class="auth-lede">Signed in as {accountLabel(account)}.</p>
       <div class="auth-form">
         <p>Verify your email address before signing in to Sesame apps.</p>
         {#if verificationSent}
@@ -136,7 +137,7 @@
       </div>
     {:else if oidcRequest}
       <h1>Continue to {appName}</h1>
-      <p class="auth-lede">Signed in as {account.email}.</p>
+      <p class="auth-lede">Signed in as {accountLabel(account)}.</p>
       <div class="auth-form">
         <p>{appName} will be allowed to:</p>
         <ul class="oauth-scope-list">

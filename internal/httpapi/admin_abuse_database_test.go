@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
 )
 
@@ -550,6 +551,9 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 	if len(sent) != 2 || !strings.Contains(sent[1], "suspended your Sesame account") || !strings.Contains(sent[1], "payment fraud") || !strings.Contains(sent[1], "our own review") || !strings.Contains(sent[1], "\n\n") || strings.ContainsRune(sent[1], '\r') {
 		t.Fatalf("suspend statement = %v", sent)
 	}
+	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || !found || !strings.Contains(statement.Body, "payment fraud") {
+		t.Fatalf("statement shown after the suspension = %+v %v %v", statement, found, err)
+	}
 	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{
 		"reason": "payment_fraud",
 	}); rec.Code != http.StatusNoContent {
@@ -565,6 +569,9 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 	if len(env.outboxRows(email)) != 2 {
 		t.Fatalf("unsuspend should not queue a statement of reasons: %v", env.outboxRows(email))
 	}
+	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || found {
+		t.Fatalf("statement shown after the unsuspension = %+v %v %v", statement, found, err)
+	}
 
 	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
 		t.Fatalf("legal_order pause = %d %s", rec.Code, rec.Body.String())
@@ -574,6 +581,62 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 	}
 	if len(env.outboxRows(email)) != 2 {
 		t.Fatalf("legal_order should queue no email, got %d rows", len(env.outboxRows(email)))
+	}
+	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || found {
+		t.Fatalf("an older statement shown for a later suspension = %+v %v %v", statement, found, err)
+	}
+}
+
+func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	ctx := context.Background()
+	env.seedAccount("dsa-current", false)
+	env.seedMailbox("dsa-current")
+	env.forgetOutbox("dsa-current@example.invalid")
+	support := env.seedAdmin("dsa-current-admin", adminstore.RoleSupport)
+	act := func(measure, reason string) {
+		t.Helper()
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-current/"+measure, map[string]any{"reason": reason}); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s %s = %d %s", measure, reason, rec.Code, rec.Body.String())
+		}
+	}
+	shown := func() (accounts.Notice, bool) {
+		t.Helper()
+		statement, found, err := env.accounts.LatestSuspensionStatement(ctx, "dsa-current")
+		if err != nil {
+			t.Fatalf("statement: %v", err)
+		}
+		return statement, found
+	}
+
+	act("suspend", "abuse")
+	act("mail-outbound", "abuse")
+	if statement, found := shown(); !found || !strings.Contains(statement.Body, "suspended your Sesame account") || strings.Contains(statement.Body, "paused outgoing mail") {
+		t.Fatalf("statement shown after a later mail pause = %+v %v", statement, found)
+	}
+	notices, err := env.accounts.ListNotices(ctx, "dsa-current")
+	if err != nil {
+		t.Fatalf("notices: %v", err)
+	}
+	pauses := 0
+	for _, notice := range notices {
+		if notice.Kind == "statement-of-reasons" && strings.Contains(notice.Body, "paused outgoing mail") {
+			pauses++
+		}
+	}
+	if pauses != 1 {
+		t.Fatalf("the pause statement left the notice list: %+v", notices)
+	}
+
+	act("suspend", "abuse")
+	if _, found := shown(); !found {
+		t.Fatal("a repeated suspension with the same reason lost its statement")
+	}
+	act("suspend", "legal_order")
+	if statement, found := shown(); found {
+		t.Fatalf("the abuse statement shown after the reason changed to legal_order = %+v", statement)
 	}
 }
 

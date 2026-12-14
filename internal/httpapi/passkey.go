@@ -311,7 +311,7 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 		return
 	}
 	if user.Suspended {
-		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended. Contact support if you think this is a mistake.")
+		a.writeAccountSuspended(response, request, user.ID)
 		return
 	}
 	token, tokenHash, err := accounts.NewSessionToken()

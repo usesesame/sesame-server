@@ -194,6 +194,10 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended.")
 	case errors.Is(err, maildir.ErrEmailUnverified):
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your Sesame account email address first.")
+	case errors.Is(err, maildir.ErrUsernameRequired):
+		writeError(response, http.StatusConflict, "username_required", "Choose a username for your Sesame account first.")
+	case errors.Is(err, maildir.ErrMailboxNameMismatch):
+		writeError(response, http.StatusConflict, "mailbox_name_mismatch", "Your mailbox opens on your username.")
 	case errors.Is(err, maildir.ErrPaidPlanRequired):
 		writeError(response, http.StatusForbidden, "paid_mail_plan_required", "A paid Sesame Mail plan is required for this feature.")
 	case errors.Is(err, maildir.ErrNotFound):
@@ -204,6 +208,9 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusConflict, "mail_key_pins_changed", "Saved keys changed on another device. Reload them and try again.")
 	case errors.Is(err, maildir.ErrConflict):
 		writeError(response, http.StatusConflict, "mail_conflict", "That mail address or domain is already in use.")
+	case errors.Is(err, maildir.ErrNamesUnavailable):
+		response.Header().Set("Retry-After", "60")
+		writeError(response, http.StatusServiceUnavailable, "mail_names_unavailable", "New mail addresses can't be created right now. Try again later.")
 	case errors.Is(err, maildir.ErrLimitReached):
 		writeError(response, http.StatusConflict, "mail_limit_reached", "Your mailbox has reached its configured limit.")
 	case errors.Is(err, maildir.ErrInvalidLocalPart):

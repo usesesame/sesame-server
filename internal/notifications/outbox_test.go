@@ -502,6 +502,41 @@ func TestOutboxEmailSenderSkipsDiscardedMessages(t *testing.T) {
 	}
 }
 
+func TestOutboxEmailSenderSkipsMessagesWithNoRecipient(t *testing.T) {
+	outbox, _, db := testOutbox(t)
+	sender := NewOutboxEmailSender(outbox)
+	ctx := context.Background()
+	for _, to := range []string{"", "   "} {
+		message := httpapi.AccountEmail{
+			Kind:    "support-reply",
+			To:      to,
+			Subject: "Fictional support reply",
+			Body:    "Fictional reply body.",
+		}
+		if err := sender.SendAccountEmail(ctx, message); err != nil {
+			t.Fatalf("send to %q: %v", to, err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if err := sender.SendAccountEmailTx(ctx, tx, message); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("send in transaction to %q: %v", to, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit after skipped message: %v", err)
+		}
+	}
+	var rows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_email_outbox`).Scan(&rows); err != nil {
+		t.Fatalf("count outbox rows: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("outbox rows = %d, want 0", rows)
+	}
+}
+
 func TestPurgeRemovesOldDeliveredAndFailedMessages(t *testing.T) {
 	outbox, _, db := testOutbox(t)
 	ctx := context.Background()

@@ -4,7 +4,7 @@ export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'bil
 
 export interface NextStepInput {
   email: string
-  emailVerified: boolean
+  ready: boolean
   betaGranted: boolean
   desktopLinkReady: boolean
   connectedDesktops: number
@@ -25,7 +25,7 @@ export interface NextStep {
 }
 
 export function nextStep(input: NextStepInput): NextStep | null {
-  if (!input.emailVerified) {
+  if (!input.ready) {
     return {
       id: 'verify-email',
       title: 'Verify your email',
