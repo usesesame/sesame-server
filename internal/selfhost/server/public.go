@@ -14,6 +14,9 @@ import (
 const serviceName = "sesame-server"
 
 type capabilityDocument struct {
+	DesktopChallenge      string          `json:"desktopChallenge,omitempty"`
+	Purpose               string          `json:"purpose,omitempty"`
+	IssuedAt              time.Time       `json:"issuedAt,omitzero"`
 	SchemaVersion         int             `json:"schemaVersion"`
 	MinimumDesktopVersion string          `json:"minimumDesktopVersion"`
 	LatestDesktopVersion  string          `json:"latestDesktopVersion"`
@@ -91,6 +94,15 @@ func (s *server) desktopLinkingEnabled(r *http.Request) (bool, error) {
 }
 
 func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
+	var challenge string
+	if values := r.Header.Values("Sesame-Desktop-Challenge"); len(values) != 0 {
+		w.Header().Set("Cache-Control", "no-store")
+		if len(values) != 1 || !validDesktopChallenge(values[0]) {
+			writeError(w, http.StatusBadRequest, "invalid_challenge", "The desktop challenge is invalid.")
+			return
+		}
+		challenge = values[0]
+	}
 	linking, err := s.desktopLinkingEnabled(r)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "capabilities_unavailable", "Capability configuration is temporarily unavailable.")
@@ -112,18 +124,26 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 		ServiceStatus:         map[string]bool{"accounts": false, "downloads": false, "desktop": linking, "sync": syncOn},
 		ExpiresAt:             s.now().UTC().Add(s.cfg.CapabilityTTL).Truncate(time.Minute),
 	}
+	if challenge != "" {
+		document.DesktopChallenge = challenge
+		document.Purpose = "sesame-desktop-v1"
+		document.IssuedAt = s.now().UTC().Truncate(time.Second)
+		document.ExpiresAt = document.IssuedAt.Add(min(time.Minute, s.cfg.CapabilityTTL))
+	}
 	payload, err := json.Marshal(document)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "capabilities_unavailable", "Capability configuration is temporarily unavailable.")
 		return
 	}
-	digest := sha256.Sum256(payload)
-	etag := `"` + base64.RawURLEncoding.EncodeToString(digest[:]) + `"`
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=60")
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	if challenge == "" {
+		digest := sha256.Sum256(payload)
+		etag := `"` + base64.RawURLEncoding.EncodeToString(digest[:]) + `"`
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	signature := ed25519.Sign(s.cfg.SigningKey, payload)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -138,4 +158,12 @@ func (s *server) modules(r *http.Request) []string {
 		return []string{"sync"}
 	}
 	return []string{}
+}
+
+func validDesktopChallenge(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	nonce, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return err == nil && len(nonce) == 32
 }
