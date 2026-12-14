@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -84,6 +85,11 @@ func TestCapabilitiesSupportConditionalRequests(t *testing.T) {
 	}
 	second := e.do(req{path: "/v1/capabilities", header: map[string]string{"If-None-Match": etag}})
 	expectStatus(t, second, http.StatusNotModified)
+	for _, response := range []*httptest.ResponseRecorder{first, second} {
+		if response.Header().Get("Vary") != "Sesame-Desktop-Challenge" {
+			t.Errorf("status %d does not distinguish desktop challenges", response.Code)
+		}
+	}
 	if second.Body.Len() != 0 {
 		t.Fatal("a 304 response must have no body")
 	}
@@ -153,4 +159,40 @@ func TestStorePanicsBecomeAnErrorEnvelope(t *testing.T) {
 	e := newEnv(t)
 	e.store.panicPing = true
 	expectError(t, e.do(req{path: "/readyz"}), http.StatusInternalServerError, "internal_error")
+}
+
+func TestDesktopChallenge(t *testing.T) {
+	e := newEnv(t)
+	const name = "Sesame-Desktop-Challenge"
+	nonce := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, invalid := range []string{"", "?", nonce[:42], nonce + "=", nonce + ", " + nonce, nonce[:42] + "B"} {
+		expectStatus(t, e.do(req{path: "/v1/capabilities", header: map[string]string{name: invalid}}), http.StatusBadRequest)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/v1/capabilities", nil)
+	request.Host = e.host
+	request.RemoteAddr = testPeer
+	request.Header.Add(name, nonce)
+	request.Header.Add(name, nonce)
+	repeated := httptest.NewRecorder()
+	e.handler.ServeHTTP(repeated, request)
+	expectStatus(t, repeated, http.StatusBadRequest)
+	for _, value := range []string{nonce, "B" + nonce[1:]} {
+		response := e.do(req{path: "/v1/capabilities", host: "untrusted.example.test", header: map[string]string{name: value, "If-None-Match": "*"}})
+		expectStatus(t, response, http.StatusOK)
+		if response.Header().Get("Vary") != name || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != "" {
+			t.Fatalf("unexpected challenge headers: Vary=%q Cache-Control=%q ETag=%q", response.Header().Get("Vary"), response.Header().Get("Cache-Control"), response.Header().Get("ETag"))
+		}
+		envelope := decodeBody(t, response)
+		payload, _ := base64.RawURLEncoding.DecodeString(envelope["payload"].(string))
+		sig, _ := base64.RawURLEncoding.DecodeString(envelope["signature"].(string))
+		var doc map[string]any
+		if !ed25519.Verify(e.public, payload, sig) || json.Unmarshal(payload, &doc) != nil || doc["desktopChallenge"] != value || doc["purpose"] != "sesame-desktop-v1" || doc["instanceId"] != "inst0001" || doc["origin"] != e.origin {
+			t.Fatal("invalid desktop proof")
+		}
+		issued, err := time.Parse(time.RFC3339, doc["issuedAt"].(string))
+		expires, expiryErr := time.Parse(time.RFC3339, doc["expiresAt"].(string))
+		if err != nil || expiryErr != nil || !issued.Equal(e.clock.Now().Truncate(time.Second)) || !expires.After(issued) || expires.Sub(issued) > time.Minute {
+			t.Fatal("invalid proof lifetime")
+		}
+	}
 }

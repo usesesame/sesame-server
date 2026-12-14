@@ -12,7 +12,7 @@ Request bodies must have `Content-Type: application/json`, must be at most 16 Ki
 
 Unknown API paths under `/v1/` return 404 `not_found`. A known path with the wrong method returns 405 `method_not_allowed` with an `Allow` header. There is no CORS support and no OPTIONS handling.
 
-Every API response carries `X-Request-ID`. The server keeps a client supplied `X-Request-ID` when it is 16 to 64 characters of letters, digits, `-` and `_`, and otherwise makes a new one. API responses also send `Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
+Every API response carries `X-Request-ID`. The server keeps a client supplied `X-Request-ID` when it is 16 to 64 characters of letters, digits, `-` and `_`, and otherwise makes a new one. Except for ordinary capabilities requests, API responses send `Cache-Control: no-store`. All API responses send `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
 
 ### Host check
 
@@ -46,7 +46,9 @@ Limits are counted per peppered client address. Login is also counted per name f
 
 `GET /v1/instance` returns `{instanceId, name, version, commit, apiVersion:1, minimumClientVersion, maximumClientVersion, profile:"selfhost", modules, syncProtocol, capabilityKeyId, capabilityPublicKey, fingerprint, setupRequired}`. `maximumClientVersion` is left out when none is set. `capabilityPublicKey` is the raw 32 byte Ed25519 key in unpadded base64url. `fingerprint` is the lowercase hex SHA-256 of those raw bytes.
 
-`GET /v1/capabilities` returns `{payload, signature, keyId}` in the same format as the hosted service. `payload` is unpadded base64url JSON with `schemaVersion`, `minimumDesktopVersion`, `latestDesktopVersion`, `features` and `serviceStatus`. `signature` is the Ed25519 signature over the payload bytes. `features.desktopLinking` follows the `desktop_linking_enabled` flag. `downloads` and `updater` are always false. `features.sync` follows the `sync_enabled` flag. `instanceId` and `origin` bind the document to this server. The route supports `If-None-Match` and answers 304.
+`GET /v1/capabilities` returns `{payload, signature, keyId}` in the same format as the hosted service. `payload` is unpadded base64url JSON with `schemaVersion`, `minimumDesktopVersion`, `latestDesktopVersion`, `features` and `serviceStatus`. `signature` is the Ed25519 signature over the payload bytes. `features.desktopLinking` follows the `desktop_linking_enabled` flag. `downloads` and `updater` are always false. `features.sync` follows the `sync_enabled` flag. `instanceId` and `origin` bind the document to this server. Responses include `Vary: Sesame-Desktop-Challenge` so caches distinguish ordinary reads from challenges. An ordinary request supports `If-None-Match` and answers 304.
+
+Before sending a pairing code or using a saved connection, a desktop that supports challenges sends a fresh 32-byte random value as unpadded base64url in `Sesame-Desktop-Challenge`. The server rejects malformed or repeated headers with 400. It signs the usual document with `desktopChallenge` set to that value, `purpose` set to `sesame-desktop-v1`, `issuedAt` set to the current UTC time and `expiresAt` at most one minute later. It returns `Cache-Control: no-store` and omits the ETag. The desktop checks the configured origin and instance ID in the signed document. Upgrade the server first and forward this header through the reverse proxy. The challenge stops replay of a saved response. The proxy still has access to bearer tokens when it forwards live traffic.
 
 `GET /metrics` exists only when metrics are switched on. It returns Prometheus text and is limited to direct requests from loopback or private addresses without forwarding headers. Others get 403 `metrics_forbidden`.
 
@@ -191,7 +193,7 @@ A request that fails because the disk under the database is full answers 507 `st
 
 Owner: `invalid_request`, `invalid_name`, `invalid_credentials`, `setup_token_invalid`, `invalid_setup`, `name_taken`, `conflict`, `last_owner`, `invalid_pairing`, `invalid_cursor`, `invalid_limit`, `invalid_public_url`, `public_url_mismatch`, `invalid_updates`, `updates_off`.
 
-Desktop: `invalid_desktop_link`, `invalid_desktop_heartbeat`, `desktop_linking_disabled`, `desktop_link_unavailable`, `desktop_heartbeat_unavailable`, `capabilities_unavailable`.
+Desktop: `invalid_challenge`, `invalid_desktop_link`, `invalid_desktop_heartbeat`, `desktop_linking_disabled`, `desktop_link_unavailable`, `desktop_heartbeat_unavailable`, `capabilities_unavailable`.
 
 ## Sync
 
