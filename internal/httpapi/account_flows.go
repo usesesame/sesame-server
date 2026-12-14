@@ -42,6 +42,7 @@ type AccountEmail struct {
 	Subject          string
 	Body             string
 	SupportMessageID string
+	SuspensionReason string
 	Discard          bool
 }
 
