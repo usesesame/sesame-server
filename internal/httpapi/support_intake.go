@@ -62,6 +62,22 @@ func (a *api) createSupportRequest(response http.ResponseWriter, request *http.R
 	input.DiagnosticCode = strings.TrimSpace(input.DiagnosticCode)
 	input.BrowserIntegration = strings.TrimSpace(input.BrowserIntegration)
 	input.RequestID = strings.TrimSpace(input.RequestID)
+	accountID := ""
+	if cookie, err := request.Cookie(a.sessionCookieName()); err == nil && cookie.Value != "" {
+		user, err := a.config.Accounts.UserBySession(request.Context(), accounts.HashSessionToken(cookie.Value))
+		switch {
+		case err == nil:
+			accountID = user.ID
+			email, valid = normalizedEmail(user.Email)
+			if !valid {
+				email, valid = "", true
+			}
+		case errors.Is(err, accounts.ErrNotFound):
+		default:
+			writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support intake is temporarily unavailable.")
+			return
+		}
+	}
 	if !valid || len(input.Subject) < 3 || len(input.Subject) > 120 || len(input.Message) < 10 || len(input.Message) > 4000 || len(input.AppVersion) > 40 {
 		writeError(response, http.StatusBadRequest, "invalid_support_request", "Add a valid email, short subject, and a message under 4,000 characters.")
 		return
@@ -86,22 +102,7 @@ func (a *api) createSupportRequest(response http.ResponseWriter, request *http.R
 		writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this request.")
 		return
 	}
-	accountID := ""
-	if cookie, err := request.Cookie(a.sessionCookieName()); err == nil && cookie.Value != "" {
-		user, err := a.config.Accounts.UserBySession(request.Context(), accounts.HashSessionToken(cookie.Value))
-		switch {
-		case err == nil:
-			accountID = user.ID
-			if accountEmail, ok := normalizedEmail(user.Email); ok {
-				email = accountEmail
-			}
-		case errors.Is(err, accounts.ErrNotFound):
-		default:
-			writeError(response, http.StatusServiceUnavailable, "support_unavailable", "Support intake is temporarily unavailable.")
-			return
-		}
-	}
-	if a.config.EmailSender != nil && !a.allowIdentity(response, request, "support-receipt", email, 3, time.Hour) {
+	if a.config.EmailSender != nil && email != "" && !a.allowIdentity(response, request, "support-receipt", email, 3, time.Hour) {
 		return
 	}
 	id, err := store.CreateSupportRequest(request.Context(), accounts.SupportRequest{
@@ -124,15 +125,17 @@ func (a *api) supportIntakeEmails(reference, email, category string) []AccountEm
 	if a.config.EmailSender == nil {
 		return nil
 	}
-	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
-	messages := []AccountEmail{{
-		Kind:      "support-receipt",
-		To:        email,
-		Subject:   "Sesame received your support request",
-		Body:      "Your support request reference is " + reference + ". Open the support portal for updates.",
-		ActionURL: strings.TrimRight(a.config.WebBaseURL, "/") + "/support",
-		ExpiresAt: expiresAt,
-	}}
+	var messages []AccountEmail
+	if email != "" {
+		messages = append(messages, AccountEmail{
+			Kind:      "support-receipt",
+			To:        email,
+			Subject:   "Sesame received your support request",
+			Body:      "Your support request reference is " + reference + ". Open the support portal for updates.",
+			ActionURL: strings.TrimRight(a.config.WebBaseURL, "/") + "/support",
+			ExpiresAt: time.Now().UTC().Add(7 * 24 * time.Hour),
+		})
+	}
 	if notice, ok := a.supportStaffNotice(reference, category); ok {
 		messages = append(messages, notice)
 	}

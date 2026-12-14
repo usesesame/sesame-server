@@ -14,7 +14,7 @@ vi.mock('../src/lib/auth', async (importOriginal) => {
 
 import App from '../src/App.svelte'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: false }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: false }
 let requested: string[] = []
 
 function bootstrap(billing: boolean | undefined): AccountBootstrap {

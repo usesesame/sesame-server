@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/testdb"
 )
 
@@ -143,5 +144,66 @@ func TestBetaInviteIsSingleUseExpiringAndAudited(t *testing.T) {
 
 	if _, err := accountStore.RegisterEligible(ctx, registrationWithInvite(emails[3], "")); err == nil {
 		t.Fatal("registration without an invite registered an account in invite mode")
+	}
+}
+
+func TestAnInviteWithNoAddressAdmitsOneUsernameSignUp(t *testing.T) {
+	store, accountStore := inviteTestStores(t)
+	ctx := context.Background()
+	db := accountStore.DB()
+	actor := Account{
+		ID:    fmt.Sprintf("invite-admin-open-%d", time.Now().UnixNano()),
+		Email: "invite-admin-open@example.invalid",
+		Role:  RoleSuper,
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ($1, $2, 'test', 'super', TRUE)`, actor.ID, actor.Email); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_admin_accounts WHERE id = $1`, actor.ID)
+	})
+	code, err := store.CreateBetaInvite(ctx, actor, "", time.Now().UTC().Add(time.Hour), "fictional-ip")
+	if err != nil || code == "" {
+		t.Fatalf("create an invite with no address: %q, %v", code, err)
+	}
+	hash := accounts.HashSessionToken(code)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_beta_invites WHERE code_hash = $1`, hash)
+	})
+	var bound bool
+	if err := db.QueryRowContext(ctx, `SELECT email IS NOT NULL FROM sesame_beta_invites WHERE code_hash = $1`, hash).Scan(&bound); err != nil || bound {
+		t.Fatalf("the invite is bound to an address: %v, %v", bound, err)
+	}
+	claims, err := names.Open(ctx, db, "fictional-name-pepper-shared-by-database-tests")
+	if err != nil || !claims.Ready() {
+		t.Fatalf("open claims: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_name_claims`)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE username LIKE 'fictional-invited-%'`)
+	})
+	_, codeHash, err := accounts.NewRecoveryCode()
+	if err != nil {
+		t.Fatalf("recovery code: %v", err)
+	}
+	now := time.Now().UTC()
+	signUp := func(username string, marker byte) error {
+		_, err := accountStore.RegisterWithUsername(ctx, accounts.UsernameRegistration{
+			Username: username, PasswordHash: "fictional-unused-hash", RecoveryCodeHash: codeHash,
+			InviteHash: hash, TermsAcceptedAt: now, TermsVersion: "2026-08-18",
+			PrivacyAcknowledgedAt: now, PrivacyVersion: "2026-08-18", Names: claims,
+			SessionTokenHash: bytes.Repeat([]byte{marker}, 32), SessionExpiresAt: now.Add(time.Hour), Now: now,
+		})
+		return err
+	}
+	if err := signUp(fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000), 201); err != nil {
+		t.Fatalf("sign-up with the invite: %v", err)
+	}
+	if err := signUp(fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000+1), 202); !errors.Is(err, accounts.ErrNotEligible) {
+		t.Fatalf("a second sign-up with the invite: %v, want ErrNotEligible", err)
+	}
+	var detail string
+	if err := db.QueryRowContext(ctx, `SELECT detail::text FROM sesame_admin_audit_log WHERE admin_id = $1 AND action = 'user.invite.create'`, actor.ID).Scan(&detail); err != nil || !strings.Contains(detail, `"bound": false`) {
+		t.Fatalf("audit detail = %q, %v", detail, err)
 	}
 }

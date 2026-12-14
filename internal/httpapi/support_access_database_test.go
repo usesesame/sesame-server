@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,16 +34,40 @@ func (s supportQueuedEmail) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, 
 	return s.insert(ctx, tx, message)
 }
 
-type supportOutboxInserter interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
+func recordTestNotice(ctx context.Context, exec accounts.NoticeWriter, message AccountEmail) ([]string, error) {
+	if message.AccountID == "" {
+		return nil, errors.New("an account notice needs an account")
+	}
+	addresses, err := accounts.RecordNotice(ctx, exec, accounts.NoticeEntry{
+		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
+		SuspensionReason: message.SuspensionReason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if message.CopyTo != "" && !slices.ContainsFunc(addresses, func(address string) bool { return strings.EqualFold(address, message.CopyTo) }) {
+		addresses = append(addresses, message.CopyTo)
+	}
+	return addresses, nil
 }
 
-func (s supportQueuedEmail) insert(ctx context.Context, exec supportOutboxInserter, message AccountEmail) error {
-	_, err := exec.ExecContext(ctx, `
-		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
-	`, message.Kind, message.To, message.ActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID)
-	return err
+func (s supportQueuedEmail) insert(ctx context.Context, exec accounts.NoticeWriter, message AccountEmail) error {
+	addresses := []string{message.To}
+	if IsAccountNoticeKind(message.Kind) {
+		var err error
+		if addresses, err = recordTestNotice(ctx, exec, message); err != nil {
+			return err
+		}
+	}
+	for _, address := range addresses {
+		if _, err := exec.ExecContext(ctx, `
+			INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id)
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
+		`, message.Kind, address, message.ActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type supportFailingEmail struct{}

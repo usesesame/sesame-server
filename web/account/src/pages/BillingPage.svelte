@@ -42,7 +42,7 @@
   let timer: number | undefined
 
   $: notFound = available === false || missing
-  $: mustVerify = Boolean(account && (!account.emailVerified || verifyRequired))
+  $: mustVerify = Boolean(account && (!account.ready || verifyRequired))
   $: yearlyPrice = prices?.yearly ? priceFor('yearly') : ''
   $: if (available === true && account && !started) { started = true; void load() }
 

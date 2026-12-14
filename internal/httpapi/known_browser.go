@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -32,7 +33,7 @@ type knownBrowser struct {
 	key        []byte
 }
 
-type emailAccountLookup struct {
+type accountLookup struct {
 	user         accounts.User
 	passwordHash string
 	err          error
@@ -58,16 +59,16 @@ func knownBrowserAccountTag(key []byte, accountID string) []byte {
 	return mac.Sum(nil)[:knownBrowserAccountBytes]
 }
 
-func knownBrowserMAC(key []byte, email string, payload []byte) []byte {
+func knownBrowserMAC(key []byte, signInName string, payload []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("sesame known browser v1\x00"))
-	mac.Write([]byte(strings.ToLower(strings.TrimSpace(email))))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(signInName))))
 	mac.Write([]byte{0})
 	mac.Write(payload)
 	return mac.Sum(nil)
 }
 
-func (a *api) knownBrowserFor(request *http.Request, email string, now time.Time) (knownBrowser, bool) {
+func (a *api) knownBrowserFor(request *http.Request, signInName string, now time.Time) (knownBrowser, bool) {
 	key, ok := a.knownBrowserKey()
 	if !ok {
 		return knownBrowser{}, false
@@ -81,7 +82,7 @@ func (a *api) knownBrowserFor(request *http.Request, email string, now time.Time
 		return knownBrowser{}, false
 	}
 	payload := raw[:knownBrowserPayloadBytes]
-	if !hmac.Equal(raw[knownBrowserPayloadBytes:], knownBrowserMAC(key, email, payload)) {
+	if !hmac.Equal(raw[knownBrowserPayloadBytes:], knownBrowserMAC(key, signInName, payload)) {
 		return knownBrowser{}, false
 	}
 	issued := binary.BigEndian.Uint64(payload[:8])
@@ -98,13 +99,15 @@ func (b knownBrowser) belongsTo(user accounts.User) bool {
 	return b.generation == user.SecurityGeneration && hmac.Equal(b.account[:], knownBrowserAccountTag(b.key, user.ID))
 }
 
-func (a *api) knownBrowserForAccount(request *http.Request, email string, now time.Time) (knownBrowser, *emailAccountLookup, bool) {
-	browser, ok := a.knownBrowserFor(request, email, now)
+type accountFinder func(ctx context.Context, signInName string) (accounts.User, string, error)
+
+func (a *api) knownBrowserForAccount(request *http.Request, signInName string, now time.Time, find accountFinder) (knownBrowser, *accountLookup, bool) {
+	browser, ok := a.knownBrowserFor(request, signInName, now)
 	if !ok {
 		return knownBrowser{}, nil, false
 	}
-	user, passwordHash, err := a.config.Accounts.FindByEmail(request.Context(), email)
-	lookup := &emailAccountLookup{user: user, passwordHash: passwordHash, err: err}
+	user, passwordHash, err := find(request.Context(), signInName)
+	lookup := &accountLookup{user: user, passwordHash: passwordHash, err: err}
 	return browser, lookup, err == nil && browser.belongsTo(user)
 }
 
@@ -126,7 +129,7 @@ func (a *api) rememberBrowser(response http.ResponseWriter, user accounts.User, 
 	raw = append(raw, nonce...)
 	raw = binary.BigEndian.AppendUint64(raw, uint64(user.SecurityGeneration))
 	raw = append(raw, knownBrowserAccountTag(key, user.ID)...)
-	raw = append(raw, knownBrowserMAC(key, user.Email, raw)...)
+	raw = append(raw, knownBrowserMAC(key, user.SignInName(), raw)...)
 	http.SetCookie(response, &http.Cookie{
 		Name:     a.knownBrowserCookieName(),
 		Value:    base64.RawURLEncoding.EncodeToString(raw),

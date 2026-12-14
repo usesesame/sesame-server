@@ -151,6 +151,8 @@ func securityClosing(kind string) string {
 		return "If you don't know this device, remove it from Sync on a device you trust and contact Sesame support."
 	case "security-sync-device-removed", "security-sync-vault-reset":
 		return "If this wasn't you, contact Sesame support."
+	case "security-recovery-code":
+		return "If this wasn't you, make a new recovery code, change your Sesame account password and contact support."
 	}
 	return "If this wasn't you, reset your Sesame account password and contact support."
 }

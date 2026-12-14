@@ -144,7 +144,7 @@ func (a *api) oidcCallback(response http.ResponseWriter, request *http.Request) 
 	if !ok {
 		return
 	}
-	if !user.EmailVerified || user.Suspended {
+	if !user.Ready || user.Suspended {
 		writeError(response, http.StatusForbidden, "oidc_account_ineligible", "Your account cannot complete this sign-in.")
 		return
 	}
@@ -176,7 +176,7 @@ func (a *api) accountOIDCRequest(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
-	if !user.EmailVerified {
+	if !user.Ready {
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your email address before signing in to Sesame apps.")
 		return
 	}
@@ -207,7 +207,7 @@ func (a *api) accountOIDCApprove(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
-	if !user.EmailVerified {
+	if !user.Ready {
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your email address before signing in to Sesame apps.")
 		return
 	}

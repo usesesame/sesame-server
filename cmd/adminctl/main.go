@@ -15,15 +15,19 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "bootstrap" && os.Args[1] != "reset" && os.Args[1] != "invite") {
-		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset|invite> <email>")
+	inviteWithoutEmail := len(os.Args) == 2 && os.Args[1] == "invite"
+	if !inviteWithoutEmail && (len(os.Args) != 3 || (os.Args[1] != "bootstrap" && os.Args[1] != "reset" && os.Args[1] != "invite")) {
+		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, or adminctl invite [email]")
 		os.Exit(2)
 	}
-	email := strings.ToLower(strings.TrimSpace(os.Args[2]))
-	parsedEmail, err := mail.ParseAddress(email)
-	if err != nil || parsedEmail.Address != email {
-		slog.Error("invalid admin email")
-		os.Exit(2)
+	email := ""
+	if !inviteWithoutEmail {
+		email = strings.ToLower(strings.TrimSpace(os.Args[2]))
+		parsedEmail, err := mail.ParseAddress(email)
+		if err != nil || parsedEmail.Address != email {
+			slog.Error("invalid email")
+			os.Exit(2)
+		}
 	}
 	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	keyValue := strings.TrimSpace(os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY"))

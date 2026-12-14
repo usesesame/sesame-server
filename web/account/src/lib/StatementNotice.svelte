@@ -1,0 +1,12 @@
+<script lang="ts">
+  import type { AccountStatement } from './api'
+
+  export let statement: AccountStatement
+</script>
+
+<div class="statement" role="alert">
+  <p class="statement-title">This account is suspended</p>
+  <p class="statement-subject">{statement.subject}</p>
+  <p class="statement-body">{statement.body}</p>
+  <p class="statement-help">To appeal, <a href="/support/request">contact support</a>.</p>
+</div>

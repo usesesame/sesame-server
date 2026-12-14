@@ -5,6 +5,13 @@ import type { Account, AccountBootstrap, AccountSession, DesktopDevice, SyncVaul
 const auth = vi.hoisted(() => ({
   cancelDesktopLink: vi.fn(),
   changePassword: vi.fn(),
+  checkUsername: vi.fn(),
+  chooseUsername: vi.fn(),
+  confirmRecoveryEmail: vi.fn(),
+  listNotices: vi.fn(),
+  removeRecoveryEmail: vi.fn(),
+  replaceRecoveryCode: vi.fn(),
+  requestRecoveryEmail: vi.fn(),
   createDesktopLink: vi.fn(),
   deleteAccount: vi.fn(),
   deleteSyncVault: vi.fn(),
@@ -46,11 +53,12 @@ vi.mock('../src/lib/auth', () => auth)
 vi.mock('../src/lib/billing', () => billing)
 vi.mock('../src/lib/passkey', () => passkey)
 vi.mock('../src/lib/capabilities', () => capabilities)
-vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid' }))
+vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: '' }))
 
 import AccountPage from '../src/pages/AccountPage.svelte'
+import { ApiError } from '../src/lib/api'
 
-const account: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 const authenticated = { state: 'authenticated', account } as const
 
 function bootstrap(overrides: Partial<AccountBootstrap> = {}): AccountBootstrap {
@@ -83,6 +91,8 @@ function mockCapabilities() {
 }
 
 beforeEach(() => {
+  auth.listNotices.mockResolvedValue([])
+  auth.checkUsername.mockResolvedValue(true)
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     disconnect() {}
@@ -170,7 +180,7 @@ test('does not ask for a password when the account already has credentials', asy
 })
 
 test('a new account is told to verify its email first and can send the link again', async () => {
-  const unverified: Account = { ...account, emailVerified: false }
+  const unverified: Account = { ...account, emailVerified: false, ready: false }
   mockAccess(bootstrap({ account: unverified, access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] } }))
   auth.requestEmailVerification.mockResolvedValue(undefined)
   render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
@@ -181,7 +191,7 @@ test('a new account is told to verify its email first and can send the link agai
 })
 
 test('an unverified account sees where its link went and what happened to it', async () => {
-  const unverified: Account = { ...account, emailVerified: false }
+  const unverified: Account = { ...account, emailVerified: false, ready: false }
   mockAccess(bootstrap({
     account: unverified,
     access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
@@ -194,7 +204,7 @@ test('an unverified account sees where its link went and what happened to it', a
 })
 
 test('sending the link again refreshes the delivery state', async () => {
-  const unverified: Account = { ...account, emailVerified: false }
+  const unverified: Account = { ...account, emailVerified: false, ready: false }
   const access = { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] }
   auth.getAccountBootstrap
     .mockResolvedValueOnce(bootstrap({ account: unverified, access, verificationEmail: { state: 'failed' } }))
@@ -209,7 +219,7 @@ test('sending the link again refreshes the delivery state', async () => {
 })
 
 test('the Desktops page explains why linking waits and shows the delivery state', async () => {
-  const unverified: Account = { ...account, emailVerified: false }
+  const unverified: Account = { ...account, emailVerified: false, ready: false }
   mockAccess(bootstrap({
     account: unverified,
     access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] },
@@ -444,7 +454,8 @@ test('delete account opens the typed confirmation and keeps the password and DEL
   await fireEvent.click(open)
   const submit = screen.getByRole('button', { name: 'Delete permanently' }) as HTMLButtonElement
   expect(submit.disabled).toBe(true)
-  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  const deleteForm = submit.closest('form') as HTMLFormElement
+  await fireEvent.input(within(deleteForm).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   expect(submit.disabled).toBe(true)
   await fireEvent.input(screen.getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
   expect(submit.disabled).toBe(false)
@@ -1025,4 +1036,240 @@ test('an account with no credentials adds its first passkey without a passkey ch
   await vi.waitFor(() => expect(passkey.registerPasskey).toHaveBeenCalledOnce())
   expect(passkey.confirmWithPasskey).not.toHaveBeenCalled()
   expect(auth.reauthenticate).not.toHaveBeenCalled()
+})
+
+const named: Account = { id: 'account-named', username: 'ada', emailVerified: false, ready: true, betaAccess: true }
+const namedCode = 'ABCDE-FGHJK-MNPQR-STVWX-YZ012'
+
+test('an older verified account picks a username after a free name and a confirmation, then saves its code', async () => {
+  mockAccess()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.chooseUsername.mockResolvedValue({ account: { ...account, username: 'tester' }, recoveryCode: namedCode })
+  const onAccountChanged = vi.fn()
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), onAccountChanged })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'Tester' } })
+  await fireEvent.input(within(section).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await screen.findByRole('heading', { name: 'Save your recovery code' })).toBeTruthy()
+  expect(auth.checkUsername).toHaveBeenCalledWith('tester')
+  expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
+  expect(auth.chooseUsername).toHaveBeenCalledWith('tester')
+  expect(auth.checkUsername.mock.invocationCallOrder[0]).toBeLessThan(auth.reauthenticate.mock.invocationCallOrder[0])
+  expect(onAccountChanged).toHaveBeenCalledWith({ ...account, username: 'tester' })
+  expect(screen.getByText('MNPQR')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(screen.queryByText('MNPQR')).toBeNull()
+})
+
+test('a taken name stops the username choice before the confirmation is spent', async () => {
+  mockAccess()
+  auth.checkUsername.mockResolvedValue(false)
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'taken' } })
+  await fireEvent.input(within(section).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await within(section).findByText('That username is taken.')).toBeTruthy()
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+  expect(auth.chooseUsername).not.toHaveBeenCalled()
+})
+
+test('a reserved name stops the username choice before the confirmation is spent', async () => {
+  mockAccess()
+  auth.checkUsername.mockRejectedValue(new ApiError('Some names are reserved.', { code: 'invalid_username', status: 400 }))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'admin' } })
+  await fireEvent.input(within(section).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await within(section).findByText("You can't use that username.")).toBeTruthy()
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+  expect(auth.chooseUsername).not.toHaveBeenCalled()
+})
+
+test('a name check that fails for another reason still lets the server decide', async () => {
+  mockAccess()
+  auth.checkUsername.mockRejectedValue(new ApiError('The account service is temporarily unavailable.', { code: 'service_unavailable', status: 503 }))
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.chooseUsername.mockResolvedValue({ account: { ...account, username: 'tester' }, recoveryCode: namedCode })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'tester' } })
+  await fireEvent.input(within(section).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await screen.findByRole('heading', { name: 'Save your recovery code' })).toBeTruthy()
+  expect(auth.chooseUsername).toHaveBeenCalledWith('tester')
+})
+
+test('a name the server refuses when it is chosen is shown as refused', async () => {
+  mockAccess()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.chooseUsername.mockRejectedValue(new ApiError('Some names are reserved.', { code: 'invalid_username', status: 400 }))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'tester' } })
+  await fireEvent.input(within(section).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await within(section).findByText("You can't use that username.")).toBeTruthy()
+})
+
+test('a name that breaks the rules is refused before any check', async () => {
+  mockAccess()
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  const section = (await screen.findByRole('heading', { name: 'Choose your username' })).closest('section') as HTMLElement
+  await fireEvent.input(within(section).getByLabelText('Username'), { target: { value: 'a' } })
+  await fireEvent.click(within(section).getByRole('button', { name: 'Choose username' }))
+  expect(await within(section).findByText('Use 2 to 64 characters.')).toBeTruthy()
+  expect(auth.checkUsername).not.toHaveBeenCalled()
+  expect(auth.chooseUsername).not.toHaveBeenCalled()
+})
+
+test('an older unverified account sees the verify step and no username form', async () => {
+  const unverified: Account = { ...account, emailVerified: false, ready: false }
+  mockAccess(bootstrap({ account: unverified, access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] } }))
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
+  expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Choose your username' })).toBeNull()
+})
+
+test('a username account with no email has no verify step and can link a desktop', async () => {
+  mockAccess(bootstrap({ account: named, security: { activeSessions: 1, connectedDesktops: 0, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false, recoveryCodeSet: true } }))
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.listDesktopDevices.mockResolvedValue([])
+  auth.getSyncVault.mockResolvedValue({ available: true, hasVault: false, approvedDevices: 0 })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn() })
+  expect(await screen.findByRole('heading', { name: 'Connect your desktop' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Verify your email' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Choose your username' })).toBeNull()
+  expect(screen.queryByText('Not verified')).toBeNull()
+  cleanup()
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'devices' })
+  expect(await screen.findByRole('button', { name: 'Create desktop code' })).toBeTruthy()
+  expect(screen.queryByText('Verify your account email before connecting a desktop.')).toBeNull()
+})
+
+test('a username account adds a recovery email after a confirmation and confirms it with the emailed code', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.requestRecoveryEmail.mockResolvedValue(undefined)
+  const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
+  auth.confirmRecoveryEmail.mockResolvedValue(withEmail)
+  const onAccountChanged = vi.fn()
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), onAccountChanged, tab: 'security' })
+  expect(await screen.findByText('ada')).toBeTruthy()
+  expect(screen.queryByText('Email address')).toBeNull()
+  expect(screen.getByText('None')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+  const form = document.getElementById('recovery-email-form') as HTMLFormElement
+  await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
+  expect(await screen.findByText('ada@example.invalid')).toBeTruthy()
+  expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.requestRecoveryEmail.mock.invocationCallOrder[0])
+  expect(auth.requestRecoveryEmail).toHaveBeenCalledWith('ada@example.invalid')
+  await fireEvent.input(screen.getByLabelText('Code'), { target: { value: '123 456' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm email' }))
+  await vi.waitFor(() => expect(onAccountChanged).toHaveBeenCalledWith(withEmail))
+  expect(auth.confirmRecoveryEmail).toHaveBeenCalledWith('123456')
+  expect(await screen.findByText('Recovery email confirmed.')).toBeTruthy()
+})
+
+test('a refused confirmation sends no recovery email code', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.reauthenticate.mockRejectedValue(new Error('The password is incorrect.'))
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
+  const form = document.getElementById('recovery-email-form') as HTMLFormElement
+  await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'wrong password' } })
+  await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
+  expect((await within(form).findByRole('alert')).textContent).toContain('The password is incorrect.')
+  expect(auth.requestRecoveryEmail).not.toHaveBeenCalled()
+})
+
+test('a username account removes its recovery email after a confirmation', async () => {
+  const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
+  mockAccess(bootstrap({ account: withEmail }))
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.removeRecoveryEmail.mockResolvedValue(named)
+  const onAccountChanged = vi.fn()
+  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged, tab: 'security' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  const form = document.getElementById('recovery-email-form') as HTMLFormElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(form).getByRole('button', { name: 'Remove recovery email' }))
+  await vi.waitFor(() => expect(onAccountChanged).toHaveBeenCalledWith(named))
+  expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.removeRecoveryEmail.mock.invocationCallOrder[0])
+})
+
+for (const removal of ['removed', 'refused'] as const) {
+  test(`a code sent to a new recovery email is ${removal === 'removed' ? 'dropped when' : 'kept when'} the current address is ${removal}`, async () => {
+    const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
+    mockAccess(bootstrap({ account: withEmail }))
+    auth.reauthenticate.mockResolvedValue(undefined)
+    auth.requestRecoveryEmail.mockResolvedValue(undefined)
+    if (removal === 'removed') auth.removeRecoveryEmail.mockResolvedValue(named)
+    else auth.removeRecoveryEmail.mockRejectedValue(new Error('Recovery email is temporarily unavailable.'))
+    render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged: vi.fn(), tab: 'security' })
+    await fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    let form = document.getElementById('recovery-email-form') as HTMLFormElement
+    await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'grace@example.invalid' } })
+    await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+    await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
+    expect(await screen.findByLabelText('Code')).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    form = document.getElementById('recovery-email-form') as HTMLFormElement
+    await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+    await fireEvent.click(within(form).getByRole('button', { name: 'Remove recovery email' }))
+    await vi.waitFor(() => expect(auth.removeRecoveryEmail).toHaveBeenCalled())
+    if (removal === 'removed') {
+      await vi.waitFor(() => expect(screen.queryByLabelText('Code')).toBeNull())
+      expect(screen.queryByText('grace@example.invalid')).toBeNull()
+    } else {
+      expect((await within(form).findByRole('alert')).textContent).toContain('Recovery email is temporarily unavailable.')
+      expect(screen.getByLabelText('Code')).toBeTruthy()
+      expect(screen.getByText('grace@example.invalid')).toBeTruthy()
+    }
+  })
+}
+
+test('a new recovery code needs a confirmation and is shown once', async () => {
+  mockAccess(bootstrap({ account: named, security: { activeSessions: 1, connectedDesktops: 0, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false, recoveryCodeSet: true } }))
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.replaceRecoveryCode.mockResolvedValue(namedCode)
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  expect(await screen.findByText('Saved. A new code ends the old one.')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'New code' }))
+  const form = document.getElementById('recovery-code-form') as HTMLFormElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(form).getByRole('button', { name: 'Make a new code' }))
+  expect(await screen.findByRole('heading', { name: 'Save your recovery code' })).toBeTruthy()
+  expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.replaceRecoveryCode.mock.invocationCallOrder[0])
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(screen.queryByText('MNPQR')).toBeNull()
+})
+
+test('a username account without a confirmed email is told where email preferences go', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: true, productAnnouncements: false })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'notifications' })
+  expect(await screen.findByText(/These go to your recovery email\./)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Add one in Security' }).getAttribute('href')).toBe('/account/security')
+  expect(screen.queryByText('Sign-in and security emails are always sent.')).toBeNull()
+})
+
+test('notices list the subject and date, and open to their body as plain text', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: true, productAnnouncements: false })
+  auth.listNotices.mockResolvedValue([
+    { id: 'n-1', kind: 'statement-of-reasons', subject: 'Mail paused', body: 'Facts: <img src=x onerror=alert(1)> sent 400 messages.', createdAt: '2026-12-13T10:00:00Z' },
+  ])
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'notifications' })
+  expect(await screen.findByText('Mail paused')).toBeTruthy()
+  const body = screen.getByText('Facts: <img src=x onerror=alert(1)> sent 400 messages.')
+  expect(body.querySelector('img')).toBeNull()
+  expect(body.closest('details')).toBeTruthy()
 })

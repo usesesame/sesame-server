@@ -38,11 +38,14 @@ status code cannot reveal whether an address holds an account or recent
 activity. When the limiter itself cannot be checked, the route answers
 `503 rate_limit_unavailable` with `Retry-After`.
 
-A successful sign-in sets the HttpOnly cookie `sesame_browser`, named
-`__Host-sesame_browser` on HTTPS without a session domain. It marks the
-browser as known for that account for 90 days, and a browser holds one at a
-time. A known browser skips the email's shared sign-in ceiling and gets its
-own budget of 10 guesses every five minutes instead. It also skips the shared
+A successful sign-in, username sign-up, recovery code reset or username choice
+sets the HttpOnly cookie `sesame_browser`, named `__Host-sesame_browser` on
+HTTPS without a session domain. It marks the browser as known for that account
+for 90 days, and a browser holds one at a time. The cookie is bound to the
+sign-in name, the username or for an older account its email. A known browser
+skips that name's shared sign-in ceiling and gets its own budget of 10 guesses
+every five minutes instead, and the same holds for recovery code guesses on a
+username. For an account that signs in by email it also skips the shared
 password recovery budget, and the limit of 2 recovery emails an hour for each
 email and client address still applies. Someone who spends the shared budgets
 from other addresses therefore cannot lock the owner out of their usual
@@ -181,7 +184,7 @@ body.
 - `GET /v1/auth/registration` returns
   `{mode:"closed"|"invite"|"public",enabled,requiresInvite,emailDeliveryAvailable}`.
 - `POST /v1/auth/work-challenge` with `{purpose}`, where `purpose` is
-  `register` or `abuse-report`, returns `{required:false}` when the check is
+  `register`, `username-check` or `abuse-report`, returns `{required:false}` when the check is
   off, or `{required:true,challenge,bits,expiresAt}`. The client finds a
   decimal `counter` with no leading zero so that SHA-256 of
   `challenge + "." + counter` starts with `bits` zero bits, then sends
@@ -190,9 +193,36 @@ body.
   reused or expired proof answers `400 work_required`. Issuing is limited to 30
   a minute per client and writes nothing to the database.
   `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set the
-  difficulty, 18 and 16 by default, and `0` turns the check off.
+  difficulty, 18 and 16 by default, and `0` turns the check off. The sign-up
+  setting also sets the difficulty of `username-check`.
+- `POST /v1/auth/username/check` with `{username,work?}` returns
+  `200 {available}`. A name that breaks the name rules or is reserved answers
+  `400 invalid_username` before any proof of work is spent. A name is taken
+  when any account, mailbox or Sesame address ever used it, including deleted
+  ones. The check is limited to 30 a minute per client and spends a proof of
+  work with the purpose `username-check` before it looks the name up. Without
+  a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
 - `POST /v1/auth/register` with
-  `{email,password,inviteCode?,work?}` returns `202`
+  `{username,password,recoveryEmail?,inviteCode?,work?}` creates an account
+  that signs in with its username and has no email address. It returns
+  `201 {user,recoveryCode}` and a browser session. With `recoveryEmail` the
+  response adds `recoveryEmailSent`, and the address gets a code that the new
+  session confirms with `POST /v1/account/recovery-email/confirm`, described
+  below. A `recoveryEmail` that is not an address answers `400 invalid_email`
+  and creates nothing. `recoveryCode` is 25
+  characters in five groups and is shown only in this response. The username
+  is 2 to 64 lowercase letters, digits, dots, dashes or underscores, starts and
+  ends with a letter or digit, and must not be reserved. A name that breaks
+  those rules answers `400 invalid_username`, a taken one answers
+  `409 username_taken`, and a body with both `username` and `email` answers
+  `400 invalid_registration`. In `invite` mode the request needs an invitation
+  code that is not bound to an email address and is unused, unexpired and not
+  revoked, and any other code answers `403 registration_not_eligible`. The
+  name, the account, the recovery code, the session and the invitation use
+  are written in one transaction, so a refused sign-up leaves the name free.
+  Without a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
+- `POST /v1/auth/register` with
+  `{email,password,inviteCode?,work?}` and no `username` returns `202`
   with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
   eligibility/invites transactionally. An address that already has an account,
   an invitation that was already used, an eligible new address, and an address
@@ -206,6 +236,17 @@ body.
   request ID and without the address, and the signed-in account then sees
   `verificationEmail.state` `none` in `GET /v1/account/bootstrap`. Registration
   does not create a browser session.
+- `POST /v1/auth/login` with `{username,password}` or `{email,password}`
+  returns `200 {user}` and a browser session. An account with a username signs
+  in only by its username, and an account without one only by its email, so
+  each account has one sign-in name and one set of budgets. A body with both
+  fields, an unknown name and a wrong password all answer
+  `401 invalid_credentials`, and an unknown name spends the same password
+  check as a wrong password. A suspended account answers
+  `423 account_suspended` only after the right password or passkey, and the
+  body adds `statement`, the latest statement of reasons sent since the
+  suspension, as `{id,kind,subject,body,createdAt}`. A wrong password answers
+  `401` with no statement.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -226,11 +267,68 @@ body.
   `400 invalid_verification`.
 - `POST /v1/auth/password/recovery/request` with `{email}` returns `202`. Missing,
   malformed, and known emails receive the same response shape.
+  With `{username}` it mails a reset link to the account's verified recovery
+  email. An unknown name, an account with no verified recovery email and a
+  suspended account get the same `202` and no link. Requests are limited per
+  username and per username and client, and a known browser of the account
+  keeps its own budget.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
   linked desktop token is revoked with the old browser sessions.
+- `POST /v1/auth/recovery-code/confirm` with `{username,code,newPassword}`
+  returns `200 {user,recoveryCode,otherSessionsRevoked:true}` and a
+  replacement session. It sets the new password, signs out every browser
+  session, revokes every linked desktop, removes every passkey, and drops
+  pending email-change and recovery links, like a link recovery. The used code
+  stops working in the same transaction and `recoveryCode` is its
+  replacement, so two requests with one code cannot both succeed. Spaces,
+  dashes and case in the code are ignored, and `O`, `I` and `L` read as `0`,
+  `1` and `1`. An unknown username, a wrong code and another account's code
+  all answer `401 invalid_recovery_code`. A suspended account answers
+  `423 account_suspended` after a matching code and changes nothing, with the
+  account's current statement of reasons as described under sign-in. Guesses
+  are limited per client and username, like sign-in, before the code is
+  compared, and a known browser of the account keeps its own budget. The code is stored only as a SHA-256 hash, and a password change
+  does not replace it.
+- `POST /v1/account/username` with `{username}` gives an older account that
+  signs in by email a username. It returns `200 {user,recoveryCode}` and needs
+  a confirmation, described below. From then on the account signs in only with
+  its username, and its verified email stays for recovery. An account with a
+  mailbox gets its mailbox name in place of any valid name it asks for, and
+  answers `400 invalid_username` when that mailbox name breaks the name rules.
+  An account that already has a username answers `409 username_already_set`, and
+  one whose email is not verified answers `403 email_verification_required`.
+  The name rules and answers are the same as at sign-up.
+- `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.
+  It needs a confirmation, described below, and the old code stops working at
+  once. An account without a username answers `409 email_account`.
+  `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and never the
+  code.
+- `POST /v1/account/recovery-email` with `{email}` returns
+  `202 {expiresInSeconds}` and mails a 6-digit code to that address. It needs
+  a confirmation, described below. The code lasts 30 minutes, belongs to the
+  account, the address and the account's security generation. The pending
+  code is kept as a SHA-256 hash, and the queued email holds the code in
+  plain text until the outbox purge. Codes are
+  limited to 5 an hour per account and per address, and past that the route
+  answers `429 rate_limited`. A new request replaces the pending code.
+- `POST /v1/account/recovery-email/confirm` with `{code}` returns `200 {user}`
+  and sets the address as the verified recovery email. A wrong, used, expired
+  or another account's code, or one from before a security change, answers
+  `400 invalid_code`, and the fifth wrong code ends the pending one. An
+  address another account signs in with or has verified answers
+  `409 email_unavailable`. It drops pending password reset links, and the
+  change notice goes to the new address and the old one.
+- `DELETE /v1/account/recovery-email` returns `200 {user}`. It needs a
+  confirmation, removes the address, drops pending codes and password reset
+  links, and sends a notice to the removed address if it was verified. An
+  account with no recovery email answers `404 no_recovery_email`.
+- The three recovery email routes are only for accounts with a username, and
+  an account that signs in by email answers `409 email_account`.
 - `POST /v1/account/email/change/request` with `{newEmail}` returns `202`. An
-  account whose email is not verified receives `403 email_verification_required`.
+  account whose email is not verified receives
+  `403 email_verification_required`, and an account with a username receives
+  `409 username_account` because it changes its recovery email instead.
 - `POST /v1/account/email/change/confirm` with `{token}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session.
 
@@ -263,7 +361,11 @@ never appears in access logs, and is not included in `Referer` headers.
 Client-side code must read the fragment and submit the token in the POST body
 of the confirmation endpoint.
 
-`user` is `{id,email,emailVerified,betaAccess}`. Confirming an email change or
+`user` is `{id,username,email,emailVerified,ready,betaAccess}`. `username` and
+`email` are left out when the account has none. `ready` is true when the
+account has a username or a verified email, and only a ready account may use
+Sync, Mail, desktop linking, Sync checkout, the billing portal and Sesame app
+sign-in. Confirming an email change or
 password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
 desktop token in that transaction. A password reset and a completed email
@@ -271,7 +373,7 @@ change both remove every passkey on the account in that transaction, including
 one added while the link was pending. A passkey-only account signs in with the
 new password after a reset, and after an email change its account summary
 reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
-queues a security notice to the previous address. Recovery also revokes every
+sends the security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of
 when it was created. Credentials an attacker attached to an unverified account
@@ -320,9 +422,10 @@ and browser-session revocation. A stale request receives
 `403 recent_auth_required`; the website should reauthenticate and retry the
 original operation once.
 
-An email change, the start of a passkey registration, passkey removal,
-desktop-link creation, synced vault deletion and setting a first password on
-an account that has a passkey need a confirmation instead, because a stolen
+An email change, choosing a username, a new recovery code, the start of a
+passkey registration, passkey removal, desktop-link creation, synced vault
+deletion and setting a first password on an account that has a passkey need a
+confirmation instead, because a stolen
 cookie from a fresh sign-in would otherwise be enough. Either reauthenticate
 route sets the confirmation on that session. It lasts five minutes and covers
 one of these changes, and the change uses it only after its own input checks,
@@ -360,10 +463,11 @@ refuses the sign-in instead of creating a session.
 
 ## Account state and deletion
 
-- `GET /v1/auth/me` returns the signed-in account id and email only.
+- `GET /v1/auth/me` returns `{user}` for the signed-in account.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired` and `passwordSet`, and
+  `security` object includes `credentialSetupRequired`, `passwordSet` and
+  `recoveryCodeSet`, and
   `capabilities.billing` is true only when the billing routes below exist.
   While the account's
   email is not verified it also carries
@@ -379,6 +483,17 @@ refuses the sign-in instead of creating a session.
   is `none`.
 - `GET /v1/account/activity` returns `{events:[...]}`, the account's own 50 most
   recent security events.
+- `GET /v1/account/notices` returns `{notices:[{id,kind,subject,body,createdAt}]}`,
+  the account's own 100 newest notices, newest first. A notice is every
+  security email, a billing withdrawal or refund confirmation, an abuse
+  warning and a statement of reasons. Each one is saved in the same
+  transaction that queues its emails, and it is sent once to every address of
+  the account. An account that signs in by email uses its sign-in address, an
+  account with a username uses its verified recovery email, and an account
+  with a mailbox also uses its mailbox address. A notice is saved even when
+  the account has no address, so an account without email still reads it
+  here. A server without SMTP sends and saves no notices. Notices are deleted
+  with the account.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
   `PATCH` the same path with `{betaReleases,supportReplies,productAnnouncements}`
   returns `204`. `supportReplies` defaults to on for every account and can be
@@ -408,7 +523,7 @@ refuses the sign-in instead of creating a session.
 ## Beta access, licences, and verified private-beta downloads
 
 - `GET /v1/account/access` returns
-  `{betaAccess,emailVerified,downloadsAllowed,licences:[Licence]}`.
+  `{betaAccess,emailVerified,ready,downloadsAllowed,licences:[Licence]}`.
 - `GET /v1/account/downloads` returns `{releases:[Release]}`.
 - `POST /v1/account/download-tickets` with
   `{releaseId,platform}` and a random `Idempotency-Key` header returns
@@ -425,17 +540,17 @@ is constrained in PostgreSQL: `pending` can become `active` or `revoked`;
 Every state transition, and every change of a licence's end or grace end,
 writes an internal entitlement event with the reason for the change. A licence
 is written either by an administrator or by the billing core, and each account
-has at most one live licence from each. A verified account may download when it
+has at most one live licence from each. A ready account may download when it
 has beta access, a live active licence, or an unexpired grace period. Provider
 receipt references are stored internally; Sesame never accepts card data.
 
 Under the `operator` profile, Sync keeps the rule above: creating a vault,
-starting a pairing, approving a device and uploading need a verified email with beta access or a live licence, and otherwise answer
+starting a pairing, approving a device and uploading need a ready account with beta access or a live licence, and otherwise answer
 `402 sync_not_entitled`.
 
 Under the `project` profile, hosted Sync has its own rule, and beta access does
 not open it. Creating a vault, starting a pairing, approving a device and
-uploading need a verified email and a licence for the product `sync` that is
+uploading need a ready account and a licence for the product `sync` that is
 active and not past its end, or in a grace period that has not ended.
 Otherwise those four operations
 answer `402`. The code is `sync_payment_due` when the account's last billing
@@ -505,10 +620,11 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{email,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the linked
-  account on the hosted service only. `state` is `included`, `active`,
-  `payment_due`, `email_unverified`, `ended` or `none`, and it follows the same
-  check that hosted Sync uses. The other fields appear only when they apply.
+  `{email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the
+  linked account on the hosted service only. A username account gets its
+  `username`, and its `email` is empty until the recovery email is confirmed.
+  `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
+  or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
 - `DELETE /v1/desktop/connection` revokes the connection from the desktop.
 - `GET /v1/account/devices` returns `{devices:[...]}`.
 - `PATCH /v1/account/devices/{deviceId}` with `{deviceName}` returns `204` and
@@ -552,6 +668,10 @@ normal authorization failure and must link again.
   returns `202 {requestId,status:"open"}`. `category` is one of `general`
   (default), `account`, `import`, `sync`, `browser_helper`, `billing`, or
   `bug`; an unrecognized value is rejected with `400 invalid_ticket_category`.
+  A signed-in account's request uses the account's own email and ignores the
+  body's `email`. An account with no email opens the request with none, gets
+  no receipt email and reads replies in the portal. A guest still needs a valid
+  `email`.
   Admin ticket list and detail responses, and the signed-in account's own
   ticket list and detail responses, all include the stored `category`. The
   admin ticket list additionally accepts a `category` query filter using the
@@ -732,6 +852,22 @@ account deletes the reports tied to it.
 
 No account, desktop or public route returns a report, including to its sender.
 
+## Sesame Mail mailbox and username
+
+`POST /v1/mail/mailbox` opens the caller's mailbox at its username on the
+primary Mail domain. It answers `201` with the new mailbox, or `200` with the
+mailbox the account already has, whatever name the body gives. Before the
+mailbox exists, the body may leave out `localPart` or give the username, and
+any other name answers `409 mailbox_name_mismatch`. An account without a
+username and without a mailbox answers `409 username_required`.
+Opening the mailbox records no new name, because the username was recorded
+when the account chose it.
+
+Sign in with Sesame has a `profile` scope. With it, userinfo and introspection
+carry `preferred_username`, the account's username, and an account without a
+username gets no such claim. The Mail engine reads that claim and adds the
+primary Mail domain to it.
+
 ## Sesame Mail saved keys and automatic pauses
 
 `GET /v1/mail/key-pins` returns `{version,sealed}` for the caller's mailbox,
@@ -905,7 +1041,7 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   `refusedAt` and `refusalPending`, which stays true until the refund is made.
   Events that arrive while the session is still open are ignored until it is
   complete or expired. It needs a
-  verified email, CSRF and the account origin, and it is rate limited per
+  ready account, CSRF and the account origin, and it is rate limited per
   client and per account. It answers `409 billing_subscription_exists` while
   the account has a subscription that is not cancelled or expired, which
   includes the `incomplete` and `paused` states, and
@@ -919,7 +1055,7 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   `404 billing_customer_not_found` before the first payment.
 - `POST /v1/account/billing/withdraw` with no body withdraws the current
   purchase while `withdrawUntil` is in the future. It needs a session, CSRF
-  and the account origin, but not a verified email, and it is rate limited per
+  and the account origin, but not a ready account, and it is rate limited per
   client and per account. Inside the account's billing lock it stores a
   pending cancel that refunds every invoice of the subscription, records a
   `billing_withdrawn` account event and queues the confirmation email in one
@@ -1025,10 +1161,17 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
 `403 admin_step_up_required` and commits no change.
 
 - `GET /v1/admin/users?query=` finds an account by its full email address,
-  in any letter case, or by its full account id, and returns
-  `{users,total}` with at most that one account. Part of an email finds
+  in any letter case, by its username, or by its full account id, and returns
+  `{users,total}` with at most that one account. Each user carries
+  `username?`, `email`, `emailVerified` and `ready`. Part of an email finds
   nothing, and an empty `query` answers `400 user_search_required`, so the
   console cannot list every account.
+- `POST /v1/admin/invites` takes `{expiresInHours}` from 1 to 168 and answers
+  `201 {inviteUrl,expiresAt}`. The link opens `/register` on the account portal
+  with a one-use invitation that is bound to no address. Only its hash is
+  stored and written to the audit log, so the link is shown once. It needs
+  step-up and `users:manage`, and any other expiry answers
+  `400 invalid_invite_expiry`.
 - `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
   `legal_order` or `person_asked`. Any other reason answers
@@ -1067,7 +1210,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   exempt from automatic closing until staff closes them. It returns
   `200 {ticket,emailSent}`. Replying through
   `POST /v1/admin/support/{ticketID}/reply` to an anonymous abuse ticket with
-  no reporter email answers `409 anonymous_ticket`.
+  no reporter email answers `409 anonymous_ticket`. A reply to a ticket from a
+  signed-in account with no email is posted in the support portal and sends no
+  email. Support tickets carry `accountUsername?` when the requester's account
+  has a username, and the ticket list `query` also matches that username.
 - `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
   `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
   in the same transaction as its audit entry. It answers `503` when the email
@@ -1173,9 +1319,9 @@ route decoding.
 - `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
   adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
   counts only, counted as of the database's current time. It covers accounts,
-  verified accounts, new accounts in the last 30 days, accounts that signed in
+  ready accounts, new accounts in the last 30 days, accounts that signed in
   on the website in the last 30 days, linked desktops, linked desktops seen in
-  the last 7 days, Sync vaults, and verified accounts with a live Sync
+  the last 7 days, Sync vaults, and ready accounts with a live Sync
   licence, judged by the same licence rule as Sync access. A sign-in is a `sign_in` or `password_recovered` activity entry or
   a website session started in that time, which covers the session that email
   verification starts. It also counts linked desktops by platform and by app
@@ -1190,7 +1336,7 @@ route decoding.
   30 second budget, the server writes one row of `sesame_daily_totals` for the
   UTC day that last ended by the database clock, unless that day already has a
   row. The row is counted the same way as `numbers`, as of the end of that
-  day: accounts and vaults created before it ended, verified accounts with a
+  day: accounts and vaults created before it ended, ready accounts with a
   Sync licence that was live when it ended, desktops created before it ended
   and not expired then, desktops among those seen in the 7 days before it
   ended or since, sign-ins in the 30 days before it ended, and the new

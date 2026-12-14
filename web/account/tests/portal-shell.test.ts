@@ -24,7 +24,7 @@ vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.
 
 import App from '../src/App.svelte'
 
-const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, betaAccess: true }
+const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 beforeEach(() => {
   auth.loadAuthState.mockResolvedValue({ state: 'authenticated', account })
@@ -286,4 +286,17 @@ test('the theme chosen in the account menu applies at once and is remembered', a
   expect(screen.getByRole('menuitemradio', { name: 'Dark' }).getAttribute('aria-checked')).toBe('true')
   window.localStorage.removeItem('sesame-account.theme')
   document.documentElement.removeAttribute('data-theme')
+})
+
+test('the account menu names a username account by its username', async () => {
+  auth.loadAuthState.mockResolvedValue({ state: 'authenticated', account: { id: 'account-named', username: 'ada', email: 'ada@example.invalid', emailVerified: true, ready: true, betaAccess: true } })
+  openAt('/account')
+  expect(await screen.findByRole('button', { name: 'Account menu for ada' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Account menu for ada@example.invalid' })).toBeNull()
+})
+
+test('the recovery code page has its own address', async () => {
+  auth.loadAuthState.mockResolvedValue({ state: 'anonymous' })
+  openAt('/recover')
+  expect(await screen.findByRole('heading', { name: 'Use your recovery code' })).toBeTruthy()
 })

@@ -355,3 +355,17 @@ func TestDSADecisionAndStatementOfReasonsEmailsComposeAndEscapeHTML(t *testing.T
 		})
 	}
 }
+
+func TestARecoveryCodeNoticeSaysToMakeANewCode(t *testing.T) {
+	email := composeForTest(t, httpapi.AccountEmail{Kind: "security-recovery-code", To: "river@example.invalid", Subject: "Your Sesame recovery code changed", Body: "A new recovery code was made for your Sesame account, and the old one no longer works.", ExpiresAt: time.Now().Add(time.Hour)})
+	closing := "If this wasn't you, make a new recovery code, change your Sesame account password and contact support."
+	for part, want := range map[string]string{email.text: closing, email.html: html.EscapeString(closing)} {
+		if !strings.Contains(part, want) {
+			t.Fatalf("the recovery code notice gives the wrong advice:\n%s", part)
+		}
+	}
+	username := composeForTest(t, httpapi.AccountEmail{Kind: "security-username", To: "river@example.invalid", Subject: "Your Sesame username", Body: "Your Sesame account now signs in with a username instead of this email address.", ExpiresAt: time.Now().Add(time.Hour)})
+	if !strings.Contains(username.text, "If this wasn't you, reset your Sesame account password") {
+		t.Fatalf("the username notice does not say what to do:\n%s", username.text)
+	}
+}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte'
-  import { getRegistrationStatus, register, signIn, type Account, type RegistrationStatus } from '../lib/auth'
+  import { getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus } from '../lib/auth'
+  import { ApiError, type AccountStatement } from '../lib/api'
   import { LEGAL_VERSION } from '../lib/legal'
   import { parseSafeOAuthNext } from '../lib/oauth-next'
   import { conditionalPasskeysAvailable, passkeysSupported, signInWithPasskey } from '../lib/passkey'
@@ -8,6 +9,11 @@
   import { siteOrigin } from '../lib/runtime-config'
   import Notice from '../lib/Notice.svelte'
   import Icon from '../lib/Icon.svelte'
+  import UsernameField from '../lib/UsernameField.svelte'
+  import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
+  import ContactCodeForm from '../lib/ContactCodeForm.svelte'
+  import StatementNotice from '../lib/StatementNotice.svelte'
+  import { normalizeUsername, signInName, usernameProblem } from '../lib/usernames'
 
   export let mode: 'login' | 'register'
   export let sessionExpired = false
@@ -16,23 +22,32 @@
 
   const MIN_PASSWORD_LENGTH = 12
 
-  let email = ''
+  let identity = ''
+  let username = ''
+  let recoveryEmail = ''
   let password = ''
   let showPassword = false
   let submitting = false
   let registrationLoading = mode === 'register'
   let registrationError = ''
   let registration: RegistrationStatus | null = null
-  let registered = false
-  let registeredEmail = ''
+  let step: 'form' | 'code' | 'email' = 'form'
+  let created: { account: Account; recoveryCode: string; recoveryEmail: string; recoveryEmailSent: boolean } | null = null
+  let resendPassword = ''
+  let resending = false
+  let resendError = ''
+  let resendErrorElement: HTMLElement | undefined
   let error = ''
+  let statement: AccountStatement | null = null
   let legalAccepted = false
   let legalMissing = false
   let errorElement: HTMLElement | undefined
   let legalBox: HTMLInputElement | undefined
-  let emailInput: HTMLInputElement | undefined
+  let usernameInput: HTMLInputElement | undefined
+  let usernameField: UsernameField | undefined
+  let recoveryEmailInput: HTMLInputElement | undefined
   let inviteInput: HTMLInputElement | undefined
-  let fieldErrors: { email?: string; invite?: string; password?: string } = {}
+  let fieldErrors: { username?: string; recoveryEmail?: string; invite?: string; password?: string } = {}
 
   const linkedInvite = mode === 'register' && typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('invite') ?? '').trim()
@@ -69,9 +84,13 @@
     }
   }
 
+  function goOn() {
+    window.location.assign(oauthNext ?? '/account')
+  }
+
   function finishSignIn(account: Account) {
     onAuthenticated(account)
-    window.location.assign(oauthNext ?? '/account')
+    goOn()
   }
 
   async function startQuietPasskey() {
@@ -103,8 +122,9 @@
     work.abort()
   })
 
-  async function showError(message: string) {
-    error = message
+  async function showError(reason: unknown, fallback: string) {
+    statement = reason instanceof ApiError && reason.statement ? reason.statement : null
+    error = statement ? '' : reason instanceof Error ? reason.message : fallback
     await tick()
     errorElement?.focus()
   }
@@ -113,10 +133,11 @@
     quietPasskey?.abort()
     submitting = true
     error = ''
+    statement = null
     try {
       finishSignIn(await signInWithPasskey())
     } catch (reason) {
-      await showError(reason instanceof Error ? reason.message : 'Passkey sign-in is temporarily unavailable.')
+      await showError(reason, 'Passkey sign-in is temporarily unavailable.')
       if (quietPasskeyAvailable) void startQuietPasskey()
     } finally {
       submitting = false
@@ -125,54 +146,123 @@
 
   function registrationFieldErrors() {
     const problems: typeof fieldErrors = {}
-    if (emailInput?.validity.valueMissing) problems.email = 'Enter your email address.'
-    else if (emailInput && !emailInput.validity.valid) problems.email = 'Enter a full email address, such as name@example.com.'
+    const nameProblem = usernameProblem(username)
+    if (nameProblem) problems.username = nameProblem
+    if (recoveryEmailInput && recoveryEmail.trim() && !recoveryEmailInput.validity.valid) problems.recoveryEmail = 'Enter a full email address, such as name@example.com.'
     if (inviteInput && !inviteInput.validity.valid) problems.invite = 'Enter your invitation code.'
     if (password.length < MIN_PASSWORD_LENGTH) problems.password = `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.`
     return problems
   }
 
-  async function submit() {
-    error = ''
-    legalMissing = false
-    fieldErrors = isRegistering ? registrationFieldErrors() : {}
-    if (fieldErrors.email || fieldErrors.invite || fieldErrors.password) {
-      await tick()
-      const first = fieldErrors.email ? emailInput : fieldErrors.invite ? inviteInput : document.getElementById('auth-password')
-      first?.focus()
-      return
-    }
-    if (isRegistering && !legalAccepted) {
+  async function focusFirstProblem() {
+    await tick()
+    const first = fieldErrors.username ? usernameInput : fieldErrors.recoveryEmail ? recoveryEmailInput : fieldErrors.invite ? inviteInput : fieldErrors.password ? document.getElementById('auth-password') : null
+    first?.focus()
+    return Boolean(first)
+  }
+
+  async function submitRegistration() {
+    fieldErrors = registrationFieldErrors()
+    if (await focusFirstProblem()) return
+    if (!legalAccepted) {
       legalMissing = true
       await tick()
       legalBox?.focus()
       return
     }
-    quietPasskey?.abort()
     submitting = true
-    let failure = ''
+    const chosenEmail = recoveryEmail.trim()
+    let failure: unknown = null
     try {
-      if (isRegistering) {
-        await register(email, password, inviteCode.trim() || undefined, {
-          termsAccepted: true,
-          termsVersion: LEGAL_VERSION,
-          privacyAcknowledged: true,
-          privacyVersion: LEGAL_VERSION,
-        }, work.signal)
-        registeredEmail = email
-        registered = true
-        return
-      }
-      finishSignIn(await signIn(email, password))
+      const result = await register({
+        username: normalizeUsername(username),
+        password,
+        recoveryEmail: chosenEmail || undefined,
+        inviteCode: inviteCode.trim() || undefined,
+      }, {
+        termsAccepted: true,
+        termsVersion: LEGAL_VERSION,
+        privacyAcknowledged: true,
+        privacyVersion: LEGAL_VERSION,
+      }, work.signal)
+      onAuthenticated(result.account)
+      created = { account: result.account, recoveryCode: result.recoveryCode, recoveryEmail: chosenEmail, recoveryEmailSent: result.recoveryEmailSent }
+      step = 'code'
     } catch (reason) {
-      failure = reason instanceof Error ? reason.message : 'The account service is temporarily unavailable.'
+      failure = reason
     } finally {
       password = ''
       submitting = false
     }
     if (!failure) return
-    await showError(failure)
-    if (!isRegistering && quietPasskeyAvailable) void startQuietPasskey()
+    if (failure instanceof ApiError && failure.code === 'username_taken') {
+      usernameField?.markTaken()
+      await tick()
+      usernameInput?.focus()
+    } else if (failure instanceof ApiError && failure.code === 'invalid_username') {
+      fieldErrors = { username: failure.message }
+      await focusFirstProblem()
+    } else if (failure instanceof ApiError && failure.code === 'invalid_email') {
+      fieldErrors = { recoveryEmail: failure.message }
+      await focusFirstProblem()
+    } else {
+      await showError(failure, 'The account service is temporarily unavailable.')
+    }
+  }
+
+  function afterCode() {
+    if (created?.recoveryEmail) {
+      created = { ...created, recoveryCode: '' }
+      step = 'email'
+      return
+    }
+    created = null
+    goOn()
+  }
+
+  async function resendRecoveryEmail() {
+    if (!created || resending) return
+    resendError = ''
+    resending = true
+    const address = created.recoveryEmail
+    try {
+      await reauthenticate(resendPassword)
+      await requestRecoveryEmail(address)
+      created = { ...created, recoveryEmailSent: true }
+    } catch (reason) {
+      resendError = reason instanceof Error ? reason.message : 'The code could not be sent.'
+    } finally {
+      resendPassword = ''
+      resending = false
+    }
+    if (!resendError) return
+    await tick()
+    resendErrorElement?.focus()
+  }
+
+  async function submit() {
+    error = ''
+    statement = null
+    legalMissing = false
+    fieldErrors = {}
+    if (isRegistering) {
+      await submitRegistration()
+      return
+    }
+    quietPasskey?.abort()
+    submitting = true
+    let failure: unknown = null
+    try {
+      finishSignIn(await signIn(signInName(identity), password))
+    } catch (reason) {
+      failure = reason
+    } finally {
+      password = ''
+      submitting = false
+    }
+    if (!failure) return
+    await showError(failure, 'The account service is temporarily unavailable.')
+    if (quietPasskeyAvailable) void startQuietPasskey()
   }
 </script>
 
@@ -182,17 +272,33 @@
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
       <h1>Invite only for now</h1>
       <div class="auth-form registration-closed">
-        <p>Open your invitation link from its email, or ask for one.</p>
+        <p>Open your invitation link, or ask for one.</p>
         <a class="button" href="/support/request">Ask for an invitation</a>
         <a class="button button-soft" href="/login">Back to sign in</a>
       </div>
-    {:else if registered}
+    {:else if step === 'code' && created}
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
-      <h1>Check your email</h1>
+      <h1>Save your recovery code</h1>
       <div class="auth-form">
-        <p>If <strong>{registeredEmail}</strong> can be registered, a verification link is on its way.</p>
-        <p>Nothing after a few minutes? Check spam, or <a href="/support/request">ask support</a>.</p>
-        <a class="button button-secondary" href={`/login${nextQuery}`}>Back to sign in</a>
+        <RecoveryCodeStep code={created.recoveryCode} username={created.account.username ?? ''} onDone={afterCode} />
+      </div>
+    {:else if step === 'email' && created}
+      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <h1>Confirm your recovery email</h1>
+      <div class="auth-form">
+        {#if created.recoveryEmailSent}
+          <ContactCodeForm email={created.recoveryEmail} onConfirmed={(account) => { onAuthenticated(account); created = null; goOn() }} skipLabel="Later" onSkip={() => { created = null; goOn() }} />
+        {:else}
+          <form class="account-form contact-code-form" on:submit|preventDefault={resendRecoveryEmail}>
+            <Notice kind="danger" title={`We couldn't send a code to ${created.recoveryEmail}.`} body="Enter your password to try again." role="alert" />
+            <PasswordField id="auth-resend-password" label="Password" autocomplete="current-password" bind:value={resendPassword} disabled={resending} />
+            {#if resendError}<p class="inline-notice inline-danger" role="alert" tabindex="-1" bind:this={resendErrorElement}><Icon name="error" size={15} />{resendError}</p>{/if}
+            <div class="button-row">
+              <button class="button" type="submit" disabled={resending}>{resending ? 'Sending…' : 'Send code'}</button>
+              <button class="button button-soft" type="button" on:click={() => { created = null; goOn() }} disabled={resending}>Later</button>
+            </div>
+          </form>
+        {/if}
       </div>
     {:else}
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
@@ -207,11 +313,14 @@
           <p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{registrationError}</p>
           <button class="button button-secondary" type="button" on:click={() => void loadRegistration()}>Try again</button>
         {:else}
-          <div class="field">
-            <label for="auth-email">Email</label>
-            <input id="auth-email" bind:this={emailInput} type="email" bind:value={email} aria-invalid={fieldErrors.email ? 'true' : undefined} aria-describedby={fieldErrors.email ? 'auth-email-error' : undefined} autocomplete={!isRegistering && quietPasskeyAvailable ? 'username webauthn' : 'email'} autocapitalize="none" spellcheck="false" inputmode="email" required maxlength="254" disabled={submitting} />
-            {#if fieldErrors.email}<p id="auth-email-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.email}</p>{/if}
-          </div>
+          {#if isRegistering}
+            <UsernameField id="auth-username" bind:this={usernameField} bind:value={username} bind:input={usernameInput} error={fieldErrors.username ?? ''} disabled={submitting} />
+          {:else}
+            <div class="field">
+              <label for="auth-identity">Username or email</label>
+              <input id="auth-identity" type="text" bind:value={identity} autocomplete={quietPasskeyAvailable ? 'username webauthn' : 'username'} autocapitalize="none" spellcheck="false" required maxlength="254" disabled={submitting} />
+            </div>
+          {/if}
           {#if isRegistering && registration?.requiresInvite}
             {#if inviteFromLink}
               <div class="invite-applied">
@@ -241,6 +350,12 @@
             <svelte:fragment slot="note">{#if isRegistering}<p id="auth-password-note" class="inline-notice inline-info" aria-live="polite"><Icon name="info" size={15} />{passwordNote}</p>{#if fieldErrors.password}<p id="auth-password-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.password}</p>{/if}{/if}</svelte:fragment>
           </PasswordField>
           {#if isRegistering}
+            <div class="field">
+              <label for="auth-recovery-email">Recovery email <span class="field-optional">optional</span></label>
+              <input id="auth-recovery-email" bind:this={recoveryEmailInput} type="email" bind:value={recoveryEmail} aria-invalid={fieldErrors.recoveryEmail ? 'true' : undefined} aria-describedby={fieldErrors.recoveryEmail ? 'auth-recovery-email-hint auth-recovery-email-error' : 'auth-recovery-email-hint'} autocomplete="email" autocapitalize="none" spellcheck="false" inputmode="email" maxlength="254" disabled={submitting} />
+              <p id="auth-recovery-email-hint" class="field-hint">Only for password resets and account notices.</p>
+              {#if fieldErrors.recoveryEmail}<p id="auth-recovery-email-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.recoveryEmail}</p>{/if}
+            </div>
             <div class="field legal-field">
               <label class="legal-agreement" for="auth-legal">
                 <input id="auth-legal" class="check-input" bind:this={legalBox} type="checkbox" bind:checked={legalAccepted} aria-describedby={legalMissing ? 'auth-legal-error' : undefined} aria-required="true" disabled={submitting} />
@@ -250,6 +365,7 @@
               {#if legalMissing}<p id="auth-legal-error" class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />Accept the Terms of Use and acknowledge the Privacy Policy to continue.</p>{/if}
             </div>
           {/if}
+          {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}
           <button class="button auth-submit" type="submit" disabled={submitting} aria-busy={submitting}>
             {#if submitting}<span class="spin" aria-hidden="true"><Icon name="spin" /></span>{/if}

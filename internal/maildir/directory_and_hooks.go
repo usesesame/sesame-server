@@ -123,7 +123,7 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	if state.Suspended {
 		return DirectoryRecord{}, ErrAccountSuspended
 	}
-	if !state.EmailVerified {
+	if !state.Ready {
 		return DirectoryRecord{}, ErrEmailUnverified
 	}
 	var rec DirectoryRecord
@@ -230,7 +230,7 @@ func (s *Service) LookupWKDKey(ctx context.Context, rawDomain, rawHash string) (
 			AND al.wkd_hash = $2
 			AND al.active = TRUE
 			AND a.suspended_at IS NULL
-			AND a.email_verified_at IS NOT NULL
+			AND a.ready
 			AND mb.pgp_public_key_binary IS NOT NULL
 		LIMIT 1
 	`, domain, wkdHash).Scan(&mailboxID, &keyBytes, &pgpExpires)
@@ -264,7 +264,7 @@ type recipientMailState struct {
 	MailboxID       string
 	AccountID       string
 	Suspended       bool
-	EmailVerified   bool
+	Ready           bool
 	PaidMail        bool
 	HasPGPKey       bool
 	PGPExpiresAt    *time.Time
@@ -284,7 +284,7 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 			mb.account_id,
 			al.domain,
 			a.suspended_at IS NOT NULL,
-			a.email_verified_at IS NOT NULL,
+			a.ready,
 			EXISTS (
 				SELECT 1 FROM sesame_licences l
 				WHERE l.account_id = a.id
@@ -305,7 +305,7 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 		WHERE lower(al.address) = $1 AND al.active = TRUE
 		LIMIT 1
 	`, address, accounts.MailProduct, now).Scan(
-		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.EmailVerified, &st.PaidMail,
+		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.Ready, &st.PaidMail,
 		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -350,7 +350,7 @@ func (s *Service) lookupSenderState(ctx context.Context, q queryRower, saslLogin
 			mb.id,
 			mb.account_id,
 			a.suspended_at IS NOT NULL,
-			a.email_verified_at IS NOT NULL,
+			a.ready,
 			EXISTS (
 				SELECT 1 FROM sesame_licences l
 				WHERE l.account_id = a.id
@@ -383,7 +383,7 @@ func (s *Service) lookupSenderState(ctx context.Context, q queryRower, saslLogin
 			)
 		LIMIT 1
 	`, raw, lowered, accounts.MailProduct, now).Scan(
-		&st.MailboxID, &st.AccountID, &st.Suspended, &st.EmailVerified, &st.PaidMail,
+		&st.MailboxID, &st.AccountID, &st.Suspended, &st.Ready, &st.PaidMail,
 		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
 		&matchedAliasDomain,
 	)
@@ -450,7 +450,7 @@ func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, rec
 		if err != nil {
 			return MTAHookResponse{}, err
 		}
-		if !found || st.Suspended || !st.EmailVerified {
+		if !found || st.Suspended || !st.Ready {
 			return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
 		}
 		if resp, blocked := s.checkRecipientEncryptionAndQuota(st, stage, msgSize, now); blocked {
@@ -465,7 +465,7 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 	if err != nil {
 		return MTAHookResponse{}, err
 	}
-	if !found || sender.Suspended || !sender.EmailVerified {
+	if !found || sender.Suspended || !sender.Ready {
 		return rejectHook(550, "5.7.1", "Sender account is not eligible to submit mail"), nil
 	}
 	if from == nil || strings.TrimSpace(from.Address) == "" {
@@ -510,7 +510,7 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 			return MTAHookResponse{}, err
 		}
 		if isLocal {
-			if localRec.Suspended || !localRec.EmailVerified {
+			if localRec.Suspended || !localRec.Ready {
 				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
 			}
 			if resp, blocked := s.checkRecipientEncryptionAndQuota(localRec, stage, msgSize, now); blocked {
@@ -888,7 +888,7 @@ func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailbo
 	}
 	pause := AutomatedPause{Reason: code, Limit: limit}
 	if err := tx.QueryRowContext(ctx, `
-		SELECT a.id, a.email
+		SELECT a.id, COALESCE(a.email, '')
 		FROM sesame_mail_mailboxes m
 		JOIN sesame_accounts a ON a.id = m.account_id
 		WHERE m.id = $1

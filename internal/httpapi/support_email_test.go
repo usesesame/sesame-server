@@ -18,7 +18,17 @@ type recordingEmailSender struct {
 }
 
 func (s *recordingEmailSender) SendAccountEmail(_ context.Context, message AccountEmail) error {
+	if err := refuseNoticeWithoutAccount(message); err != nil {
+		return err
+	}
 	s.sent = append(s.sent, message)
+	return nil
+}
+
+func refuseNoticeWithoutAccount(message AccountEmail) error {
+	if IsAccountNoticeKind(message.Kind) && message.AccountID == "" {
+		return errors.New("an account notice needs an account")
+	}
 	return nil
 }
 

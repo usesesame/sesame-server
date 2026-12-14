@@ -1,15 +1,47 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/names"
 )
 
-func mailDirFromEnvironment(getenv func(string) string, db *sql.DB) (*maildir.Service, string, string, error) {
+func startMailDir(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time) (*maildir.Service, *names.Claims, string, string, error) {
+	claims := &names.Claims{}
+	if db != nil {
+		opened, err := names.Open(ctx, db, strings.TrimSpace(getenv("SESAME_NAME_PEPPER")))
+		if err != nil {
+			return nil, claims, "", "", fmt.Errorf("check SESAME_NAME_PEPPER against the database: %w", err)
+		}
+		claims = opened
+	}
+	svc, secret, origin, err := mailDirFromEnvironment(getenv, db, claims)
+	if err != nil || db == nil || !claims.Ready() {
+		return svc, claims, secret, origin, err
+	}
+	var systemDomains []string
+	if svc != nil {
+		systemDomains = svc.SystemDomains()
+	}
+	added, err := claims.Backfill(ctx, db, systemDomains, now)
+	if err != nil {
+		return nil, claims, "", "", fmt.Errorf("record existing mail names: %w", err)
+	}
+	if added > 0 {
+		slog.Info("Sesame recorded existing mail names", "count", added)
+	}
+	return svc, claims, secret, origin, nil
+}
+
+func mailDirFromEnvironment(getenv func(string) string, db *sql.DB, claims *names.Claims) (*maildir.Service, string, string, error) {
 	primaryDomain := strings.TrimSpace(getenv("SESAME_MAIL_PRIMARY_DOMAIN"))
 	internalSecret := strings.TrimSpace(getenv("SESAME_MAIL_INTERNAL_SECRET"))
 	mailOriginRaw := strings.TrimSpace(getenv("SESAME_MAIL_ORIGIN"))
@@ -28,6 +60,9 @@ func mailDirFromEnvironment(getenv func(string) string, db *sql.DB) (*maildir.Se
 	}
 	if len(subjectPepper) < 16 {
 		return nil, "", "", errors.New("SESAME_OIDC_SUBJECT_PEPPER or SESAME_MAIL_SUBJECT_PEPPER must be at least 16 bytes when mail is enabled")
+	}
+	if len(strings.TrimSpace(getenv("SESAME_NAME_PEPPER"))) < names.MinKeyLength {
+		return nil, "", "", errors.New("SESAME_NAME_PEPPER must be at least 32 characters when mail is enabled")
 	}
 	var allowedDomains []string
 	if rawAllowed := strings.TrimSpace(getenv("SESAME_MAIL_ALLOWED_DOMAINS")); rawAllowed != "" {
@@ -50,6 +85,7 @@ func mailDirFromEnvironment(getenv func(string) string, db *sql.DB) (*maildir.Se
 		AllowedDomains:          allowedDomains,
 		OIDCClientID:            strings.TrimSpace(getenv("SESAME_MAIL_OIDC_CLIENT_ID")),
 		SubjectPepper:           []byte(subjectPepper),
+		Names:                   claims,
 		InboundMissingKeyAction: strings.TrimSpace(getenv("SESAME_MAIL_INBOUND_MISSING_KEY_ACTION")),
 	})
 	if err != nil {

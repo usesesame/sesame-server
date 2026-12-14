@@ -69,7 +69,7 @@
   $: showForm = !account || formOpen || formFromLink || Boolean(receipt) || (ticketsLoaded && tickets.length === 0) || (Boolean(portalError) && !ticketsLoaded)
   $: if (account && loadedAccountID !== account.id) {
     loadedAccountID = account.id
-    email = account.email
+    email = account.email ?? ''
     void loadTickets()
   }
 
@@ -81,6 +81,7 @@
     }
     if (!metadata) return 'Replies appear in this portal. Whether email is sent depends on this deployment\'s mail configuration.'
     if (!currentAccount) return 'We will email a receipt to this address. Guest requests do not receive reply email.'
+    if (!currentAccount.email) return 'Replies appear here in the portal. Add a recovery email to get replies to new requests by email.'
     if (replyEmail === false) return 'We email a receipt. Reply emails are off.'
     if (replyEmail === true) return 'We email a receipt and each reply.'
     return 'We will email a receipt. Reply email follows this account\'s notification setting.'
