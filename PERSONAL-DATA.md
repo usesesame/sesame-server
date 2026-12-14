@@ -14,7 +14,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
-| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to the account, with its kind, subject, text and time | 180 days, and a statement of reasons stays while the account is suspended | Yes |
+| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to | 180 days, and a statement of reasons stays while the account is suspended | Yes |
 | `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
@@ -63,8 +63,8 @@ The server stores only mail directory metadata, verified OpenPGP public keys and
 | `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
 | `sesame_mail_preferences` | Whether remote images load and whether summary cards show, with a version number and update time | While the mailbox exists | Yes |
 | `sesame_mail_key_pins` | The saved recipient key list, encrypted and signed in the browser with the person's own OpenPGP key so the server cannot read it, with a version number and update time | While the mailbox exists | Yes |
-| `sesame_name_claims` | A keyed hash of each name a mailbox or alias has used and the day it was claimed, so a name is never given to another person. It holds no readable name and no account id | Always | No, so a deleted person's address is never reused |
-| `sesame_name_key_check` | One check value for the server's name key, with nothing about a person | Always | Not applicable |
+| `sesame_name_claims` | A keyed hash of each username, mailbox name and alias name and the day it was claimed, so a name is never given to another person. It holds no readable name and no account id | Always | No, so a deleted person's username or address is never reused |
+| `sesame_name_key_check` | One check value for the server's name key and when existing names were first recorded, with nothing about a person | Always | Not applicable |
 | `sesame_mail_outbound_events` | Counts and timestamps of outbound sends, bounces and complaints used for abuse tripwires, with no recipient addresses or email contents | 30 days | Yes |
 | `sesame_mail_operator_alerts` | Abuse tripwire alert codes, severity and messages tied to a mailbox | While the mailbox exists | Yes |
 
