@@ -654,3 +654,59 @@ test('an account with an email and a mailbox names both for a pause and only the
   await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
   expect(await screen.findByText(/sent to the account email and mailbox\.$/)).toBeTruthy()
 })
+
+const fictionalInvite = { inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-04T00:00:00Z' }
+
+async function signOutAndInAsAnotherAdmin() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await signIn()
+}
+
+async function signIn() {
+  await fireEvent.input(await screen.findByLabelText('Email'), { target: { value: 'other@example.invalid' } })
+  await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'fictional password' } })
+  await fireEvent.input(screen.getByLabelText('Six-digit code'), { target: { value: '123456' } })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  await screen.findByText('other@example.invalid')
+}
+
+function inviteRoutes(invite: () => Promise<unknown>) {
+  api.mutate.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/invites') return invite()
+    if (path === '/v1/admin/auth/login') return { admin: admin({ id: 'other', email: 'other@example.invalid' }) }
+    return {}
+  })
+}
+
+test('the next admin to sign in on the page does not see the last invite link', async () => {
+  mockApp(() => ({}))
+  inviteRoutes(async () => fictionalInvite)
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  await signOutAndInAsAnotherAdmin()
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Create invite link' })
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(document.body.textContent).not.toContain('fictional-invite')
+})
+
+test('an invite link that arrives after its admin signed out is not shown to the next admin', async () => {
+  mockApp(() => ({}))
+  let deliver: (value: unknown) => void = () => {}
+  inviteRoutes(() => new Promise((resolve) => { deliver = resolve }))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 72 }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await screen.findByLabelText('Email')
+  deliver(fictionalInvite)
+  await signIn()
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Create invite link' })
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(document.body.textContent).not.toContain('fictional-invite')
+})

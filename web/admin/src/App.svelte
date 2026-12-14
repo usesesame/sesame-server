@@ -161,6 +161,7 @@
   })
 
   function applyIdentity(result: AdminIdentity) {
+    signUpInvite = null
     me = result.admin
     deploymentProfile = result.deploymentProfile === 'project' ? 'project' : 'operator'
     billingConfigured = result.billing === true
@@ -189,7 +190,7 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  async function logout() { await mutate('/v1/admin/auth/logout', 'POST'); me = null; page = 'overview' }
+  async function logout() { await mutate('/v1/admin/auth/logout', 'POST'); signUpInvite = null; me = null; page = 'overview' }
 
   function requestStepUp(): Promise<boolean> {
     if (stepUpResolvers.length === 0) {
