@@ -18,6 +18,17 @@
   type RefundPreview = { payment: { invoiceId: string; status: string; amountMinor: number; refundableMinor: number; currency: string; paidAt?: string; disputed: boolean; alreadyRefunded: boolean; refundablePayments: number }; periodEnd?: string; withdrawn: boolean; canKeepSync: boolean }
   type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string } }
   const pageNames: Record<Page, string> = { overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases', plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System' }
+  const pageIcons: Record<Page, string> = {
+    overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    support: 'M4 13V11a8 8 0 0 1 16 0v7q0 3-4 3h-3M4 12H3v5h4v-5zM20 12h1v5h-4v-5z',
+    users: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 20a7 5 0 0 1 14 0M17 5a3 3 0 0 1 0 6M18 15q3 1 3 5',
+    flags: 'M5 21V4c6-4 8 4 15 0v10c-7 4-9-4-15 0',
+    releases: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
+    plans: 'M3 5h18v14H3zM3 10h18M7 15h4',
+    admins: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5',
+    audit: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3',
+    system: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',
+  }
   const roles: Role[] = ['super', 'support', 'ops', 'billing', 'readonly']
   let me: AdminAccount | null = null
   let deploymentProfile: 'operator' | 'project' = 'operator'
@@ -772,6 +783,13 @@
   }
 </script>
 
+{#snippet sectionButton(id: Page)}
+  <button type="button" aria-current={page === id ? 'page' : undefined} onclick={() => openPage(id)}>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={pageIcons[id]} /></svg>
+    {pageNames[id]}
+  </button>
+{/snippet}
+
 {#if loading}
   <main class="center"><span class="spinner" aria-label="Loading"></span></main>
 {:else if !me}
@@ -805,15 +823,15 @@
     <aside class="sidebar">
       <div class="brand"><img src="/favicon.svg" alt="" /><span>Sesame</span><small>Administration</small></div>
       <nav aria-label="Admin sections">
-        <button class:active={page === 'overview'} onclick={() => openPage('overview')}>Overview</button>
-        {#if canViewSupport}<button class:active={page === 'support'} onclick={() => openPage('support')}>Support</button>{/if}
-        {#if canUsers}<button class:active={page === 'users'} onclick={() => openPage('users')}>Users</button>{/if}
-        {#if canFlags}<button class:active={page === 'flags'} onclick={() => openPage('flags')}>Feature flags</button>{/if}
-        {#if canViewReleases}<button class:active={page === 'releases'} onclick={() => openPage('releases')}>Releases</button>{/if}
-        {#if canPlans}<button class:active={page === 'plans'} onclick={() => openPage('plans')}>Product plans</button>{/if}
-        {#if canViewAdmins}<button class:active={page === 'admins'} onclick={() => openPage('admins')}>Administrators</button>{/if}
-        <button class:active={page === 'audit'} onclick={() => openPage('audit')}>Audit log</button>
-        {#if canSystem}<button class:active={page === 'system'} onclick={() => openPage('system')}>System</button>{/if}
+        {@render sectionButton('overview')}
+        {#if canViewSupport}{@render sectionButton('support')}{/if}
+        {#if canUsers}{@render sectionButton('users')}{/if}
+        {#if canFlags}{@render sectionButton('flags')}{/if}
+        {#if canViewReleases}{@render sectionButton('releases')}{/if}
+        {#if canPlans}{@render sectionButton('plans')}{/if}
+        {#if canViewAdmins}{@render sectionButton('admins')}{/if}
+        {@render sectionButton('audit')}
+        {#if canSystem}{@render sectionButton('system')}{/if}
       </nav>
       <div class="admin-self"><strong>{me.email}</strong><span>{roleLabel(me.role)}</span><button onclick={logout}>Sign out</button></div>
     </aside>

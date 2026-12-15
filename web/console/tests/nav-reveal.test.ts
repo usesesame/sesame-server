@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/svelte'
+import { screen, waitFor, within } from '@testing-library/svelte'
 import { expect, test } from 'vitest'
 import { openApp, useCleanApp } from './support/app'
 
@@ -26,4 +26,19 @@ test('scrolls the selected link into the nav row when the window narrows after i
   window.dispatchEvent(new Event('resize'))
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(scrollLeft).toBe(684)
+})
+
+test('the console marks one current route and each link keeps its accessible name beside a distinct icon', async () => {
+  openApp('/#/members')
+  const nav = within(await screen.findByRole('navigation', { name: 'Console' }))
+  const links = nav.getAllByRole('link')
+  const icons = links.map((link) => {
+    const icon = link.querySelector('svg[aria-hidden="true"]')
+    expect(icon).toBeTruthy()
+    return icon?.innerHTML
+  })
+  expect(new Set(icons).size).toBe(links.length)
+  expect(nav.getByRole('link', { current: 'page' })).toBe(nav.getByRole('link', { name: 'Members' }))
+  window.location.hash = '#/devices'
+  await waitFor(() => expect(nav.getByRole('link', { current: 'page' })).toBe(nav.getByRole('link', { name: 'Devices' })))
 })
