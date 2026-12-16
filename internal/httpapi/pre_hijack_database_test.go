@@ -37,10 +37,18 @@ type preHijackEmails struct {
 }
 
 func (e *preHijackEmails) SendAccountEmail(ctx context.Context, message AccountEmail) error {
+	return e.recordEmail(ctx, e.db, message)
+}
+
+func (e *preHijackEmails) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
+	return e.recordEmail(ctx, tx, message)
+}
+
+func (e *preHijackEmails) recordEmail(ctx context.Context, writer accounts.NoticeWriter, message AccountEmail) error {
 	addresses := []string{message.To, message.CopyTo}
 	if e.db != nil && IsAccountNoticeKind(message.Kind) {
 		var err error
-		if addresses, err = recordTestNotice(ctx, e.db, message); err != nil {
+		if addresses, err = recordTestNotice(ctx, writer, message); err != nil {
 			return err
 		}
 	}

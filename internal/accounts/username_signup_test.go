@@ -762,10 +762,10 @@ func TestAContactCodeExpiresByTheClockAfterTheLock(t *testing.T) {
 	user, _ := seedRecoverableAccount(t, store, db, claims, "fictional-stale-clock", 97)
 	email := "stale-clock@example.invalid"
 	expiresAt := time.Now().Add(-time.Second)
-	if err := store.StartRecoveryEmail(ctx, user.ID, user.SecurityGeneration, email, HashContactCode(user.ID, email, "123456"), expiresAt); err != nil {
+	if err := store.StartRecoveryEmail(ctx, user.ID, user.SecurityGeneration, email, HashContactCode(user.ID, email, "123456"), expiresAt, func(*sql.Tx) error { return nil }); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if _, _, err := store.ConfirmRecoveryEmail(ctx, user.ID, user.SecurityGeneration, "123456", expiresAt.Add(-time.Minute)); !errors.Is(err, ErrContactCodeInvalid) {
+	if _, err := store.ConfirmRecoveryEmail(ctx, user.ID, user.SecurityGeneration, "123456", expiresAt.Add(-time.Minute), nil); !errors.Is(err, ErrContactCodeInvalid) {
 		t.Fatalf("a code past its expiry with an earlier clock reading: %v, want ErrContactCodeInvalid", err)
 	}
 	var recovery sql.NullString

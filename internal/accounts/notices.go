@@ -32,12 +32,14 @@ type Notice struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+type RecoveryEmailNotice func(tx *sql.Tx, updated User, previous string) error
+
 type ContactStore interface {
 	ListNotices(ctx context.Context, accountID string) ([]Notice, error)
 	LatestSuspensionStatement(ctx context.Context, accountID string) (Notice, bool, error)
-	StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time) error
-	ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time) (User, string, error)
-	RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64) (User, string, error)
+	StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time, enqueue func(*sql.Tx) error) error
+	ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time, notify RecoveryEmailNotice) (User, error)
+	RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, notify RecoveryEmailNotice) (User, error)
 	CreatePasswordRecoveryForUsername(ctx context.Context, username string, tokenHash []byte, expiresAt time.Time) (User, bool, error)
 }
 
@@ -151,7 +153,7 @@ func HashContactCode(accountID, email, code string) []byte {
 	return sum[:]
 }
 
-func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time) error {
+func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, email string, codeHash []byte, expiresAt time.Time, enqueue func(*sql.Tx) error) error {
 	if len(codeHash) != sha256.Size {
 		return errors.New("a contact code hash has 32 bytes")
 	}
@@ -175,6 +177,12 @@ func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string
 	`, accountID, email, codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
 		return err
 	}
+	if enqueue == nil {
+		return errors.New("a recovery email code requires a queue")
+	}
+	if err := enqueue(tx); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -192,17 +200,17 @@ func requireActiveUsernameTx(ctx context.Context, tx *sql.Tx, accountID string) 
 	return nil
 }
 
-func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time) (User, string, error) {
+func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, code string, now time.Time, notify RecoveryEmailNotice) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	defer tx.Rollback()
 	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if err := requireActiveUsernameTx(ctx, tx, accountID); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	var email, previous string
 	var codeHash []byte
@@ -219,53 +227,43 @@ func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID stri
 		FOR UPDATE OF code
 	`, accountID).Scan(&email, &codeHash, &codeGeneration, &attempts, &expiresAt, &previous, &previousVerified)
 	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, "", ErrContactCodeInvalid
+		return User{}, ErrContactCodeInvalid
 	}
 	if err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if fresh := time.Now(); fresh.After(now) {
 		now = fresh
 	}
 	if codeGeneration != expectedGeneration || !now.Before(expiresAt) || attempts >= contactCodeAttempts {
-		return User{}, "", s.endContactCode(ctx, tx, accountID)
+		return User{}, s.endContactCode(ctx, tx, accountID)
 	}
 	if !hmac.Equal(HashContactCode(accountID, email, code), codeHash) {
 		if attempts+1 >= contactCodeAttempts {
-			return User{}, "", s.endContactCode(ctx, tx, accountID)
+			return User{}, s.endContactCode(ctx, tx, accountID)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sesame_contact_codes SET attempts = attempts + 1 WHERE account_id = $1`, accountID); err != nil {
-			return User{}, "", err
+			return User{}, err
 		}
 		if err := tx.Commit(); err != nil {
-			return User{}, "", err
+			return User{}, err
 		}
-		return User{}, "", ErrContactCodeInvalid
+		return User{}, ErrContactCodeInvalid
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, email, now.UTC())
 	if isUniqueViolation(err) {
-		return User{}, "", ErrEmailTaken
+		return User{}, ErrEmailTaken
 	}
 	if err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
-		return User{}, "", err
-	}
-	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
-		return User{}, "", err
-	}
-	user, err := userByIDTx(ctx, tx, accountID)
-	if err != nil {
-		return User{}, "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if !previousVerified || previous == email {
 		previous = ""
 	}
-	return user, previous, nil
+	return commitRecoveryEmail(ctx, tx, accountID, previous, notify)
 }
 
 func (s *PostgresStore) endContactCode(ctx context.Context, tx *sql.Tx, accountID string) error {
@@ -278,17 +276,17 @@ func (s *PostgresStore) endContactCode(ctx context.Context, tx *sql.Tx, accountI
 	return ErrContactCodeInvalid
 }
 
-func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64) (User, string, error) {
+func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID string, expectedGeneration int64, notify RecoveryEmailNotice) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	defer tx.Rollback()
 	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if err := requireActiveUsernameTx(ctx, tx, accountID); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	var hasEmail bool
 	var previous string
@@ -296,31 +294,41 @@ func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID strin
 		SELECT email IS NOT NULL, CASE WHEN email_verified_at IS NOT NULL THEN COALESCE(email, '') ELSE '' END
 		FROM sesame_accounts WHERE id = $1
 	`, accountID).Scan(&hasEmail, &previous); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	if !hasEmail {
 		if err := tx.Commit(); err != nil {
-			return User{}, "", err
+			return User{}, err
 		}
-		return User{}, "", ErrNoRecoveryEmail
+		return User{}, ErrNoRecoveryEmail
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = NULL, email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
+	return commitRecoveryEmail(ctx, tx, accountID, previous, notify)
+}
+
+func commitRecoveryEmail(ctx context.Context, tx *sql.Tx, accountID, previous string, notify RecoveryEmailNotice) (User, error) {
 	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
 	user, err := userByIDTx(ctx, tx, accountID)
 	if err != nil {
-		return User{}, "", err
+		return User{}, err
+	}
+	if notify == nil {
+		return User{}, errors.New("a recovery email change requires a notice")
+	}
+	if err := notify(tx, user, previous); err != nil {
+		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return User{}, "", err
+		return User{}, err
 	}
-	return user, previous, nil
+	return user, nil
 }
 
 func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, username string, tokenHash []byte, expiresAt time.Time) (User, bool, error) {
