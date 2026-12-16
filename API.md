@@ -1316,8 +1316,12 @@ database transaction as the change. Requests are decoded with a small body
 limit and unknown-field rejection, and vault-shaped fields are rejected before
 route decoding.
 
-- `GET /v1/admin/overview` answers any signed-in admin with `{overview}`, and
-  adds `numbers` for an admin whose role holds `users:read`. `numbers` holds
+- `GET /v1/admin/overview` returns `{overview}` for a signed-in admin.
+  Account counts and the separate `numbers` object require `users:read`.
+  Ticket counts and `numbers.days[].newTickets` require `support:read`.
+  Only roles that can view Administrators receive `activeAdminSessions`.
+  A permitted count can be zero. Other fields are absent. Operations receives
+  an empty overview and reads service health separately. `numbers` holds
   counts only, counted as of the database's current time. It covers accounts,
   ready accounts, new accounts in the last 30 days, accounts that signed in
   on the website in the last 30 days, linked desktops, linked desktops seen in
@@ -1351,6 +1355,14 @@ route decoding.
   or credentials. Each outbox total is capped at 100.
 - `GET /v1/admin/system/config` returns the feature-flag document for
   `system:read`.
+- `GET /v1/admin/support?status=overdue` requires `support:read`. It matches
+  `overview.overdueTickets` and includes active tickets still awaiting a first
+  reply more than 24 hours after creation. Reopening keeps the original
+  deadline. The list and detail return `slaBreached` for overdue tickets and
+  `firstResponseLate` for a first reply after the deadline. A reply exactly
+  at the deadline is on time. The active queue sorts by priority, newest
+  update and then ID. An active ticket's `queuePosition` appears in its
+  detail and in the unfiltered `status=not_closed` queue.
 - Opening one user with `GET /v1/admin/users/{id}`, one ticket with
   `GET /v1/admin/support/{id}` or one report with
   `GET /v1/admin/diagnostics/{code}` writes a `user.read`, `ticket.read` or

@@ -39,13 +39,13 @@ func TestAdminSeesUsernameAccountsAsReady(t *testing.T) {
 	}
 	actor := Account{ID: "names-admin", Email: "names-admin@example.invalid", Role: RoleSuper}
 
-	before, err := store.Overview(ctx)
+	before, err := store.Overview(ctx, actor.Role)
 	if err != nil {
 		t.Fatalf("overview before: %v", err)
 	}
 	seedAdminViewAccount(t, db, "acct-admin-name", "fictional-lark", "", false)
 	seedAdminViewAccount(t, db, "acct-admin-legacy", "", "admin-legacy@example.invalid", false)
-	after, err := store.Overview(ctx)
+	after, err := store.Overview(ctx, actor.Role)
 	if err != nil {
 		t.Fatalf("overview after: %v", err)
 	}

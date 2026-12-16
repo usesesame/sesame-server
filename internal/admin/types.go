@@ -307,15 +307,24 @@ type AuditFilter struct {
 }
 
 type Overview struct {
-	Users               int `json:"users"`
-	NewUsersThisWeek    int `json:"newUsersThisWeek"`
-	BetaUsers           int `json:"betaUsers"`
-	UnverifiedUsers     int `json:"unverifiedUsers"`
-	SuspendedUsers      int `json:"suspendedUsers"`
-	ActiveAdminSessions int `json:"activeAdminSessions"`
-	OpenTickets         int `json:"openTickets"`
-	UnassignedTickets   int `json:"unassignedTickets"`
-	UrgentTickets       int `json:"urgentTickets"`
+	*AccountCounts
+	*TicketCounts
+	ActiveAdminSessions *int `json:"activeAdminSessions,omitempty"`
+}
+
+type AccountCounts struct {
+	Users            int `json:"users"`
+	NewUsersThisWeek int `json:"newUsersThisWeek"`
+	BetaUsers        int `json:"betaUsers"`
+	UnverifiedUsers  int `json:"unverifiedUsers"`
+	SuspendedUsers   int `json:"suspendedUsers"`
+}
+
+type TicketCounts struct {
+	OverdueTickets    int `json:"overdueTickets"`
+	OpenTickets       int `json:"openTickets"`
+	UnassignedTickets int `json:"unassignedTickets"`
+	UrgentTickets     int `json:"urgentTickets"`
 }
 
 type TicketStatus string
@@ -337,9 +346,10 @@ func ValidTicketStatus(s string) bool {
 }
 
 const TicketStatusFilterNotClosed = "not_closed"
+const TicketStatusFilterOverdue = "overdue"
 
 func ValidTicketStatusFilter(s string) bool {
-	return s == TicketStatusFilterNotClosed || ValidTicketStatus(s)
+	return s == TicketStatusFilterOverdue || s == TicketStatusFilterNotClosed || ValidTicketStatus(s)
 }
 
 type TicketPriority string
@@ -409,6 +419,7 @@ type TicketSummary struct {
 	FirstResponseAt    *time.Time     `json:"firstResponseAt,omitempty"`
 	ClosedAt           *time.Time     `json:"closedAt,omitempty"`
 	SLADueAt           time.Time      `json:"slaDueAt"`
+	FirstResponseLate  bool           `json:"firstResponseLate"`
 	SLABreached        bool           `json:"slaBreached"`
 	QueuePosition      int            `json:"queuePosition,omitempty"`
 }
@@ -496,5 +507,5 @@ type DailyTotals struct {
 	DesktopsActive7d int    `json:"desktopsActive7d"`
 	SyncVaults       int    `json:"syncVaults"`
 	SyncLicences     int    `json:"syncLicences"`
-	NewTickets       int    `json:"newTickets"`
+	NewTickets       *int   `json:"newTickets,omitempty"`
 }

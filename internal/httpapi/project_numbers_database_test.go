@@ -165,3 +165,77 @@ func TestTheHistoryWindowStartsOnAMonday(t *testing.T) {
 		t.Fatalf("the history starts on %s, want the Monday %s", numbers.Days[0].Day, earliest.Format("2006-01-02"))
 	}
 }
+
+func TestOverviewFieldsFollowCurrentRole(t *testing.T) {
+	env := newSupportTestEnv(t)
+	ctx := context.Background()
+	const day = "(NOW() AT TIME ZONE 'UTC')::date"
+	res, err := env.db.ExecContext(ctx, `INSERT INTO sesame_daily_totals (day, accounts, verified_accounts, new_accounts, web_active_30d, desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets) VALUES (`+day+`,0,0,0,0,0,0,0,0,0) ON CONFLICT DO NOTHING`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := res.RowsAffected(); rows == 1 {
+		t.Cleanup(func() { _, _ = env.db.ExecContext(ctx, "DELETE FROM sesame_daily_totals WHERE day = "+day) })
+	}
+	for _, tc := range []struct {
+		role                     adminstore.Role
+		users, support, sessions bool
+	}{
+		{adminstore.RoleSuper, true, true, true},
+		{adminstore.RoleReadonly, true, true, true},
+		{adminstore.RoleSupport, true, true, false},
+		{adminstore.RoleBilling, true, false, false},
+		{adminstore.RoleOps, false, false, false},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			id := "overview-" + string(tc.role)
+			actor := env.seedAdmin(t, id, id+"@example.invalid", tc.role)
+			resp := env.adminRequest(t, actor, http.MethodGet, "/v1/admin/overview?role=super", nil)
+			var body struct {
+				Overview map[string]int
+				Numbers  *struct{ Days []map[string]json.RawMessage }
+			}
+			if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &body) != nil || body.Overview == nil {
+				t.Fatalf("invalid overview: %s", resp.Body.String())
+			}
+			for key, want := range map[string]bool{
+				"users": tc.users, "newUsersThisWeek": tc.users, "betaUsers": tc.users, "unverifiedUsers": tc.users, "suspendedUsers": tc.users,
+				"activeAdminSessions": tc.sessions, "openTickets": tc.support, "urgentTickets": tc.support, "unassignedTickets": tc.support, "overdueTickets": tc.support,
+			} {
+				if _, ok := body.Overview[key]; ok != want {
+					t.Errorf("%s present = %t, want %t", key, ok, want)
+				}
+			}
+			if (body.Numbers != nil) != tc.users {
+				t.Fatal("unexpected project visibility")
+			}
+			if tc.users {
+				if len(body.Numbers.Days) == 0 {
+					t.Fatal("missing history")
+				}
+				for _, row := range body.Numbers.Days {
+					if value, ok := row["newTickets"]; ok != tc.support || string(value) == "null" {
+						t.Fatalf("unexpected ticket history for %s", tc.role)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestBillingOverviewSkipsSupportQueries(t *testing.T) {
+	env := newSupportTestEnv(t)
+	actor := env.seedAdmin(t, "overview-billing", "billing@example.invalid", adminstore.RoleBilling)
+	ctx := context.Background()
+	if _, err := env.db.ExecContext(ctx, `ALTER TABLE sesame_support_requests RENAME TO overview_unavailable; ALTER TABLE sesame_daily_totals RENAME COLUMN new_tickets TO hidden_tickets`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := env.db.ExecContext(ctx, `ALTER TABLE overview_unavailable RENAME TO sesame_support_requests; ALTER TABLE sesame_daily_totals RENAME COLUMN hidden_tickets TO new_tickets`); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, shown, _ := env.projectNumbers(t, actor); !shown {
+		t.Error("account activity depends on support data")
+	}
+}

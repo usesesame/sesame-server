@@ -40,10 +40,11 @@ func (s *PostgresStore) RecordDailyTotals(ctx context.Context, now time.Time) er
 			day, accounts, verified_accounts, new_accounts, web_active_30d,
 			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets
 		)
-		VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9,
+			(SELECT COUNT(*) FROM sesame_support_requests WHERE created_at >= $10 AND created_at < $11))
 		ON CONFLICT (day) DO NOTHING
 	`, dayStart.Format("2006-01-02"), totals.Accounts, totals.VerifiedAccounts, totals.NewAccounts, totals.SignedIn30d,
-		totals.DesktopsLinked, totals.DesktopsActive7d, totals.SyncVaults, totals.SyncLicences, totals.NewTickets); err != nil {
+		totals.DesktopsLinked, totals.DesktopsActive7d, totals.SyncVaults, totals.SyncLicences, dayStart, dayEnd); err != nil {
 		return err
 	}
 	return tx.Commit()

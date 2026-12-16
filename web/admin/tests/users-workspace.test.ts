@@ -710,3 +710,21 @@ test('an invite link that arrives after its admin signed out is not shown to the
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(document.body.textContent).not.toContain('fictional-invite')
 })
+
+test('the account row reopens details with Space or Enter and ignores unrelated keys', async () => {
+  mockApp((path) => {
+    if (path === lookupPath) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user() }
+    return {}
+  })
+  render(App)
+  await findUser()
+  const row = await screen.findByRole('row', { name: /tester@example.invalid/ })
+  for (const key of [' ', 'Enter']) {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Close details' }))
+    expect(await fireEvent.keyDown(row, { key: 'ArrowDown' })).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull()
+    expect(await fireEvent.keyDown(row, { key })).toBe(false)
+    expect(await screen.findByRole('heading', { name: 'tester@example.invalid' })).toBeTruthy()
+  }
+})

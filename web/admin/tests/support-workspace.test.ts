@@ -89,11 +89,11 @@ test('loads the support queue with ticket state', async () => {
   expect(screen.getByText('tester@example.invalid')).toBeTruthy()
   expect(within(screen.getByRole('table')).getByText('Account & sign-in')).toBeTruthy()
   expect(screen.getByText('2 messages')).toBeTruthy()
-  expect(screen.getByText('1 tickets')).toBeTruthy()
+  expect(screen.getByText('1 ticket')).toBeTruthy()
   expect(screen.getByText(/^Due /)).toBeTruthy()
 })
 
-test('shows met and overdue first-response states', async () => {
+test('shows on-time and overdue first-response states', async () => {
   mockApp((path) => {
     if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
     if (path.startsWith('/v1/admin/support?')) {
@@ -109,7 +109,7 @@ test('shows met and overdue first-response states', async () => {
   })
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
-  expect(await screen.findByText('Met')).toBeTruthy()
+  expect(await screen.findByText('On time')).toBeTruthy()
   expect(screen.getByText('Overdue')).toBeTruthy()
   expect(screen.queryByText(/^Due /)).toBeNull()
 })
@@ -162,11 +162,12 @@ test('names a signed-in requester without email by username and still offers a p
   expect(await screen.findByRole('button', { name: 'Open ticket Cannot sign in from ada' })).toBeTruthy()
   await fireEvent.click(await screen.findByText('Cannot sign in'))
   const requester = (await screen.findByText('Requester')).nextElementSibling as HTMLElement
+  expect(screen.getByText('Customer')).toBeTruthy()
   expect(within(requester).getByText('ada')).toBeTruthy()
   expect(within(requester).getByText('no email')).toBeTruthy()
   expect(within(requester).queryByText('anonymous')).toBeNull()
   expect(screen.getByLabelText('Reply to user')).toBeTruthy()
-  expect(screen.queryByText(/Anonymous report\. No reporter email is on file/)).toBeNull()
+  expect(screen.queryByText(/No contact address/)).toBeNull()
 })
 
 test('posts a staff reply and keeps the returned ticket', async () => {
@@ -190,8 +191,8 @@ test('posts a staff reply and keeps the returned ticket', async () => {
   await fireEvent.input(await screen.findByLabelText('Reply to user'), { target: { value: 'We reset the session for this account.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Post reply' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/reply', 'POST', { body: 'We reset the session for this account.' })
-  expect(await screen.findByText('Reply added to the user\'s support portal.')).toBeTruthy()
-  expect(screen.getByRole('status', { name: 'Support status' }).textContent).toBe('Notice: Reply added to the user\'s support portal.')
+  expect(await screen.findByText('Reply saved.')).toBeTruthy()
+  expect(screen.getByRole('status', { name: 'Support status' }).textContent).toBe('Notice: Reply saved.')
   expect((screen.getByLabelText('Reply to user') as HTMLTextAreaElement).value).toBe('')
 })
 
@@ -208,6 +209,7 @@ test('adds an internal note', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
   await fireEvent.input(await screen.findByLabelText('Internal note'), { target: { value: 'Customer confirmed the fix.' } })
+  await fireEvent.click(screen.getByText(/^Internal notes/))
   await fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/notes', 'POST', { body: 'Customer confirmed the fix.' })
   expect(await screen.findByText('Internal note added.')).toBeTruthy()
@@ -252,8 +254,7 @@ test('assigns a ticket through the assignee list', async () => {
   await fireEvent.change(select, { target: { value: 'admin-support' } })
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/assign', 'POST', { adminId: 'admin-support' })
   expect(await screen.findByText('Ticket assigned.')).toBeTruthy()
-  const assignedTo = screen.getByText('Assigned to').closest('div') as HTMLElement
-  expect(await within(assignedTo).findByText('support@example.invalid')).toBeTruthy()
+  expect((screen.getByLabelText('Assigned administrator') as HTMLSelectElement).selectedOptions[0].textContent).toBe('support@example.invalid')
 })
 
 test('sends the selected filters to the queue', async () => {
@@ -332,8 +333,12 @@ test('shows mail and staff notification state in the ticket header', async () =>
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  expect(await screen.findByText('Requester receipt email: off, mail is not configured')).toBeTruthy()
-  expect(screen.getByText('Staff notification email: on')).toBeTruthy()
+  expect(await screen.findByText('Email is off. No guest link will be sent.')).toBeTruthy()
+  const details = screen.getByText('Ticket details').closest('details')!
+  expect(details.open).toBe(false)
+  await fireEvent.click(screen.getByText('Ticket details'))
+  expect(screen.getByText('Receipt emails').nextElementSibling?.textContent).toBe('Off')
+  expect(screen.getByText('Staff alerts').nextElementSibling?.textContent).toBe('Off')
 })
 
 test('gives ticket rows button semantics and activates them from the keyboard', async () => {
@@ -351,7 +356,9 @@ test('gives ticket rows button semantics and activates them from the keyboard', 
   await fireEvent.keyDown(row, { key: 'Enter' })
   expect(detailRequests()).toBe(1)
   expect(await screen.findByText('I cannot sign in after the update.')).toBeTruthy()
-  await fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
+  expect(document.activeElement?.textContent).toBe('Cannot sign in')
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
+  expect(document.activeElement).toBe(row)
   await fireEvent.keyDown(screen.getByRole('button', { name: 'Open ticket Cannot sign in from tester@example.invalid' }), { key: ' ' })
   expect(detailRequests()).toBe(2)
   expect(await screen.findByText('I cannot sign in after the update.')).toBeTruthy()
@@ -385,6 +392,8 @@ test('shows the queue failure to the operator and announces it', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   expect((await screen.findByRole('alert')).textContent).toContain('The support queue is unavailable.')
   expect(screen.getByRole('status', { name: 'Support status' }).textContent).toBe('Error: The support queue is unavailable.')
+  expect(screen.queryByText('No tickets yet.')).toBeNull()
+  expect(screen.queryByText('0 tickets')).toBeNull()
 })
 
 test('shows the request age derived from the created timestamp', async () => {
@@ -458,6 +467,8 @@ test('creates, edits, and deletes saved replies', async () => {
   vi.stubGlobal('confirm', confirmMock)
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  expect(screen.queryByLabelText('Saved reply title')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Saved replies' }))
   await fireEvent.input(screen.getByLabelText('Saved reply title'), { target: { value: 'Refund policy' } })
   await fireEvent.input(screen.getByLabelText('Saved reply body'), { target: { value: 'Refunds follow the published policy.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Create saved reply' }))
@@ -533,7 +544,7 @@ test('handles anonymous abuse reports without a reply box and records abuse deci
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByRole('button', { name: /Abuse report: Child sexual abuse material from Anonymous/ }))
-  expect(await screen.findByText(/Anonymous report\. No reporter email is on file/)).toBeTruthy()
+  expect(await screen.findByText(/No contact address/)).toBeTruthy()
   expect(screen.getByText('Anonymous report')).toBeTruthy()
   expect(screen.queryByText('Guest request')).toBeNull()
   expect(screen.queryByLabelText('Reply to user')).toBeNull()
@@ -544,7 +555,7 @@ test('handles anonymous abuse reports without a reply box and records abuse deci
     outcome: 'referred',
     summary: 'Referred to the Lithuanian Police under Article 18.',
   })
-  expect(await screen.findByText('Abuse decision recorded on this anonymous report.')).toBeTruthy()
+  expect(await screen.findByText('Decision saved.')).toBeTruthy()
   expect(screen.getByText(/Anonymous report, no email/)).toBeTruthy()
   expect(screen.getByText(/Decision recorded: Referred to authorities/)).toBeTruthy()
   expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
@@ -557,7 +568,7 @@ test('handles anonymous abuse reports without a reply box and records abuse deci
     outcome: 'action_taken',
     summary: 'Paused outgoing mail on the reported account.',
   })
-  expect(await screen.findByText('Abuse decision recorded and emailed to the reporter.')).toBeTruthy()
+  expect(await screen.findByText('Decision saved. Email queued.')).toBeTruthy()
 })
 
 test('shows a recorded abuse decision even when the ticket is closed', async () => {
@@ -583,4 +594,293 @@ test('shows a recorded abuse decision even when the ticket is closed', async () 
   await fireEvent.click(await screen.findByRole('button', { name: /Abuse report: Phishing from reporter@example\.invalid/ }))
   expect(await screen.findByText(/Decision recorded: Action taken/)).toBeTruthy()
   expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
+})
+
+test('filters by abuse category on page one and ignores a delayed page from the previous category', async () => {
+  let finish!: (value: unknown) => void
+  const delayed = new Promise((resolve) => { finish = resolve })
+  const report = ticketDetail({ subject: 'Abuse report: Spam', category: 'abuse' })
+  mockApp((path) => {
+    if (path === '/v1/admin/support/ticket-test') return { ticket: report }
+    if (path.includes('page=2')) return delayed
+    if (path.includes('category=abuse')) return { tickets: [report], total: 1 }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary()], total: 110 }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&category=abuse')
+  await screen.findByText(report.subject)
+  finish({ tickets: [ticketSummary()], total: 110 })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.queryByText('Cannot sign in')).toBeNull()
+  await fireEvent.click(screen.getByText(report.subject))
+  expect(await screen.findByText('Awaiting decision')).toBeTruthy()
+  expect(screen.getByText(/Guests get a link/)).toBeTruthy()
+  expect(screen.getByText('Guest')).toBeTruthy()
+  expect(screen.getByText('Staff')).toBeTruthy()
+})
+
+function openReports(delayedPath = '', delayed?: Promise<unknown>) {
+  const first = ticketDetail({ id: 'case-a', subject: 'First report', category: 'abuse', diagnosticReportCode: 'FIRST' })
+  const second = ticketDetail({ id: 'case-b', subject: 'Second report', category: 'abuse', diagnosticReportCode: 'SECOND' })
+  mockApp((path) => {
+    if (path === delayedPath) return delayed
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [first, second], total: 2 }
+    if (path === '/v1/admin/support/case-a') return { ticket: first }
+    if (path === '/v1/admin/support/case-b') return { ticket: second }
+    if (path.startsWith('/v1/admin/diagnostics/')) return { report: { reportCode: path.split('/').pop(), events: [], tiedBy: 'none' } }
+    return {}
+  }, { permissions: ['support:read', 'support:manage', 'diagnostics:read'] })
+  render(App)
+  return first
+}
+
+test('keeps unsent replies, notes and decisions with their report and clears selection when filtering', async () => {
+  openReports()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('First report'))
+  const fields = ['Reply to user', 'Internal note', 'Decision explanation']
+  for (const field of fields) await fireEvent.input(await screen.findByLabelText(field), { target: { value: 'Draft for the first report' } })
+  await fireEvent.click(screen.getByText('Second report'))
+  await screen.findByRole('heading', { name: 'Second report' })
+  for (const field of fields) expect((screen.getByLabelText(field) as HTMLTextAreaElement).value).toBe('')
+  await fireEvent.click(screen.getByText('First report'))
+  await screen.findByRole('heading', { name: 'First report' })
+  for (const field of fields) expect((screen.getByLabelText(field) as HTMLTextAreaElement).value).toBe('Draft for the first report')
+  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  expect(screen.queryByLabelText('Reply to user')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('First report'))
+  expect((await screen.findByLabelText('Reply to user') as HTMLTextAreaElement).value).toBe('')
+})
+
+test.each(['detail', 'diagnostics', 'note', 'reply', 'decision'])('ignores a late %s from a different report', async (action) => {
+  let finish!: (value: unknown) => void
+  const delayed = new Promise((resolve) => { finish = resolve })
+  const first = openReports(action === 'detail' ? '/v1/admin/support/case-a' : action === 'diagnostics' ? '/v1/admin/diagnostics/FIRST' : '', delayed)
+  api.mutate.mockReturnValue(delayed)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('First report'))
+  if (action !== 'detail') await screen.findByRole('heading', { name: 'First report' })
+  if (action === 'note' || action === 'reply' || action === 'decision') {
+    if (action === 'decision') await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+    const label = { note: 'Internal note', reply: 'Reply to user', decision: 'Decision explanation' }[action]
+    await fireEvent.input(screen.getByLabelText(label), { target: { value: 'Text for the first report' } })
+    if (action === 'note') await fireEvent.click(screen.getByText(/^Internal notes/))
+    await fireEvent.click(screen.getByRole('button', { name: { note: 'Add note', reply: 'Post reply', decision: 'Send decision' }[action] }))
+    expect(api.mutate).toHaveBeenCalledTimes(1)
+  }
+  await fireEvent.click(screen.getByText('Second report'))
+  await screen.findByText('SECOND')
+  finish({ ticket: first, note: { id: 'late', body: 'Note for the first report' }, report: { reportCode: 'FIRST', events: [], tiedBy: 'none' } })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByRole('heading', { name: 'Second report' })).toBeTruthy()
+  expect(screen.getByText('SECOND')).toBeTruthy()
+  expect(screen.queryByText('Note for the first report')).toBeNull()
+})
+
+test.each(['notes', 'decision', 'reply'])('a slow refresh cannot undo a successful %s request on the same report', async (action) => {
+  const report = ticketDetail({ category: 'abuse' })
+  const note = { id: 'new-note', body: 'Saved note' }
+  const reply = { ...report.messages[1], id: 'new-reply', body: 'Saved reply' }
+  let finish!: (value: unknown) => void
+  const delayed = new Promise((resolve) => { finish = resolve })
+  let reads = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [report], total: 1 }
+    if (path === '/v1/admin/support/ticket-test') return ++reads === 1 ? { ticket: report } : delayed
+    return {}
+  })
+  api.mutate.mockResolvedValue({
+    ticket: { ...report, messages: [...report.messages, reply], abuseDecisionOutcome: action === 'decision' ? 'no_action' : undefined },
+    note, emailSent: true,
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  const row = await screen.findByRole('button', { name: /Open ticket Cannot sign in/ })
+  await fireEvent.click(row)
+  await screen.findByText('Awaiting decision')
+  await fireEvent.click(row)
+  expect(reads).toBe(2)
+  const decision = action === 'decision'
+  if (decision) await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+  await fireEvent.input(screen.getByLabelText(decision ? 'Decision explanation' : action === 'reply' ? 'Reply to user' : 'Internal note'), { target: { value: 'Fictional report response' } })
+  if (action === 'notes') await fireEvent.click(screen.getByText(/^Internal notes/))
+  await fireEvent.click(screen.getByRole('button', { name: decision ? 'Send decision' : action === 'reply' ? 'Post reply' : 'Add note' }))
+  const text = decision ? /Decision recorded: No action/ : action === 'reply' ? 'Saved reply' : 'Saved note'
+  await screen.findByText(text)
+  finish({ ticket: report })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByText(text)).toBeTruthy()
+})
+
+test.each([true, false])('keeps one copy of a note on reopening, with detail returned before the note response: %s', async (detailFirst) => {
+  const report = ticketDetail()
+  const note = { id: 'new-note', body: 'Saved exactly once' }
+  const updated = { ticket: { ...report, notes: [note] } }
+  let finishNote!: (value: unknown) => void
+  let finishRead!: (value: unknown) => void
+  const delayed = new Promise((resolve) => { finishRead = resolve })
+  let reads = 0
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [report], total: 1 }
+    if (path === '/v1/admin/support/ticket-test') {
+      reads++
+      if (reads === 1) return { ticket: report }
+      if (reads === 2 && !detailFirst) return delayed
+      return updated
+    }
+    return {}
+  })
+  api.mutate.mockReturnValue(new Promise((resolve) => { finishNote = resolve }))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.input(await screen.findByLabelText('Internal note'), { target: { value: note.body } })
+  await fireEvent.click(screen.getByText(/^Internal notes/))
+  await fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
+  await fireEvent.click(screen.getByText('Cannot sign in'))
+  if (detailFirst) await screen.findByText(note.body)
+  finishNote({ note })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  finishRead({ ticket: report })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getAllByText(note.body)).toHaveLength(1)
+})
+
+test('serializes a pending note and a close on the same ticket through the refresh', async () => {
+  let closed = false
+  let finishNote!: (value: unknown) => void
+  let finishRead!: (value: unknown) => void
+  const note = { id: 'one', body: 'Ready to close', adminEmail: 'ops@example.invalid', createdAt: '2026-08-31T10:45:00Z' }
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary({ status: closed ? 'closed' : 'open' })], total: 1 }
+    if (path.endsWith('/ticket-test')) return closed ? new Promise((resolve) => { finishRead = resolve }) : { ticket: ticketDetail() }
+    return {}
+  })
+  api.mutate.mockImplementation(async (path: string) => {
+    if (path.endsWith('/notes')) return new Promise((resolve) => { finishNote = resolve })
+    closed = true
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.click(await screen.findByText(/^Internal notes/))
+  await fireEvent.input(await screen.findByLabelText('Internal note'), { target: { value: note.body } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+  for (const label of ['Ticket status', 'Ticket priority', 'Assigned administrator']) expect((screen.getByLabelText(label) as HTMLSelectElement).disabled).toBe(true)
+  await fireEvent.change(screen.getByLabelText('Ticket status'), { target: { value: 'closed' } })
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+  finishNote({ note })
+  await screen.findByText('Internal note added.')
+  await fireEvent.change(screen.getByLabelText('Ticket status'), { target: { value: 'closed' } })
+  expect(api.mutate).toHaveBeenCalledTimes(2)
+  expect((screen.getByLabelText('Internal note') as HTMLTextAreaElement).disabled).toBe(true)
+  finishRead({ ticket: ticketDetail({ status: 'closed', notes: [note] }) })
+  await screen.findByText('Status changed to closed.')
+  expect(screen.queryByLabelText('Reply to user')).toBeNull()
+  expect(screen.getAllByText(note.body)).toHaveLength(1)
+  expect((screen.getByLabelText('Internal note') as HTMLTextAreaElement).disabled).toBe(false)
+})
+
+test('keeps a failed refresh visible after a successful close and discards stale actions', async () => {
+  let closed = false
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary({ status: closed ? 'closed' : 'open' })], total: 1 }
+    if (path.endsWith('/ticket-test')) {
+      if (closed) throw new APIError('Ticket refresh failed.', 503)
+      return { ticket: ticketDetail() }
+    }
+    return {}
+  })
+  api.mutate.mockImplementation(async () => { closed = true; return {} })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await screen.findByText('Closed', { selector: 'span' })
+  expect(screen.getByRole('alert').textContent).toBe('Ticket refresh failed.')
+  expect(screen.queryByLabelText('Reply to user')).toBeNull()
+  expect(screen.queryByText('Status changed to closed.')).toBeNull()
+})
+
+test('reveals secondary filters and clears every filter in one request', async () => {
+  mockApp((path) => path.startsWith('/v1/admin/support?') ? { tickets: [], total: 0 } : {})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  const filters = screen.getByRole('button', { name: 'Filters' })
+  expect(filters.getAttribute('aria-expanded')).toBe('false')
+  await fireEvent.click(filters)
+  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  expect(filters.textContent).toContain('1')
+  await fireEvent.input(screen.getByLabelText('Search tickets'), { target: { value: 'ada' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(api.request).toHaveBeenLastCalledWith('/v1/admin/support?size=100&page=1')
+  expect((screen.getByLabelText('Search tickets') as HTMLInputElement).value).toBe('')
+  expect((screen.getByLabelText('Filter by category') as HTMLSelectElement).value).toBe('')
+})
+
+test('inserts saved text at the cursor and keeps a draft that would exceed the limit', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary()], total: 1 }
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail() }
+    if (path.endsWith('/saved-replies')) return { savedReplies: [{ id: 'help', title: 'Help', body: 'See Settings.' }] }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  const editor = await screen.findByLabelText('Reply to user') as HTMLTextAreaElement
+  const picker = screen.getByLabelText('Insert a saved reply')
+  await fireEvent.input(editor, { target: { value: 'Hi.  Thanks.' } })
+  editor.setSelectionRange(4, 4)
+  await fireEvent.change(picker, { target: { value: 'help' } })
+  expect(editor.value).toBe('Hi. See Settings. Thanks.')
+  expect(document.activeElement).toBe(editor)
+  expect(editor.selectionStart).toBe(17)
+  const long = 'a'.repeat(7999)
+  await fireEvent.input(editor, { target: { value: long } })
+  await fireEvent.change(picker, { target: { value: 'help' } })
+  expect(editor.value).toBe(long)
+  expect(screen.getByRole('alert').textContent).toContain('8,000')
+  await fireEvent.input(editor, { target: { value: 'Changed' } })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(api.mutate).not.toHaveBeenCalled()
+})
+
+test('keeps the assigned administrator visible when the assignee list is unavailable', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary()], total: 1 }
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail({ assignedAdminId: 'team-one' }) }
+    if (path.endsWith('/assignees')) throw new Error('Offline')
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  expect((await screen.findByLabelText('Assigned administrator') as HTMLSelectElement).value).toBe('team-one')
+})
+
+test.each([
+  ['Replied late', { firstResponseAt: '2026-08-31T11:00:00.000001Z', firstResponseLate: true }],
+  ['Replied late', { firstResponseAt: '2026-08-31T11:00:01Z' }],
+  ['On time', { firstResponseAt: '2026-08-31T11:00:00Z' }],
+  ['Closed without reply', { status: 'closed' as const }],
+] as const)('shows %s in the queue and conversation', async (label, fields) => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary(fields)], total: 1 }
+    if (path === '/v1/admin/support/ticket-test') return { ticket: ticketDetail(fields) }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  expect(await screen.findByText('Ticket details')).toBeTruthy()
+  expect(screen.getAllByText(label)).toHaveLength(2)
 })

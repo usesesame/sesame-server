@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { SvelteURLSearchParams } from 'svelte/reactivity'
   import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
+  import OverviewHealth from './lib/system/OverviewHealth.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import BillingFacts from './lib/BillingFacts.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
+  import { desktopLabel } from './lib/projectNumbers'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
   import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
@@ -40,6 +42,10 @@
   let billingRefresh = 0
   let loading = true
   let page: Page = 'overview'
+  let menuOpen = false
+  let filtersOpen = false
+  let repliesOpen = false
+  $: filterCount = [ticketPriorityFilter, ticketCategoryFilter, ticketAssignedFilter].filter(Boolean).length
   let error = ''
   let notice = ''
   let email = ''
@@ -86,6 +92,7 @@
   let busy = false
   let tickets: TicketSummary[] = []
   let ticketTotal = 0
+  let ticketListTurn = 0
   let ticketStatusFilter = ''
   let ticketPriorityFilter = ''
   let ticketCategoryFilter = ''
@@ -96,10 +103,15 @@
   let ticketReport: DiagnosticsReport | null = null
   let ticketReportFailed = false
   let supportAnnouncement = ''
-  let replyBody = ''
-  let noteBody = ''
-  let decisionOutcome = ''
-  let decisionSummary = ''
+  let ticketReadTurn = 0
+  let requestedTicketId = ''
+  function newTicketDraft() {
+    return { reply: '', note: '', outcome: '', summary: '', posting: false }
+  }
+  let ticketDrafts: Record<string, ReturnType<typeof newTicketDraft>> = Object.create(null)
+  let draft = newTicketDraft()
+  let replyEditor: HTMLTextAreaElement
+  let replyTooLong = false
   let savedReplies: SavedReply[] = []
   let savedReplyTitle = ''
   let savedReplyBody = ''
@@ -108,7 +120,6 @@
   const PAGE_SIZE = 100
   let ticketsPage = 1
   let assignees: { id: string; email: string }[] = []
-  let assignWorking = false
   let pending = ''
   let suspendReason = ''
   let suspendSource = 'own_initiative'
@@ -146,8 +157,12 @@
   $: liveEndableLicence = selectedUser?.licences?.find((licence) => (licence.source === 'manual' || licence.source === 'refund') && isLiveLicence(licence)) ?? null
   $: canViewSupport = canSupport || me?.role === 'readonly'
   $: canReadDiagnostics = me?.permissions.includes('diagnostics:read') ?? false
-  $: needs = overviewNeeds(overview, canViewSupport)
-  $: figures = overviewFigures(overview)
+  let pageTurn = 0
+  let overviewLoading = false
+  let queueLoading = false
+  $: queue = overview && canViewSupport ? queueLinks(overview) : []
+  $: figures = overview && canUsers ? accountFigures(overview, projectNumbers) : []
+  $: secondary = overview && canUsers ? extraFigures(overview, projectNumbers, canViewAdmins) : []
 
   onMount(() => {
     onStepUpRequired(requestStepUp)
@@ -166,7 +181,7 @@
     }
     try {
       applyIdentity(await request<AdminIdentity>('/v1/admin/auth/me'))
-      await openPage('overview')
+      void openPage('overview')
     } catch { me = null }
     loading = false
   })
@@ -201,7 +216,24 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  async function logout() { await mutate('/v1/admin/auth/logout', 'POST'); signUpInvite = null; me = null; page = 'overview' }
+  function clearOverview() {
+    overview = null
+    projectNumbers = null
+    projectNumbersUnavailable = false
+  }
+
+  async function logout() {
+    await mutate('/v1/admin/auth/logout', 'POST')
+    pageTurn++
+    clearOverview()
+    overviewLoading = false
+    leaveSupport()
+    signUpInvite = null
+    error = ''
+    notice = ''
+    me = null
+    page = 'overview'
+  }
 
   function requestStepUp(): Promise<boolean> {
     if (stepUpResolvers.length === 0) {
@@ -221,7 +253,7 @@
     for (const resolve of resolvers) resolve(renewed)
   }
 
-  function focusField(node: HTMLInputElement) {
+  function focusField(node: HTMLElement) {
     node.focus()
   }
 
@@ -242,11 +274,30 @@
   }
 
   async function openPage(next: Page) {
+    if (page === 'support' && next !== 'support') leaveSupport()
+    if (menuOpen) {
+      menuOpen = false
+      void tick().then(() => document.getElementById('page-title')?.focus())
+    }
+    const turn = ++pageTurn
     page = next; selectedUser = null; error = ''; notice = ''; cancelPending(); stagedFlag = null; stagedRole = null
     if (next === 'users') { lookupTurn++; users = []; userQuery = ''; userLookup = ''; lookupState = 'idle' }
     try {
-      if (next === 'overview') { overview = null; projectNumbers = null; projectNumbersUnavailable = false; const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview'); overview = answer.overview; projectNumbers = answer.numbers ?? null; projectNumbersUnavailable = answer.numbersUnavailable === true }
-      if (next === 'support') { await loadTickets(); void loadAssignees(); void loadSavedReplies() }
+      if (next === 'overview') {
+        overviewLoading = true
+        clearOverview()
+        const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview')
+        if (turn !== pageTurn) return
+        overview = answer.overview
+        projectNumbers = answer.numbers ?? null
+        projectNumbersUnavailable = answer.numbersUnavailable === true
+      }
+      if (next === 'support') {
+        await loadTickets()
+        if (turn !== pageTurn) return
+        void loadAssignees()
+        void loadSavedReplies()
+      }
       if (next === 'flags') flags = (await request<{ flags: Flag[] }>('/v1/admin/flags')).flags
       if (next === 'plans') plans = (await request<{ plans: Plan[] }>('/v1/admin/plans')).plans
       if (next === 'releases') {
@@ -266,13 +317,17 @@
             request<OperationalSnapshot>('/v1/admin/system/health'),
             request<SystemMailConfig>('/v1/admin/system/config'),
           ])
+          if (turn !== pageTurn) return
           system = health
           systemMail = mail
         } catch (reason) {
+          if (turn !== pageTurn) return
           systemFailure = reason instanceof APIError && reason.status === 403 ? 'unauthorized' : 'unavailable'
         }
       }
-    } catch (reason) { showError(reason) }
+    } catch (reason) { if (turn === pageTurn) showError(reason) } finally {
+      if (turn === pageTurn) overviewLoading = false
+    }
   }
 
   async function loadUsers(turn = lookupTurn) {
@@ -310,22 +365,93 @@
   }
 
   async function loadTickets() {
+    const turn = ++ticketListTurn
+    const actor = me
+    queueLoading = true
     supportAnnouncement = 'Loading support tickets.'
-    const result = await request<{ tickets: TicketSummary[]; total: number }>(`/v1/admin/support?${ticketQueryParams()}`)
+    const current = () => turn === ticketListTurn && actor === me && page === 'support'
+    let result: { tickets: TicketSummary[]; total: number }
+    try {
+      result = await request<typeof result>(`/v1/admin/support?${ticketQueryParams()}`)
+    } catch (reason) {
+      if (current()) throw reason
+      return
+    } finally {
+      if (current()) queueLoading = false
+    }
+    if (!current()) return
     tickets = result.tickets; ticketTotal = result.total
     supportAnnouncement = result.total === 1 ? '1 support ticket loaded.' : `${result.total} support tickets loaded.`
   }
 
-  function ticketsPages() { return Math.max(1, Math.ceil(ticketTotal / PAGE_SIZE)) }
-  function prevTicketsPage() { if (ticketsPage > 1) { ticketsPage -= 1; void loadTickets() } }
-  function nextTicketsPage() { if (ticketsPage < ticketsPages()) { ticketsPage += 1; void loadTickets() } }
+  function closeTicket() {
+    replyTooLong = false
+    requestedTicketId = ''
+    ticketReadTurn++
+    selectedTicket = null
+    ticketReport = null
+    ticketReportFailed = false
+    ticketMail = null
+    draft = newTicketDraft()
+  }
+
+  async function returnToQueue() {
+    const id = selectedTicket?.id
+    closeTicket()
+    await tick()
+    const target = document.getElementById('ticket-' + id) ?? document.getElementById('ticket-search')
+    target?.focus()
+  }
+
+  function resetFilters() {
+    ticketPriorityFilter = ''
+    ticketAssignedFilter = ''
+    ticketCategoryFilter = ''
+    ticketStatusFilter = ''
+    ticketQuery = ''
+  }
+
+  function clearFilters() {
+    resetFilters()
+    filterTickets()
+  }
+
+  function leaveSupport() {
+    repliesOpen = false
+    filtersOpen = false
+    resetFilters()
+    clearTimeout(ticketSearchTimer)
+    ticketListTurn++
+    queueLoading = false
+    closeTicket()
+    ticketDrafts = Object.create(null)
+    tickets = []
+    ticketTotal = 0
+    ticketsPage = 1
+  }
+
+  function filterTickets() {
+    error = ''
+    notice = ''
+    clearTimeout(ticketSearchTimer)
+    closeTicket()
+    ticketsPage = 1
+    tickets = []
+    ticketTotal = 0
+    void loadTickets().catch(showError)
+  }
+
+  $: ticketsPages = Math.max(1, Math.ceil(ticketTotal / PAGE_SIZE))
+  function changeTicketsPage(pageNumber: number) {
+    closeTicket()
+    ticketsPage = pageNumber
+    void loadTickets().catch(showError)
+  }
 
   function onTicketSearch() {
     clearTimeout(ticketSearchTimer)
-    ticketSearchTimer = setTimeout(() => {
-      if (ticketsPage !== 1) ticketsPage = 1
-      void loadTickets()
-    }, 350)
+    ticketListTurn++
+    ticketSearchTimer = setTimeout(filterTickets, 350)
   }
 
   async function loadAssignees() {
@@ -334,67 +460,112 @@
 
   function assigneeEmail(id?: string) { return id ? (assignees.find((assignee) => assignee.id === id)?.email || id) : '' }
 
-  async function setTicketAssignment(adminId: string) {
-    if (!selectedTicket) return
-    assignWorking = true
+  async function updateTicket(action: string, body: Record<string, string>, message: string) {
+    if (!selectedTicket || draft.posting) return
+    const id = selectedTicket.id
+    const source = draft
+    const current = () => requestedTicketId === id && ticketDrafts[id] === source
+    draft.posting = true
     try {
-      await mutate(`/v1/admin/support/${selectedTicket.id}/assign`, 'POST', { adminId })
-      await loadTickets(); await inspectTicket(selectedTicket.id)
-      showNotice(adminId ? 'Ticket assigned.' : 'Ticket unassigned.')
-    } catch (reason) { showError(reason) } finally { assignWorking = false }
+      await mutate(`/v1/admin/support/${id}/${action}`, 'POST', body)
+      if (!current()) return
+      const refreshed = await inspectTicket(id)
+      if (!current()) return
+      if (refreshed === false) closeTicket()
+      await loadTickets()
+      if (refreshed && current()) showNotice(message)
+    } catch (reason) { if (current()) showError(reason) } finally { finishTicketWrite(source) }
+  }
+
+  function finishTicketWrite(source: typeof draft) {
+    source.posting = false
+    if (draft === source) draft = source
+  }
+
+  function setTicketAssignment(adminId: string) {
+    return updateTicket('assign', { adminId }, adminId ? 'Ticket assigned.' : 'Ticket unassigned.')
   }
 
   async function inspectTicket(id: string) {
+    if (selectedTicket?.id !== id) {
+      closeTicket()
+      error = ''
+      notice = ''
+    }
+    requestedTicketId = id
+    const turn = ++ticketReadTurn
     supportAnnouncement = 'Loading ticket details.'
     try {
       const result = await request<{ ticket: TicketDetail; mail?: SupportMailState }>(`/v1/admin/support/${id}`)
+      if (turn !== ticketReadTurn || page !== 'support' || result.ticket.id !== id) return
       selectedTicket = result.ticket
       ticketMail = result.mail ?? null
-      decisionOutcome = ''
-      decisionSummary = ''
+      draft = ticketDrafts[id] ??= newTicketDraft()
       supportAnnouncement = 'Ticket details loaded.'
-      await loadTicketReport(result.ticket)
-    } catch (reason) { showError(reason) }
+      await loadTicketReport(result.ticket, turn)
+      return turn === ticketReadTurn ? true : undefined
+    } catch (reason) {
+      if (turn !== ticketReadTurn) return
+      showError(reason)
+      return false
+    }
   }
 
-  async function loadTicketReport(ticket: TicketDetail) {
+  async function loadTicketReport(ticket: TicketDetail, turn: number) {
     const code = ticket.diagnosticReportCode
     if (!code || !canReadDiagnostics) { ticketReport = null; ticketReportFailed = false; return }
     if (ticketReport?.reportCode === code) return
     ticketReport = null
     ticketReportFailed = false
-    try { ticketReport = (await request<{ report: DiagnosticsReport }>(`/v1/admin/diagnostics/${encodeURIComponent(code)}`)).report } catch { ticketReportFailed = true }
+    try {
+      const { report } = await request<{ report: DiagnosticsReport }>(`/v1/admin/diagnostics/${encodeURIComponent(code)}`)
+      if (turn === ticketReadTurn && report.reportCode === code) ticketReport = report
+    } catch { if (turn === ticketReadTurn) ticketReportFailed = true }
   }
 
   function eventTime(seconds: number) { return date(new Date(seconds * 1000).toISOString()) }
 
-  function activateTicketRow(event: KeyboardEvent, id: string) {
+  function activateRow(event: KeyboardEvent, open: () => void) {
     if (event.key !== 'Enter' && event.key !== ' ') return
     event.preventDefault()
-    void inspectTicket(id)
+    open()
   }
 
-  async function sendReply() {
-    if (!selectedTicket || !replyBody.trim()) return
-    busy = true
+  async function postToTicket(action: 'reply' | 'notes' | 'decision') {
+    if (!selectedTicket || draft.posting) return
+    const id = selectedTicket.id
+    const source = draft
+    const decision = action === 'decision'
+    const body = action === 'reply' ? source.reply : source.note
+    if (decision ? !source.outcome || source.summary.trim().length < 10 : !body.trim()) return
+    const input = decision ? { outcome: source.outcome, summary: source.summary.trim() } : { body }
+    draft.posting = true
     try {
-      const result = await mutate<{ ticket: TicketDetail }>(`/v1/admin/support/${selectedTicket.id}/reply`, 'POST', { body: replyBody })
-      selectedTicket = result.ticket; replyBody = ''
-      await loadTickets(); showNotice('Reply added to the user\'s support portal.')
-    } catch (reason) { showError(reason) } finally { busy = false }
-  }
-
-  async function sendAbuseDecision() {
-    if (!selectedTicket || !decisionOutcome || decisionSummary.trim().length < 10) return
-    busy = true
-    try {
-      const result = await mutate<{ ticket: TicketDetail; emailSent: boolean }>(`/v1/admin/support/${selectedTicket.id}/decision`, 'POST', { outcome: decisionOutcome, summary: decisionSummary.trim() })
+      const result = await mutate<{ ticket: TicketDetail; note: TicketNote; emailSent: boolean }>(`/v1/admin/support/${id}/${action}`, 'POST', input)
+      if (decision) { source.outcome = ''; source.summary = '' }
+      else if (action === 'reply') source.reply = ''
+      else source.note = ''
+      if (requestedTicketId !== id || ticketDrafts[id] !== source) return
+      if (selectedTicket?.id !== id) {
+        await inspectTicket(id)
+        return
+      }
+      const turn = ++ticketReadTurn
+      if (action === 'notes') {
+        if (!selectedTicket.notes.some((note) => note.id === result.note.id)) {
+          selectedTicket = { ...selectedTicket, notes: [...selectedTicket.notes, result.note] }
+        }
+        void loadTicketReport(selectedTicket, turn)
+        showNotice('Internal note added.')
+        return
+      }
       selectedTicket = result.ticket
-      decisionOutcome = ''
-      decisionSummary = ''
+      void loadTicketReport(result.ticket, turn)
       await loadTickets()
-      showNotice(result.emailSent ? 'Abuse decision recorded and emailed to the reporter.' : 'Abuse decision recorded on this anonymous report.')
-    } catch (reason) { showError(reason) } finally { busy = false }
+      if (draft !== source) return
+      if (!decision) showNotice('Reply saved.')
+      else showNotice(result.emailSent ? 'Decision saved. Email queued.' : 'Decision saved.')
+    } catch (reason) { if (draft === source) showError(reason) } finally { finishTicketWrite(source) }
   }
 
   function restrictionPayload(reason: string, source: string, details: string) {
@@ -406,24 +577,12 @@
     return payload
   }
 
-  async function saveNote() {
-    if (!selectedTicket || !noteBody.trim()) return
-    busy = true
-    try {
-      const result = await mutate<{ note: TicketNote }>(`/v1/admin/support/${selectedTicket.id}/notes`, 'POST', { body: noteBody })
-      if (selectedTicket) selectedTicket = { ...selectedTicket, notes: [...selectedTicket.notes, result.note] }
-      noteBody = ''; showNotice('Internal note added.')
-    } catch (reason) { showError(reason) } finally { busy = false }
+  function setTicketStatus(status: TicketStatus) {
+    return updateTicket('status', { status }, `Status changed to ${status}.`)
   }
 
-  async function setTicketStatus(status: TicketStatus) {
-    if (!selectedTicket) return
-    try { await mutate(`/v1/admin/support/${selectedTicket.id}/status`, 'POST', { status }); await loadTickets(); await inspectTicket(selectedTicket.id); showNotice(`Status changed to ${status}.`) } catch (reason) { showError(reason) }
-  }
-
-  async function setTicketPriority(priority: TicketPriority) {
-    if (!selectedTicket) return
-    try { await mutate(`/v1/admin/support/${selectedTicket.id}/priority`, 'POST', { priority }); await loadTickets(); await inspectTicket(selectedTicket.id); showNotice(`Priority changed to ${priority}.`) } catch (reason) { showError(reason) }
+  function setTicketPriority(priority: TicketPriority) {
+    return updateTicket('priority', { priority }, `Priority changed to ${priority}.`)
   }
 
   async function loadSavedReplies() {
@@ -432,7 +591,23 @@
 
   function useSavedReply(id: string) {
     const saved = savedReplies.find((reply) => reply.id === id)
-    if (saved) replyBody = saved.body
+    if (!saved || draft.posting) return
+    const replaced = replyEditor.selectionEnd - replyEditor.selectionStart
+    replyTooLong = draft.reply.length - replaced + saved.body.length > replyEditor.maxLength
+    if (replyTooLong) return
+    replyEditor.setRangeText(saved.body, replyEditor.selectionStart, replyEditor.selectionEnd, 'end')
+    draft.reply = replyEditor.value
+    replyEditor.focus()
+  }
+
+  function followConversation(node: HTMLElement, latest: string | undefined) {
+    node.scrollTop = node.scrollHeight
+    return {
+      update(id: string | undefined) {
+        if (latest !== id) node.scrollTop = node.scrollHeight
+        latest = id
+      },
+    }
   }
 
   function editSavedReply(reply: SavedReply) {
@@ -730,29 +905,52 @@
     try { await mutate(`/v1/admin/admins/${admin.id}`, 'DELETE'); await openPage('admins'); showNotice('Administrator deleted.') } catch (reason) { showError(reason) } finally { confirmBusy = false }
   }
 
-  type Need = { text: string; filter: { priority?: string; assigned?: string } }
+  function firstReplyLabel(ticket: TicketSummary) {
+    if (ticket.firstResponseAt) {
+      const late = ticket.firstResponseLate ?? (Date.parse(ticket.firstResponseAt) > Date.parse(ticket.slaDueAt))
+      return late ? 'Replied late' : 'On time'
+    }
+    if (ticket.status === 'closed') return 'Closed without reply'
+    return ticket.slaBreached ? 'Overdue' : `Due ${date(ticket.slaDueAt)}`
+  }
+
+  type QueueLink = { label: string; count?: number; filter: { priority?: string; assigned?: string; overdue?: boolean } }
 
   function plural(count: number, one: string, many: string) { return `${formatCount(count)} ${count === 1 ? one : many}` }
 
-  function overviewNeeds(value: Overview | null, canOpenSupport: boolean): Need[] | null {
-    if (!value || !canOpenSupport) return null
-    const counts = [value.urgentTickets, value.unassignedTickets, value.openTickets]
-    if (counts.every((count) => typeof count !== 'number')) return null
-    const list: Need[] = []
-    if (value.urgentTickets > 0) list.push({ text: plural(value.urgentTickets, 'urgent ticket', 'urgent tickets'), filter: { priority: 'urgent' } })
-    if (value.unassignedTickets > 0) list.push({ text: plural(value.unassignedTickets, 'unassigned ticket', 'unassigned tickets'), filter: { assigned: 'unassigned' } })
-    if (value.openTickets > 0) list.push({ text: `${plural(value.openTickets, 'ticket', 'tickets')} not closed yet`, filter: {} })
-    return list
+  function queueLinks(value: Overview) {
+    const links: QueueLink[] = [
+      { label: 'Active', count: value.openTickets, filter: {} },
+      { label: 'Unassigned', count: value.unassignedTickets, filter: { assigned: 'unassigned' } },
+      { label: 'Urgent', count: value.urgentTickets, filter: { priority: 'urgent' } },
+      { label: 'Overdue', count: value.overdueTickets, filter: { overdue: true } },
+    ]
+    return links.filter((link): link is QueueLink & { count: number } => typeof link.count === 'number')
   }
 
-  function overviewFigures(value: Overview | null): [string, string][] {
-    if (!value) return []
-    const entries: [string, number | undefined][] = [['Users', value.users], ['New this week', value.newUsersThisWeek], ['Beta grants', value.betaUsers], ['Unverified', value.unverifiedUsers], ['Suspended', value.suspendedUsers], ['Admin sessions', value.activeAdminSessions]]
+  function availableCounts(entries: [string, number | undefined][]) {
     return entries.filter((entry): entry is [string, number] => typeof entry[1] === 'number').map(([label, count]) => [label, formatCount(count)])
   }
 
-  function openQueue(filter: Need['filter']) {
-    ticketStatusFilter = 'not_closed'
+  function accountFigures(value: Overview, numbers: ProjectNumbers | null) {
+    return availableCounts([
+      ['Accounts', value.users], ['New · 7 days', value.newUsersThisWeek],
+      ['Web users · 30 days', numbers?.webActive30d], ['Active desktops · 7 days', numbers?.desktopsActive7d],
+    ])
+  }
+
+  function extraFigures(value: Overview, numbers: ProjectNumbers | null, includeAdmins: boolean) {
+    return availableCounts([
+      ['Beta grants', value.betaUsers], ['Setup incomplete', value.unverifiedUsers], ['Suspended', value.suspendedUsers],
+      ['Admin sessions', includeAdmins ? value.activeAdminSessions : undefined], ['New in 30 days', numbers?.newAccounts30d],
+      ['Sync vaults', numbers?.syncVaults], ['Accounts with Sync', numbers?.syncLicences],
+    ])
+  }
+
+  function openQueue(filter: QueueLink['filter']) {
+    closeTicket()
+    ticketStatusFilter = filter.overdue ? 'overdue' : 'not_closed'
+    filtersOpen = !!(filter.priority || filter.assigned)
     ticketPriorityFilter = filter.priority ?? ''
     ticketCategoryFilter = ''
     ticketAssignedFilter = filter.assigned ?? ''
@@ -820,9 +1018,13 @@
   </main>
 {:else}
   <div class="app-shell">
-    <aside class="sidebar">
+    <aside class="sidebar" class:expanded={menuOpen}>
       <div class="brand"><img src="/favicon.svg" alt="" /><span>Sesame</span><small>Administration</small></div>
-      <nav aria-label="Admin sections">
+      <button class="menu-toggle" aria-expanded={menuOpen} aria-controls="admin-sections" onclick={() => { menuOpen = !menuOpen }}>
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h16M2 10h16M2 15h16" /></svg>
+        Menu
+      </button>
+      <nav id="admin-sections" aria-label="Admin sections">
         {@render sectionButton('overview')}
         {#if canViewSupport}{@render sectionButton('support')}{/if}
         {#if canUsers}{@render sectionButton('users')}{/if}
@@ -835,48 +1037,96 @@
       </nav>
       <div class="admin-self"><strong>{me.email}</strong><span>{roleLabel(me.role)}</span><button onclick={logout}>Sign out</button></div>
     </aside>
-    <main class="content">
-      <header class="page-head"><h1>{pageNames[page]}</h1></header>
+    <main class="content" class:reading={page === 'support' && !!selectedTicket}>
+      <header class="page-head">
+        <h1 id="page-title" tabindex="-1">{pageNames[page]}</h1>
+        {#if page === 'support' && canSupport}
+          <button class="manage-replies" aria-expanded={repliesOpen} onclick={() => { repliesOpen = !repliesOpen }}>Saved replies</button>
+        {/if}
+      </header>
       {#if error}<p class="message error" role="alert">{error}</p>{/if}
       {#if notice}<p class="message success" role="status">{notice}</p>{/if}
 
       {#if page === 'overview'}
-        {#if overview}
-          {#if needs}
-            <section class="needs" aria-labelledby="needs-title">
-              <h2 id="needs-title">Needs you</h2>
-              {#if needs.length > 0}
-                <ul>
-                  {#each needs as need (need.text)}
-                    <li><button type="button" class="need-link" class:urgent={need.filter.priority === 'urgent'} onclick={() => openQueue(need.filter)}>{need.text}</button></li>
+        {#if queue.length || canSystem}
+          <div class="operations">
+            {#if queue.length}
+              <section class="panel queue-summary" aria-labelledby="queue-title">
+                <h2 id="queue-title">Support queue</h2>
+                <div class="queue-counts">
+                  {#each queue as link (link.label)}
+                    <button class:urgent={(link.filter.priority || link.filter.overdue) && link.count > 0}
+                      aria-label={plural(link.count, link.label.toLowerCase() + ' ticket', link.label.toLowerCase() + ' tickets')}
+                      onclick={() => openQueue(link.filter)}>
+                      <strong>{formatCount(link.count)}</strong>{link.label}
+                    </button>
                   {/each}
-                </ul>
-              {:else}
-                <p class="empty">Nothing in the support queue needs you right now.</p>
-              {/if}
-            </section>
-          {/if}
-          {#if figures.length > 0}
-            <dl class="figures" aria-label="Accounts">
+                </div>
+              </section>
+            {/if}
+            {#if canSystem}
+              {#key pageTurn}
+                <OverviewHealth onOpen={() => openPage('system')} />
+              {/key}
+            {/if}
+          </div>
+        {/if}
+        {#if overviewLoading}<p role="status" class="empty">Loading totals…</p>{/if}
+        {#if figures.length || (canUsers && projectNumbers)}
+          <section class="panel activity" aria-labelledby="activity-title">
+            <h2 id="activity-title">Account activity</h2>
+            <dl class="figures">
               {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
             </dl>
-          {/if}
-          {#if projectNumbers}<ProjectNumbersPanel numbers={projectNumbers} />{:else if projectNumbersUnavailable}<p class="message error">The project numbers could not be loaded. Open the Overview again in a moment.</p>{/if}
+            {#if projectNumbers}<ProjectNumbersPanel numbers={projectNumbers} />{/if}
+            {#if secondary.length || projectNumbers}
+              <details class="breakdown">
+                <summary>More details</summary>
+                <dl>
+                  {#each secondary as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
+                </dl>
+                {#if projectNumbers}
+                  <div class="project-breakdown">
+                    {#each [['Desktops by platform', projectNumbers.platforms, 'platform'], ['Desktops by app version', projectNumbers.versions, 'version']] as const as [title, rows, kind] (title)}
+                      <div>
+                        <h3>{title}</h3>
+                        {#if rows.length === 0}<p class="empty">No linked desktops.</p>{/if}
+                        {#each rows as row (row.name)}<div class="compact-row"><span>{desktopLabel(row.name, kind)}</span><span>{formatCount(row.count)}</span></div>{/each}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </details>
+            {/if}
+          </section>
         {/if}
+        {#if canUsers && projectNumbersUnavailable}<p class="message error">Activity history is unavailable.</p>{/if}
       {:else if page === 'support'}
         <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Support status">{supportAnnouncement}</p>
-        <div class="toolbar">
-          <input class="search" aria-label="Search tickets" placeholder="Search username, email or subject" bind:value={ticketQuery} oninput={onTicketSearch} />
-          <select aria-label="Filter by status" bind:value={ticketStatusFilter} onchange={loadTickets}><option value="">All statuses</option><option value="not_closed">Not closed</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option></select>
-          <select aria-label="Filter by priority" bind:value={ticketPriorityFilter} onchange={loadTickets}><option value="">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select>
-          <select aria-label="Filter by category" bind:value={ticketCategoryFilter} onchange={loadTickets}><option value="">All categories</option>{#each Object.entries(TICKET_CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
-          <select aria-label="Filter by assignment" bind:value={ticketAssignedFilter} onchange={loadTickets}><option value="">All assignments</option><option value="unassigned">Unassigned</option><option value={me?.id}>Assigned to me</option></select>
-          <span>{ticketTotal} tickets{#if ticketsPages() > 1} · page {ticketsPage} of {ticketsPages()}{/if}</span>
-          {#if ticketsPages() > 1}<button class="page-button" onclick={prevTicketsPage} disabled={ticketsPage <= 1}>Prev</button><button class="page-button" onclick={nextTicketsPage} disabled={ticketsPage >= ticketsPages()}>Next</button>{/if}
+        <div class="queue-tools">
+          <div class="queue-search">
+            <input id="ticket-search" type="search" aria-label="Search tickets" placeholder="Search tickets" bind:value={ticketQuery} oninput={onTicketSearch} />
+            <select aria-label="Filter by status" bind:value={ticketStatusFilter} onchange={filterTickets}><option value="">All statuses</option><option value="not_closed">Not closed</option>{#if typeof overview?.overdueTickets === 'number'}<option value="overdue">Overdue</option>{/if}<option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option></select>
+            <button aria-expanded={filtersOpen} aria-controls="ticket-filters" onclick={() => { filtersOpen = !filtersOpen }}>
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
+              Filters{#if filterCount} · {filterCount}{/if}
+            </button>
+            {#if queueLoading}
+              <span>Loading…</span>
+            {:else if !error || ticketTotal}
+              <span>{plural(ticketTotal, 'ticket', 'tickets')}{#if ticketsPages > 1} · page {ticketsPage} of {ticketsPages}{/if}</span>
+            {/if}
+            {#if ticketsPages > 1}<button onclick={() => changeTicketsPage(ticketsPage - 1)} disabled={ticketsPage <= 1}>Prev</button><button onclick={() => changeTicketsPage(ticketsPage + 1)} disabled={ticketsPage >= ticketsPages}>Next</button>{/if}
+          </div>
+          <div id="ticket-filters" hidden={!filtersOpen}>
+            <select aria-label="Filter by priority" bind:value={ticketPriorityFilter} onchange={filterTickets}><option value="">All priorities</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select>
+            <select aria-label="Filter by category" bind:value={ticketCategoryFilter} onchange={filterTickets}><option value="">All categories</option>{#each Object.entries(TICKET_CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
+            <select aria-label="Filter by assignment" bind:value={ticketAssignedFilter} onchange={filterTickets}><option value="">All assignments</option><option value="unassigned">Unassigned</option><option value={me?.id}>Assigned to me</option></select>
+            <button class="quiet-button" onclick={clearFilters}>Clear filters</button>
+          </div>
         </div>
-        {#if canSupport}
-          <details class="panel saved-replies">
-            <summary>Saved replies ({savedReplies.length})</summary>
+        {#if canSupport && repliesOpen}
+          <section class="panel saved-replies" aria-label="Saved replies">
             <div class="saved-reply-list">
               {#each savedReplies as saved (saved.id)}
                 <div class="saved-reply-row">
@@ -893,178 +1143,253 @@
             <label>Saved reply title<input bind:value={savedReplyTitle} maxlength="120" /></label>
             <label>Saved reply body<textarea bind:value={savedReplyBody} maxlength="8000"></textarea></label>
             <div class="reply-actions">
-              <button class="primary" onclick={saveSavedReply} disabled={savedReplyBusy || !savedReplyTitle.trim() || !savedReplyBody.trim()}>{editingSavedReplyID ? 'Save changes' : 'Create saved reply'}</button>
+              <button class:primary={!selectedTicket} onclick={saveSavedReply} disabled={savedReplyBusy || !savedReplyTitle.trim() || !savedReplyBody.trim()}>{editingSavedReplyID ? 'Save changes' : 'Create saved reply'}</button>
               {#if editingSavedReplyID}<button onclick={clearSavedReplyForm}>Cancel</button>{/if}
             </div>
-          </details>
+          </section>
         {/if}
         <div class="split-view support-split" class:has-detail={selectedTicket}>
           <section class="table-panel">
             <table>
-              <thead><tr><th>Subject</th>{#if !selectedTicket}<th>Requester</th>{/if}<th>Category</th><th>Status</th><th>Priority</th><th>SLA</th><th>Age</th><th>Updated</th></tr></thead>
+              <thead><tr><th>Subject</th>{#if !selectedTicket}<th>Requester</th>{/if}<th>Status</th><th class="ticket-priority">Priority</th><th>First reply</th><th>Age</th><th>Updated</th></tr></thead>
               <tbody>
                 {#each tickets as ticket (ticket.id)}
-                  <tr role="button" tabindex="0" class:active={selectedTicket?.id === ticket.id} aria-label={`Open ticket ${ticket.subject} from ${requesterName(ticket)}`} onclick={() => inspectTicket(ticket.id)} onkeydown={(event) => activateTicketRow(event, ticket.id)}>
-                    <td><strong>{ticket.subject}</strong>{#if selectedTicket}<small class="ticket-requester">{requesterName(ticket)}</small>{/if}<small>{ticket.messageCount} message{ticket.messageCount === 1 ? '' : 's'}</small></td>
-                    {#if !selectedTicket}<td>{requesterName(ticket)}</td>{/if}
-                    <td><span class="badge badge-neutral">{TICKET_CATEGORY_LABELS[ticket.category]}</span></td>
-                    <td><span class="badge" data-status={ticket.status}>{sentenceCase(ticket.status)}</span></td>
-                    <td><span class="badge" data-priority={ticket.priority}>{sentenceCase(ticket.priority)}</span></td>
-                    <td><span class:overdue={ticket.slaBreached}>{ticket.firstResponseAt ? 'Met' : ticket.slaBreached ? 'Overdue' : `Due ${date(ticket.slaDueAt)}`}</span></td>
-                    <td>{age(ticket.createdAt)}</td>
-                    <td>{date(ticket.updatedAt)}</td>
+                  <tr id={'ticket-' + ticket.id} role="button" aria-current={selectedTicket?.id === ticket.id ? 'true' : undefined} tabindex="0" class:active={selectedTicket?.id === ticket.id} aria-label={`Open ticket ${ticket.subject} from ${requesterName(ticket)}`} onclick={() => inspectTicket(ticket.id)} onkeydown={(event) => activateRow(event, () => inspectTicket(ticket.id))}>
+                    <td>
+                      <strong>{ticket.subject}</strong>
+                      {#if selectedTicket}
+                        <small class="ticket-requester">{requesterName(ticket)}</small>
+                      {:else}
+                        <small class="ticket-meta"><span>{TICKET_CATEGORY_LABELS[ticket.category]}</span> · <span>{plural(ticket.messageCount, 'message', 'messages')}</span></small>
+                      {/if}
+                    </td>
+                    {#if !selectedTicket}<td class="ticket-contact">{requesterName(ticket)}</td>{/if}
+                    <td class="ticket-status"><span class="badge" data-status={ticket.status}>{sentenceCase(ticket.status)}</span></td>
+                    <td class="ticket-priority"><span class="badge" data-priority={ticket.priority}>{sentenceCase(ticket.priority)}</span></td>
+                    <td class="first-reply" class:late={ticket.slaBreached && !ticket.firstResponseAt}><span class:overdue={ticket.slaBreached && !ticket.firstResponseAt}>{firstReplyLabel(ticket)}</span></td>
+                    <td class="ticket-age">{age(ticket.createdAt)}</td>
+                    <td><time datetime={ticket.updatedAt}>{date(ticket.updatedAt)}</time></td>
                   </tr>
                 {/each}
               </tbody>
             </table>
-            {#if tickets.length === 0}<p class="empty">No tickets match these filters.</p>{/if}
+            {#if tickets.length === 0 && !queueLoading && !error}<p class="empty">{ticketQuery || filterCount || ticketStatusFilter ? 'No tickets match these filters.' : 'No tickets yet.'}</p>{/if}
           </section>
           {#if selectedTicket}
-            <aside class="detail support-detail">
-              <div class="detail-head"><h2>{selectedTicket.subject}</h2><button aria-label="Close details" onclick={() => selectedTicket = null}>×</button></div>
-              {#if ticketMail}
-                <p class="support-mail-state"><span>Requester receipt email: {ticketMail.deliveryConfigured ? 'on' : 'off, mail is not configured'}</span><span>Staff notification email: {ticketMail.staffNotifyConfigured ? 'on' : 'off'}</span></p>
-              {/if}
-              <dl>
-                <div><dt>Requester</dt><dd><span>{requesterName(selectedTicket)}</span>{#if !selectedTicket.accountId && !selectedTicket.email}<small class="unverified">anonymous</small>{:else if !selectedTicket.accountId}<small class="unverified">not verified</small>{:else if !selectedTicket.email}<small class="unverified">no email</small>{/if}</dd></div>
-                <div><dt>Assigned to</dt><dd>{assigneeEmail(selectedTicket.assignedAdminId) || 'Unassigned'}</dd></div>
-                <div><dt>Category</dt><dd>{TICKET_CATEGORY_LABELS[selectedTicket.category]}</dd></div>
-                {#if selectedTicket.accountId}<div><dt>Account</dt><dd>{selectedTicket.linkedDevices?.length ? `Linked desktop: ${selectedTicket.linkedDevices.map((device) => device.name).join(', ')}` : 'Signed in, no desktop currently linked'}</dd></div>{:else}<div><dt>Account</dt><dd>{selectedTicket.category === 'abuse' && !selectedTicket.email ? 'Anonymous report' : 'Guest request'}</dd></div>{/if}
-                <div><dt>Created</dt><dd>{date(selectedTicket.createdAt)}</dd></div>
-                <div><dt>Updated</dt><dd>{date(selectedTicket.updatedAt)}</dd></div>
-                {#if selectedTicket.appVersion}<div><dt>App version</dt><dd>{selectedTicket.appVersion}</dd></div>{/if}
-                {#if selectedTicket.diagnosticCode}<div><dt>Diagnostic</dt><dd><code>{selectedTicket.diagnosticCode}</code></dd></div>{/if}
-                {#if selectedTicket.browserIntegration}<div><dt>Browser integration</dt><dd>{selectedTicket.browserIntegration}</dd></div>{/if}
-                {#if selectedTicket.requestId}<div><dt>Request ID</dt><dd><code>{selectedTicket.requestId}</code></dd></div>{/if}
-                {#if selectedTicket.firstResponseAt}<div><dt>First response</dt><dd>{date(selectedTicket.firstResponseAt)}</dd></div>{/if}
-                <div><dt>First response SLA</dt><dd class:overdue={selectedTicket.slaBreached}>{selectedTicket.firstResponseAt ? 'Met' : selectedTicket.slaBreached ? 'Overdue' : `Due ${date(selectedTicket.slaDueAt)}`}</dd></div>
-                {#if selectedTicket.queuePosition}<div><dt>Queue position</dt><dd>{selectedTicket.queuePosition}</dd></div>{/if}
-              </dl>
-              {#if projectProfile && billingConfigured && canUsers && selectedTicket.category === 'billing' && selectedTicket.accountId}
-                <BillingFacts accountId={selectedTicket.accountId} heading="Billing for this account" />
-              {/if}
-              {#if canSupport}
-                <div class="action-grid">
-                  <select aria-label="Ticket status" value={selectedTicket.status} onchange={(event) => setTicketStatus(event.currentTarget.value as TicketStatus)}>
-                    <option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option>
-                  </select>
-                  <select aria-label="Ticket priority" value={selectedTicket.priority} onchange={(event) => setTicketPriority(event.currentTarget.value as TicketPriority)}>
-                    <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
-                  </select>
-                  <select class="assign-select" value={selectedTicket.assignedAdminId || ''} onchange={(event) => setTicketAssignment(event.currentTarget.value)} disabled={assignWorking} aria-label="Assigned administrator">
-                    <option value="">Unassigned</option>
-                    {#each assignees as assignee (assignee.id)}
-                      <option value={assignee.id}>{assignee.email}</option>
-                    {/each}
-                  </select>
+            {#key selectedTicket.id}
+              <aside class="detail support-detail" aria-labelledby="ticket-subject">
+                <div class="detail-head">
+                  <button aria-label="Back to queue" onclick={returnToQueue}>Back to queue</button>
+                  <h2 tabindex="-1" use:focusField id="ticket-subject">{selectedTicket.subject}</h2>
                 </div>
-              {/if}
-              {#if selectedTicket.diagnosticReportCode}
-                <section class="ticket-report" aria-labelledby="ticket-report-title">
-                  <h3 id="ticket-report-title">Diagnostics report</h3>
-                  {#if !canReadDiagnostics}
-                    <p class="empty">A diagnostics report is linked, and your role cannot open it.</p>
-                  {:else if ticketReportFailed}
-                    <p class="empty">The diagnostics report could not be loaded.</p>
-                  {:else if ticketReport}
-                    <p class="report-tie">{reportTieSentence(ticketReport)}</p>
-                    {#if reportAccountMismatch(selectedTicket, ticketReport)}<p class="message error">{reportAccountMismatch(selectedTicket, ticketReport)}</p>{/if}
-                    <dl aria-label="Report details">
-                      <div><dt>Report code</dt><dd><code>{ticketReport.reportCode}</code></dd></div>
-                      <div><dt>App version</dt><dd>{ticketReport.appVersion}</dd></div>
-                      <div><dt>Platform</dt><dd>{reportPlatform(ticketReport)}</dd></div>
-                      {#if ticketReport.syncState}<div><dt>Sync state</dt><dd>{sentenceCase(ticketReport.syncState)}</dd></div>{/if}
-                      {#if ticketReport.droppedLines > 0}<div><dt>Log lines left out</dt><dd>{formatCount(ticketReport.droppedLines)}</dd></div>{/if}
-                      <div><dt>Sent</dt><dd>{date(ticketReport.createdAt)}</dd></div>
-                      <div><dt>Deleted after</dt><dd>{date(ticketReport.expiresAt)}</dd></div>
-                    </dl>
-                    {#if ticketReport.events.length === 0}
-                      <p class="empty">The report holds no events.</p>
-                    {:else}
-                      <h4 id="ticket-report-counts">Events by code</h4>
-                      <ul class="report-counts" aria-labelledby="ticket-report-counts">
-                        {#each reportCodeCounts(ticketReport.events) as [code, count] (code)}<li><code>{code}</code> <span>{formatCount(count)}</span></li>{/each}
-                      </ul>
-                      <h4 id="ticket-report-events">Events, newest first</h4>
-                      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-                      <ol class="report-events" aria-labelledby="ticket-report-events" tabindex="0">
-                        {#each reportEventsNewestFirst(ticketReport.events) as event, index (index)}
-                          <li data-level={event.level}><strong>{event.code}</strong><small><span>{event.operation}</span> · <span>{sentenceCase(event.level)}</span> · <span>{eventTime(event.timestamp)}</span> · <span>Session {event.session}</span>{#if event.crashSite}<span class="crash-site">Crash site {event.crashSite}</span>{/if}</small></li>
-                        {/each}
-                      </ol>
-                    {/if}
+                <dl class="ticket-byline">
+                  <div><dt class="sr-only">Requester</dt><dd><bdi>{requesterName(selectedTicket)}</bdi>{#if !selectedTicket.accountId && !selectedTicket.email}<small class="unverified">anonymous</small>{:else if !selectedTicket.accountId}<small class="unverified">not verified</small>{:else if !selectedTicket.email}<small class="unverified">no email</small>{/if}</dd></div>
+                  {#if !canSupport}
+                    <div><dt>Assigned to</dt><dd>{assigneeEmail(selectedTicket.assignedAdminId) || 'Unassigned'}</dd></div>
+                    <div><dt>Status</dt><dd>{sentenceCase(selectedTicket.status)}</dd></div>
+                    <div><dt>Priority</dt><dd>{sentenceCase(selectedTicket.priority)}</dd></div>
                   {/if}
-                </section>
-              {/if}
-              <h3>Conversation</h3>
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div class="thread" role="region" aria-label="Conversation messages" tabindex="0">
-                {#each selectedTicket.messages as message (message.id)}
-                  <article class="thread-message" data-role={message.authorRole}>
-                    <div class="message-meta"><strong>{message.authorRole === 'staff' ? message.adminEmail : requesterName(selectedTicket)}</strong><small>{date(message.createdAt)}{#if message.authorRole === 'staff' && message.emailDeliveryReason} · {deliveryReasonLabel(message.emailDeliveryReason)}{#if message.emailAttempts && (message.emailDeliveryReason === 'pending' || message.emailDeliveryReason === 'failed')} · {message.emailAttempts} attempt{message.emailAttempts === 1 ? '' : 's'}{/if}{#if message.emailNextAttemptAt && message.emailDeliveryReason === 'pending'} · retry {date(message.emailNextAttemptAt)}{/if}{/if}</small></div>
-                    <p>{message.body}</p>
-                  </article>
-                {/each}
-              </div>
-              {#if canSupport && selectedTicket.status !== 'closed'}
-                {#if !selectedTicket.email && !selectedTicket.accountId}
-                  <p class="empty">Anonymous report. No reporter email is on file, so no reply email can be sent. Use internal notes to record follow-up.</p>
-                {:else}
-                  <div class="reply-composer">
-                    {#if savedReplies.length > 0}
-                      <select aria-label="Insert a saved reply" onchange={(event) => { useSavedReply(event.currentTarget.value); event.currentTarget.value = '' }}>
-                        <option value="">Insert saved reply…</option>
-                        {#each savedReplies as saved (saved.id)}<option value={saved.id}>{saved.title}</option>{/each}
-                      </select>
+                  {#if selectedTicket.category === 'abuse' && !selectedTicket.abuseDecisionOutcome}
+                    <div><dt class="sr-only">Review</dt><dd>{selectedTicket.status === 'closed' ? 'Closed without a decision' : 'Awaiting decision'}</dd></div>
+                  {/if}
+                </dl>
+                {#if canSupport}
+                  <div class="action-grid">
+                    <select disabled={draft.posting} aria-label="Ticket status" value={selectedTicket.status} onchange={(event) => setTicketStatus(event.currentTarget.value as TicketStatus)}>
+                      <option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option>
+                    </select>
+                    <select disabled={draft.posting} aria-label="Ticket priority" value={selectedTicket.priority} onchange={(event) => setTicketPriority(event.currentTarget.value as TicketPriority)}>
+                      <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
+                    </select>
+                    <select class="assign-select" value={selectedTicket.assignedAdminId || ''} onchange={(event) => setTicketAssignment(event.currentTarget.value)} disabled={draft.posting} aria-label="Assigned administrator">
+                      <option value="">Unassigned</option>
+                      {#if selectedTicket.assignedAdminId && !assignees.some((person) => person.id === selectedTicket?.assignedAdminId)}
+                        <option value={selectedTicket.assignedAdminId}>{selectedTicket.assignedAdminId}</option>
+                      {/if}
+                      {#each assignees as assignee (assignee.id)}
+                        <option value={assignee.id}>{assignee.email}</option>
+                      {/each}
+                    </select>
+                  </div>
+                {/if}
+                <details class="ticket-info">
+                  <summary>Ticket details</summary>
+                  <dl>
+                    <div><dt>Category</dt><dd>{TICKET_CATEGORY_LABELS[selectedTicket.category]}</dd></div>
+                    {#if selectedTicket.accountId}<div><dt>Account</dt><dd>{selectedTicket.linkedDevices?.length ? `Linked desktop: ${selectedTicket.linkedDevices.map((device) => device.name).join(', ')}` : 'Signed in, no desktop currently linked'}</dd></div>{:else}<div><dt>Account</dt><dd>{selectedTicket.category === 'abuse' && !selectedTicket.email ? 'Anonymous report' : 'Guest request'}</dd></div>{/if}
+                    <div><dt>Created</dt><dd>{date(selectedTicket.createdAt)}</dd></div>
+                    <div><dt>Updated</dt><dd>{date(selectedTicket.updatedAt)}</dd></div>
+                    {#if selectedTicket.appVersion}<div><dt>App version</dt><dd>{selectedTicket.appVersion}</dd></div>{/if}
+                    {#if selectedTicket.diagnosticCode}<div><dt>Diagnostic</dt><dd><code>{selectedTicket.diagnosticCode}</code></dd></div>{/if}
+                    {#if selectedTicket.browserIntegration}<div><dt>Browser integration</dt><dd>{selectedTicket.browserIntegration}</dd></div>{/if}
+                    {#if selectedTicket.requestId}<div><dt>Request ID</dt><dd><code>{selectedTicket.requestId}</code></dd></div>{/if}
+                    {#if selectedTicket.firstResponseAt}<div><dt>First response</dt><dd>{date(selectedTicket.firstResponseAt)}</dd></div>{/if}
+                    <div><dt>First reply target</dt><dd class:overdue={selectedTicket.slaBreached}>{firstReplyLabel(selectedTicket)}</dd></div>
+                    {#if selectedTicket.queuePosition}<div><dt>Active queue position</dt><dd>{selectedTicket.queuePosition}</dd></div>{/if}
+                    {#if ticketMail}
+                      <div><dt>Receipt emails</dt><dd>{ticketMail.deliveryConfigured ? 'On' : 'Off'}</dd></div>
+                      <div><dt>Staff alerts</dt><dd>{ticketMail.staffNotifyConfigured && ticketMail.deliveryConfigured ? 'On' : 'Off'}</dd></div>
                     {/if}
-                    <textarea aria-label="Reply to user" bind:value={replyBody} placeholder="Reply to the user. Do not include passwords, codes, or vault data." maxlength="8000"></textarea>
-                    {#if !selectedTicket.accountId}<p class="reply-boundary">Account changes are made only through the person's own signed-in account or a confirmation sent to the address on file.</p>{/if}
-                    <div class="reply-actions">
-                      <span class="field-help">Visible in the signed-in support portal. An email is queued only when the account opted in to support replies.</span>
-                      <button class="primary" onclick={sendReply} disabled={busy || !replyBody.trim()}>Post reply</button>
-                    </div>
-                  </div>
+                  </dl>
+                </details>
+                {#if projectProfile && billingConfigured && canUsers && selectedTicket.category === 'billing' && selectedTicket.accountId}
+                  <BillingFacts accountId={selectedTicket.accountId} heading="Billing for this account" />
                 {/if}
-              {/if}
-              {#if selectedTicket.category === 'abuse' && (selectedTicket.abuseDecisionOutcome || (canSupport && selectedTicket.status !== 'closed'))}
-                <h3>Abuse decision</h3>
-                {#if selectedTicket.abuseDecisionOutcome}
-                  <p class="empty">Decision recorded: {ABUSE_DECISION_OUTCOME_LABELS[selectedTicket.abuseDecisionOutcome] ?? selectedTicket.abuseDecisionOutcome}{#if selectedTicket.abuseDecidedAt} · {date(selectedTicket.abuseDecidedAt)}{/if}.</p>
-                {:else if canSupport && selectedTicket.status !== 'closed'}
-                  <div class="reply-composer">
-                    <label>Outcome<select aria-label="Abuse decision outcome" bind:value={decisionOutcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                    <textarea aria-label="Decision explanation" bind:value={decisionSummary} placeholder="Explain the decision in 10 to 2,000 characters. Do not include another user's private data." maxlength="2000"></textarea>
-                    <div class="reply-actions">
-                      <span class="field-help">{selectedTicket.email ? 'Emails the reporter this decision with redress options under DSA Article 16(5).' : selectedTicket.accountId ? 'No email is on file. Records the decision on the ticket without sending an email.' : 'Anonymous report. Records the decision on the ticket without sending an email.'}</span>
-                      <button class="primary" onclick={sendAbuseDecision} disabled={busy || !decisionOutcome || decisionSummary.trim().length < 10}>{selectedTicket.email ? 'Send decision' : 'Record decision'}</button>
-                    </div>
-                  </div>
+                {#if selectedTicket.diagnosticReportCode}
+                  <section class="ticket-report" aria-labelledby="ticket-report-title">
+                    <h3 id="ticket-report-title">Diagnostics report</h3>
+                    {#if !canReadDiagnostics}
+                      <p class="empty">A diagnostics report is linked, and your role cannot open it.</p>
+                    {:else if ticketReportFailed}
+                      <p class="empty">The diagnostics report could not be loaded.</p>
+                    {:else if ticketReport}
+                      <p class="report-tie">{reportTieSentence(ticketReport)}</p>
+                      {#if reportAccountMismatch(selectedTicket, ticketReport)}<p class="message error">{reportAccountMismatch(selectedTicket, ticketReport)}</p>{/if}
+                      <details>
+                        <summary>Report details</summary>
+                        <dl aria-label="Report details">
+                          <div><dt>Report code</dt><dd><code>{ticketReport.reportCode}</code></dd></div>
+                          <div><dt>App version</dt><dd>{ticketReport.appVersion}</dd></div>
+                          <div><dt>Platform</dt><dd>{reportPlatform(ticketReport)}</dd></div>
+                          {#if ticketReport.syncState}<div><dt>Sync state</dt><dd>{sentenceCase(ticketReport.syncState)}</dd></div>{/if}
+                          {#if ticketReport.droppedLines > 0}<div><dt>Log lines left out</dt><dd>{formatCount(ticketReport.droppedLines)}</dd></div>{/if}
+                          <div><dt>Sent</dt><dd>{date(ticketReport.createdAt)}</dd></div>
+                          <div><dt>Deleted after</dt><dd>{date(ticketReport.expiresAt)}</dd></div>
+                        </dl>
+                        {#if ticketReport.events.length === 0}
+                          <p class="empty">The report holds no events.</p>
+                        {:else}
+                          <h4 id="ticket-report-counts">Events by code</h4>
+                          <ul class="report-counts" aria-labelledby="ticket-report-counts">
+                            {#each reportCodeCounts(ticketReport.events) as [code, count] (code)}<li><code>{code}</code> <span>{formatCount(count)}</span></li>{/each}
+                          </ul>
+                          <h4 id="ticket-report-events">Events, newest first</h4>
+                          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                          <ol class="report-events" aria-labelledby="ticket-report-events" tabindex="0">
+                            {#each reportEventsNewestFirst(ticketReport.events) as event, index (index)}
+                              <li data-level={event.level}><strong>{event.code}</strong><small><span>{event.operation}</span> · <span>{sentenceCase(event.level)}</span> · <span>{eventTime(event.timestamp)}</span> · <span>Session {event.session}</span>{#if event.crashSite}<span class="crash-site">Crash site {event.crashSite}</span>{/if}</small></li>
+                            {/each}
+                          </ol>
+                        {/if}
+                      </details>
+                    {/if}
+                  </section>
                 {/if}
-              {/if}
-              <h3>Internal notes</h3>
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div class="thread" role="region" aria-label="Internal notes list" tabindex="0">
-                {#each selectedTicket.notes as note (note.id)}
-                  <article class="thread-message note">
-                    <div class="message-meta"><strong>{note.adminEmail}</strong><small>{date(note.createdAt)}</small></div>
-                    <p>{note.body}</p>
-                  </article>
-                {/each}
-                {#if selectedTicket.notes.length === 0}<p class="empty">No internal notes.</p>{/if}
-              </div>
-              {#if canSupport}
-                <div class="reply-composer">
-                  <textarea aria-label="Internal note" bind:value={noteBody} placeholder="Internal note, visible only to staff." maxlength="4000"></textarea>
-                  <div class="reply-actions"><button class="primary" onclick={saveNote} disabled={busy || !noteBody.trim()}>Add note</button></div>
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                <div class="thread" use:followConversation={selectedTicket.messages.at(-1)?.id} role="region" aria-label="Conversation messages" tabindex="0">
+                  {#each selectedTicket.messages as message (message.id)}
+                    <article class="thread-message" data-role={message.authorRole}>
+                      <div class="message-meta">
+                        <div>
+                          <strong>{message.authorRole === 'staff' ? 'Staff' : selectedTicket.accountId ? 'Customer' : 'Guest'}</strong>
+                          {#if message.authorRole === 'staff'}<bdi>{message.adminEmail}</bdi>{/if}
+                        </div>
+                        <small>
+                          {date(message.createdAt)}
+                          {#if message.authorRole === 'staff' && message.emailDeliveryReason}
+                            · {deliveryReasonLabel(message.emailDeliveryReason)}
+                            {#if message.emailAttempts && (message.emailDeliveryReason === 'pending' || message.emailDeliveryReason === 'failed')}
+                              · {plural(message.emailAttempts, 'attempt', 'attempts')}
+                            {/if}
+                            {#if message.emailNextAttemptAt && message.emailDeliveryReason === 'pending'}
+                              · retry {date(message.emailNextAttemptAt)}
+                            {/if}
+                          {/if}
+                        </small>
+                      </div>
+                      <p>{message.body}</p>
+                    </article>
+                  {/each}
                 </div>
-              {/if}
-            </aside>
+                {#if canSupport && selectedTicket.status !== 'closed'}
+                  {#if !selectedTicket.email && !selectedTicket.accountId}
+                    <p class="empty">No contact address. Use internal notes.</p>
+                  {:else}
+                    <div class="reply-composer">
+                      {#if savedReplies.length > 0}
+                        <select disabled={draft.posting} aria-label="Insert a saved reply" onchange={(event) => { useSavedReply(event.currentTarget.value); event.currentTarget.value = '' }}>
+                          <option value="">Insert saved reply…</option>
+                          {#each savedReplies as saved (saved.id)}<option value={saved.id}>{saved.title}</option>{/each}
+                        </select>
+                      {/if}
+                      {#if replyTooLong}<p class="message error" role="alert">This saved reply would exceed 8,000 characters.</p>{/if}
+                      <textarea aria-label="Reply to user" bind:this={replyEditor} oninput={() => { replyTooLong = false }} disabled={draft.posting} bind:value={draft.reply} placeholder="Leave out passwords, codes and vault data." maxlength="8000"></textarea>
+                      {#if !selectedTicket.accountId}<p class="reply-boundary">Confirm account changes through sign-in or the address on file.</p>{/if}
+                      <div class="reply-actions">
+                        <span class="field-help">
+                          {#if selectedTicket.accountId}
+                            Visible in their account.
+                          {:else if ticketMail && !ticketMail.deliveryConfigured}
+                            Email is off. No guest link will be sent.
+                          {:else}
+                            Guests get a link by email if delivery succeeds.
+                          {/if}
+                        </span>
+                        <button class="primary" onclick={() => postToTicket('reply')} disabled={draft.posting || !draft.reply.trim()}>Post reply</button>
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
+                {#if selectedTicket.category === 'abuse' && (selectedTicket.abuseDecisionOutcome || (canSupport && selectedTicket.status !== 'closed'))}
+                  <h3>Abuse decision</h3>
+                  {#if selectedTicket.abuseDecisionOutcome}
+                    <p class="empty">Decision recorded: {ABUSE_DECISION_OUTCOME_LABELS[selectedTicket.abuseDecisionOutcome] ?? selectedTicket.abuseDecisionOutcome}{#if selectedTicket.abuseDecidedAt} · {date(selectedTicket.abuseDecidedAt)}{/if}.</p>
+                  {:else if canSupport && selectedTicket.status !== 'closed'}
+                    <div class="reply-composer">
+                      <label>Outcome<select aria-label="Abuse decision outcome" disabled={draft.posting} bind:value={draft.outcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                      <textarea aria-label="Decision explanation" disabled={draft.posting} bind:value={draft.summary} placeholder="Explain why without sharing private data." minlength="10" maxlength="2000"></textarea>
+                      <div class="reply-actions">
+                        <span class="field-help">{selectedTicket.email ? 'Includes appeal options.' : 'No email will be sent.'}</span>
+                        <button class:primary={!selectedTicket.email && !selectedTicket.accountId} onclick={() => postToTicket('decision')} disabled={draft.posting || !draft.outcome || draft.summary.trim().length < 10}>{selectedTicket.email ? 'Send decision' : 'Record decision'}</button>
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
+                <details class="staff-notes">
+                  <summary>Internal notes{#if selectedTicket.notes.length} · {selectedTicket.notes.length}{/if}</summary>
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <div class="thread" role="region" aria-label="Internal notes list" tabindex="0">
+                    {#each selectedTicket.notes as note (note.id)}
+                      <article class="thread-message note">
+                        <div class="message-meta"><strong>{note.adminEmail}</strong><small>{date(note.createdAt)}</small></div>
+                        <p>{note.body}</p>
+                      </article>
+                    {/each}
+                    {#if selectedTicket.notes.length === 0 && !canSupport}<p class="empty">No notes yet.</p>{/if}
+                  </div>
+                  {#if canSupport}
+                    <div class="reply-composer">
+                      <textarea aria-label="Internal note" disabled={draft.posting} bind:value={draft.note} placeholder="Staff only." maxlength="4000"></textarea>
+                      <div class="reply-actions"><button onclick={() => postToTicket('notes')} disabled={draft.posting || !draft.note.trim()}>Add note</button></div>
+                    </div>
+                  {/if}
+                </details>
+              </aside>
+            {/key}
           {/if}
         </div>
       {:else if page === 'users'}
         <form class="toolbar" onsubmit={findUser}><input class="search" type="search" aria-label="Find a user" placeholder="Username, full email address or account id" autocomplete="off" bind:value={userQuery} /><button class="primary" type="submit" disabled={!userQuery.trim()}>Find</button></form>
         {#if lookupState === 'done' && users.length === 0}<p class="empty">No account has that username, email address or id.</p>{/if}
-        <div class="split-view">{#if users.length}<section class="table-panel"><table><thead><tr><th>Account</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead><tbody>{#each users as user (user.id)}<tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => event.key === 'Enter' && inspectUser(user.id)}><td><strong>{accountName(user)}</strong><small>{user.username ? user.email || 'No recovery email' : user.emailVerified ? 'Verified' : 'Unverified'}</small></td><td>{user.betaAccess ? user.ready ? 'Eligible' : 'Pending verification' : 'Not granted'}</td><td>{user.sessionCount}</td><td>{user.deviceCount}</td><td>{user.suspendedAt ? 'Suspended' : 'Active'}</td></tr>{/each}</tbody></table></section>{/if}
+        <div class="split-view user-results">
+          {#if users.length}
+            <section class="table-panel">
+              <table>
+                <thead><tr><th>Account</th><th>Beta</th><th>Sessions</th><th>Devices</th><th>Status</th></tr></thead>
+                <tbody>
+                  {#each users as user (user.id)}
+                    <tr tabindex="0" onclick={() => inspectUser(user.id)} onkeydown={(event) => activateRow(event, () => inspectUser(user.id))}>
+                      <td><strong>{accountName(user)}</strong><small>{user.username ? user.email || 'No recovery email' : user.emailVerified ? 'Verified' : 'Unverified'}</small></td>
+                      <td><span aria-hidden="true">Beta</span>{user.betaAccess ? user.ready ? 'Eligible' : 'Pending verification' : 'Not granted'}</td>
+                      <td><span aria-hidden="true">Sessions</span>{user.sessionCount}</td>
+                      <td><span aria-hidden="true">Devices</span>{user.deviceCount}</td>
+                      <td>{user.suspendedAt ? 'Suspended' : 'Active'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </section>
+          {/if}
           {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{accountName(selectedUser)}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div>{#if selectedUser.username}<div><dt>Username</dt><dd>{selectedUser.username}</dd></div><div><dt>Recovery email</dt><dd>{selectedUser.email ? `${selectedUser.email}${selectedUser.emailVerified ? '' : ', not confirmed'}` : 'None'}</dd></div>{:else}<div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div>{/if}</dl>
             {#if selectedUser.betaAccess && !selectedUser.ready}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
             {#if canEditUsers}<div class="action-grid"><button onclick={() => userAction('beta', selectedUser!.betaAccess ? 'DELETE' : 'POST')} disabled={busy}>{selectedUser.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => { cancelPending(); pending = 'user-sessions' }} disabled={busy || pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => { cancelPending(); pending = 'user-warn' }} disabled={busy || pending === 'user-warn'}>Warn</button>{#if selectedUser.mailbox}{#if selectedUser.mailbox.outboundEnabled}<button onclick={openPauseMail} disabled={busy || pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else}<button onclick={() => { cancelPending(); pending = 'user-resume-mail' }} disabled={busy || pending === 'user-resume-mail'}>Resume outgoing mail</button>{/if}{/if}<button onclick={toggleUserSuspension} disabled={busy || pending === 'user-suspend'}>{selectedUser.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if me.role === 'super'}<button class="danger" onclick={() => { cancelPending(); pending = 'user-delete' }} disabled={busy || pending === 'user-delete'}>Delete account</button>{/if}</div>
@@ -1146,10 +1471,10 @@
               {/if}
             {/each}{:else}<p class="empty">No connected devices.</p>{/if}
           </aside>{/if}
+          {#if canEditUsers}<section class="panel invite-user"><h2>Invite someone</h2><div class="toolbar"><select aria-label="Invite link lasts" bind:value={signUpInviteHours}><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select><button onclick={createSignUpInvite} disabled={busy}>Create invite link</button></div>{#if signUpInvite}<label>One-time sign-up link<input value={signUpInvite.inviteUrl} readonly onfocus={(event) => event.currentTarget.select()} /></label><p class="invite-note">Works once, until {date(signUpInvite.expiresAt)}. It is not shown again.</p>{/if}</section>{/if}
         </div>
-        {#if canEditUsers}<section class="panel"><h2>Invite someone</h2><div class="toolbar"><select aria-label="Invite link lasts" bind:value={signUpInviteHours}><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select><button onclick={createSignUpInvite} disabled={busy}>Create invite link</button></div>{#if signUpInvite}<label>One-time sign-up link<input value={signUpInvite.inviteUrl} readonly onfocus={(event) => event.currentTarget.select()} /></label><p class="invite-note">Works once, until {date(signUpInvite.expiresAt)}. It is not shown again.</p>{/if}</section>{/if}
       {:else if page === 'flags'}
-        <section class="panel"><h2>Runtime feature flags</h2><p>Changes take effect without a deployment and are written to the audit log.</p>
+        <section class="panel"><p>Changes apply immediately and appear in the audit log.</p>
           {#each flags as flag (flag.key)}
             <div class="setting-row">
               <div><strong>{flagCopy(flag.key).label}</strong>{#if flagCopy(flag.key).effect}<small>{flagCopy(flag.key).effect}</small>{/if}<small>Updated {date(flag.updatedAt)}</small></div>
@@ -1165,13 +1490,13 @@
           {/each}
         </section>
       {:else if page === 'plans'}
-        <div class="form-grid">{#each plans as plan (plan.id)}<section class="panel form-card"><h2>{plan.name}</h2><label>Name<input bind:value={plan.name} disabled={!canEditPlans} /></label><div class="two"><label>Price<input bind:value={plan.price} disabled={!canEditPlans} /></label><label>Annual price<input bind:value={plan.annualPrice} placeholder="Optional" disabled={!canEditPlans} /></label></div><label>Billing<select bind:value={plan.billing} disabled={!canEditPlans}><option value="none">None</option><option value="one_time">One time</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label><label>Description<textarea bind:value={plan.description} disabled={!canEditPlans}></textarea></label><label class="check"><input type="checkbox" bind:checked={plan.available} disabled={!canEditPlans} /> Available</label>{#if canEditPlans}<button class="primary" onclick={() => savePlan(plan)}>Save plan</button>{/if}</section>{/each}</div>
+        <div class="form-grid">{#each plans as plan (plan.id)}<section class="panel form-card"><h2>{plan.name}</h2><label>Name<input bind:value={plan.name} disabled={!canEditPlans} /></label><div class="two"><label>Price<input bind:value={plan.price} disabled={!canEditPlans} /></label><label>Annual price<input bind:value={plan.annualPrice} placeholder="Optional" disabled={!canEditPlans} /></label></div><label>Billing<select bind:value={plan.billing} disabled={!canEditPlans}><option value="none">None</option><option value="one_time">One time</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label><label>Description<textarea bind:value={plan.description} disabled={!canEditPlans}></textarea></label><label class="check"><input type="checkbox" bind:checked={plan.available} disabled={!canEditPlans} /> Available</label>{#if canEditPlans}<button onclick={() => savePlan(plan)}>Save plan</button>{/if}</section>{/each}</div>
       {:else if page === 'releases'}
         <ReleaseWorkspace {releases} canManage={canManageReleases} onCommand={releaseCommand} />
         <ExtensionStoresWorkspace {publications} canManage={canManageReleases} onTransition={extensionTransition} onAccept={extensionAccept} chrome={chromeListing} canShow={canEditFlags} onSetVisible={setExtensionVisible} />
       {:else if page === 'admins'}
-        {#if canEditAdmins}<section class="panel"><h2>Invite an administrator</h2><div class="toolbar"><input type="email" placeholder="name@example.com" bind:value={inviteEmail} /><select aria-label="Role for the new administrator" bind:value={inviteRole}>{#each roles as role (role)}<option value={role}>{roleLabel(role)}</option>{/each}</select><button class="primary" onclick={inviteAdmin} disabled={!inviteEmail}>Create setup link</button></div>{#if inviteURL}<label>One-time setup link<input value={inviteURL} readonly onfocus={(event) => event.currentTarget.select()} /></label>{/if}</section>{/if}
-        <section class="panel"><h2>Administrators</h2>
+        {#if canEditAdmins}<section class="panel"><h2>Invite an administrator</h2><div class="toolbar"><input type="email" aria-label="Administrator email" placeholder="name@example.com" bind:value={inviteEmail} /><select aria-label="Role for the new administrator" bind:value={inviteRole}>{#each roles as role (role)}<option value={role}>{roleLabel(role)}</option>{/each}</select><button class="primary" onclick={inviteAdmin} disabled={!inviteEmail}>Create setup link</button></div>{#if inviteURL}<label>One-time setup link<input value={inviteURL} readonly onfocus={(event) => event.currentTarget.select()} /></label>{/if}</section>{/if}
+        <section class="panel" aria-label="Administrator accounts">
           {#each admins as admin (admin.id)}
             <div class="setting-row"><div><strong>{admin.email}</strong><small>{admin.mfaVerified ? 'MFA verified' : 'Setup pending'} · last sign-in {date(admin.lastLoginAt)}</small></div><select aria-label={`Role for ${admin.email}`} value={stagedRole?.id === admin.id ? stagedRole.role : admin.role} onchange={(event) => stageRole(admin, event.currentTarget.value as Role)} disabled={!canEditAdmins || confirmBusy}>{#each roles as role (role)}<option value={role}>{roleLabel(role)}</option>{/each}</select>{#if canEditAdmins}<button onclick={() => updateAdmin(admin, admin.role, !admin.suspended)} disabled={admin.id === me.id || confirmBusy}>{admin.suspended ? 'Unsuspend' : 'Suspend'}</button><button class="danger" onclick={() => { pending = `admin-delete:${admin.id}` }} disabled={admin.id === me.id || confirmBusy || pending === `admin-delete:${admin.id}`}>Delete</button>{/if}</div>
             {#if stagedRole?.id === admin.id}
@@ -1182,7 +1507,7 @@
           {/each}
         </section>
       {:else if page === 'audit'}
-        <section class="panel audit-filters"><div><label>Action<input placeholder="user.suspend" bind:value={auditAction} /></label>{#if canAuditAll}<label>Admin ID<input placeholder="Optional" bind:value={auditAdmin} /></label>{/if}<label>From<input type="datetime-local" bind:value={auditFrom} /></label><label>To<input type="datetime-local" bind:value={auditTo} /></label></div><div class="toolbar"><button onclick={loadAudit}>Apply filters</button>{#if canAuditAll}<button onclick={exportAudit}>Export CSV</button>{/if}<span>{audit.length} results on this page</span></div></section><section class="table-panel"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th></tr></thead><tbody>{#each audit as entry (entry.id)}<tr><td>{date(entry.createdAt)}</td><td>{auditActor(entry)}</td><td><code>{entry.action}</code></td><td>{entry.targetType} {entry.targetId || ''}</td></tr>{/each}</tbody></table></section>
+        <section class="panel audit-filters"><div><label>Action<input placeholder="user.suspend" bind:value={auditAction} /></label>{#if canAuditAll}<label>Admin ID<input placeholder="Optional" bind:value={auditAdmin} /></label>{/if}<label>From<input type="datetime-local" bind:value={auditFrom} /></label><label>To<input type="datetime-local" bind:value={auditTo} /></label></div><div class="toolbar"><button class="primary" onclick={loadAudit}>Apply filters</button>{#if canAuditAll}<button onclick={exportAudit}>Export CSV</button>{/if}<span>{plural(audit.length, 'result', 'results')} on this page</span></div></section><section class="table-panel"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th></tr></thead><tbody>{#each audit as entry (entry.id)}<tr><td>{date(entry.createdAt)}</td><td>{auditActor(entry)}</td><td><code>{entry.action}</code></td><td>{entry.targetType} {entry.targetId || ''}</td></tr>{/each}</tbody></table></section>
       {:else if page === 'system'}
         <SystemWorkspace snapshot={system} mail={systemMail} failure={systemFailure} />
       {/if}

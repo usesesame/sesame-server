@@ -5,25 +5,47 @@ import (
 	"database/sql"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
 )
 
-func (s *Store) Overview(ctx context.Context) (Overview, error) {
+func CanViewAdministrators(role Role) bool {
+	return Allowed(role, PermissionAdminsManage) || role == RoleReadonly
+}
+
+func (s *Store) Overview(ctx context.Context, role Role) (Overview, error) {
 	var overview Overview
-	err := s.db.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM sesame_accounts),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE created_at >= NOW() - INTERVAL '7 days'),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE beta_access = TRUE),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE NOT ready),
-			(SELECT COUNT(*) FROM sesame_accounts WHERE suspended_at IS NOT NULL),
-			(SELECT COUNT(*) FROM sesame_admin_sessions WHERE expires_at > NOW()),
-			(SELECT COUNT(*) FROM sesame_support_requests WHERE `+notClosedTicketCondition+`),
-			(SELECT COUNT(*) FROM sesame_support_requests WHERE `+notClosedTicketCondition+` AND assigned_admin_id IS NULL),
-			(SELECT COUNT(*) FROM sesame_support_requests WHERE `+notClosedTicketCondition+` AND priority = 'urgent')
-	`).Scan(&overview.Users, &overview.NewUsersThisWeek, &overview.BetaUsers, &overview.UnverifiedUsers, &overview.SuspendedUsers, &overview.ActiveAdminSessions, &overview.OpenTickets, &overview.UnassignedTickets, &overview.UrgentTickets)
+	var groups []string
+	var fields []any
+	if Allowed(role, PermissionUsersRead) {
+		overview.AccountCounts = &AccountCounts{}
+		groups = append(groups, `(SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days'),
+			COUNT(*) FILTER (WHERE beta_access),
+			COUNT(*) FILTER (WHERE NOT ready),
+			COUNT(*) FILTER (WHERE suspended_at IS NOT NULL)
+			FROM sesame_accounts) AS users`)
+		fields = append(fields, &overview.Users, &overview.NewUsersThisWeek, &overview.BetaUsers, &overview.UnverifiedUsers, &overview.SuspendedUsers)
+	}
+	if Allowed(role, PermissionSupportRead) {
+		overview.TicketCounts = &TicketCounts{}
+		groups = append(groups, `(SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE assigned_admin_id IS NULL),
+			COUNT(*) FILTER (WHERE priority = 'urgent'),
+			COUNT(*) FILTER (WHERE `+pastFirstReplyDeadline+`)
+			FROM sesame_support_requests WHERE `+notClosedTicketCondition+`) AS tickets`)
+		fields = append(fields, &overview.OpenTickets, &overview.UnassignedTickets, &overview.UrgentTickets, &overview.OverdueTickets)
+	}
+	if CanViewAdministrators(role) {
+		groups = append(groups, `(SELECT COUNT(*) FROM sesame_admin_sessions WHERE expires_at > NOW()) AS sessions`)
+		fields = append(fields, &overview.ActiveAdminSessions)
+	}
+	if len(groups) == 0 {
+		return overview, nil
+	}
+	err := s.db.QueryRowContext(ctx, "SELECT * FROM "+strings.Join(groups, " CROSS JOIN ")).Scan(fields...)
 	return overview, err
 }
 
@@ -45,7 +67,10 @@ func HistoryStart(today time.Time) time.Time {
 	return start.AddDate(0, 0, -((int(start.Weekday()) + 6) % 7))
 }
 
-func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
+func (s *Store) ProjectNumbers(ctx context.Context, role Role) (ProjectNumbers, error) {
+	if !Allowed(role, PermissionUsersRead) {
+		return ProjectNumbers{}, ErrNotAllowed
+	}
 	numbers := ProjectNumbers{Platforms: []NamedCount{}, Versions: []NamedCount{}, Days: []DailyTotals{}}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -72,9 +97,13 @@ func (s *Store) ProjectNumbers(ctx context.Context) (ProjectNumbers, error) {
 		return ProjectNumbers{}, err
 	}
 	numbers.Platforms, numbers.Versions = groupDesktopCounts(platforms, knownPlatform), groupDesktopCounts(versions, knownVersion)
+	ticketColumn := "NULL::bigint"
+	if Allowed(role, PermissionSupportRead) {
+		ticketColumn = "new_tickets"
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT to_char(day, 'YYYY-MM-DD'), accounts, verified_accounts, new_accounts, web_active_30d,
-			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, new_tickets
+			desktops_linked, desktops_active_7d, sync_vaults, sync_licences, `+ticketColumn+`
 		FROM sesame_daily_totals
 		WHERE day >= $1::date
 		ORDER BY day

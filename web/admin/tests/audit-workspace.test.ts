@@ -82,6 +82,7 @@ test('scopes the audit log to the operator without full access', async () => {
   expect(await screen.findByText('user.suspend')).toBeTruthy()
   expect(api.request).toHaveBeenCalledWith('/v1/admin/audit/me?size=100')
   expect(screen.queryByLabelText('Admin ID')).toBeNull()
+  expect(screen.getByText('1 result on this page')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Export CSV' })).toBeNull()
 })
 

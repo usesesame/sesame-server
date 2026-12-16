@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, Overview } from '../src/lib/types'
@@ -88,12 +88,13 @@ test('lists what needs attention and opens the queue with that filter', async ()
     return {}
   })
   render(App)
-  expect(await screen.findByRole('heading', { name: 'Needs you' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: 'Support queue' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '1 urgent ticket' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /overdue tickets/ })).toBeNull()
   expect(screen.getByRole('button', { name: '5 unassigned tickets' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: '14 tickets not closed yet' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '14 active tickets' })).toBeTruthy()
   expect(screen.getByText('1,284')).toBeTruthy()
-  expect(screen.getByText('New this week')).toBeTruthy()
+  expect(screen.getByText('New · 7 days')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: '1 urgent ticket' }))
   expect(await screen.findByRole('heading', { name: 'Support' })).toBeTruthy()
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=not_closed&priority=urgent')
@@ -122,10 +123,10 @@ test('shows one message when the overview cannot be loaded', async () => {
   expect((await screen.findByRole('alert')).textContent).toBe('The overview is temporarily unavailable.')
   expect(screen.getAllByRole('alert')).toHaveLength(1)
   expect(screen.queryByText('Not available')).toBeNull()
-  expect(screen.queryByRole('heading', { name: 'Needs you' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Support queue' })).toBeNull()
 })
 
-test('each Needs you line opens the queue without closed tickets', async () => {
+test('each Support queue line opens the queue without closed tickets', async () => {
   api.request.mockImplementation(async (path: string) => {
     if (path === '/v1/admin/auth/me') return { admin }
     if (path === '/v1/admin/overview') return { overview: { ...overview, openTickets: 1, urgentTickets: 2, unassignedTickets: 3 } }
@@ -133,7 +134,7 @@ test('each Needs you line opens the queue without closed tickets', async () => {
     return {}
   })
   const cases: [string, string][] = [
-    ['1 ticket not closed yet', '/v1/admin/support?size=100&page=1&status=not_closed'],
+    ['1 active ticket', '/v1/admin/support?size=100&page=1&status=not_closed'],
     ['2 urgent tickets', '/v1/admin/support?size=100&page=1&status=not_closed&priority=urgent'],
     ['3 unassigned tickets', '/v1/admin/support?size=100&page=1&status=not_closed&assigned=unassigned'],
   ]
@@ -145,4 +146,39 @@ test('each Needs you line opens the queue without closed tickets', async () => {
     expect((screen.getByLabelText('Filter by status') as HTMLSelectElement).value).toBe('not_closed')
     view.unmount()
   }
+})
+
+test('opens only overdue tickets and clears the previous priority', async () => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin }
+    if (path === '/v1/admin/overview') return { overview: { ...overview, overdueTickets: 0 } }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [], total: 0 }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: '1 urgent ticket' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  await fireEvent.click(await screen.findByRole('button', { name: '0 overdue tickets' }))
+  expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=overdue')
+  expect((screen.getByLabelText('Filter by status') as HTMLSelectElement).value).toBe('overdue')
+  expect((screen.getByLabelText('Filter by priority') as HTMLSelectElement).value).toBe('')
+})
+
+test('discards a delayed overview error after sign out', async () => {
+  let rejectOverview!: (reason: Error) => void
+  const pending = new Promise((_, reject) => { rejectOverview = reject })
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin }
+    if (path === '/v1/admin/overview') return pending
+    return {}
+  })
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByRole('heading', { name: 'Admin sign in' })).toBeTruthy()
+  await act(async () => {
+    rejectOverview(new Error('Previous overview failed'))
+    await pending.catch(() => {})
+  })
+  expect(screen.queryByText('Previous overview failed')).toBeNull()
 })
