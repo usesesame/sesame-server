@@ -156,4 +156,5 @@ test('the account and public forms use the portal palette in system and explicit
   expect(palette).toContain('--surface: var(--portal-item)')
   expect(palette).toContain('--text-muted: var(--portal-muted)')
   expect(palette).toContain('--text: var(--portal-ink)')
+  expect(palette).toContain('--text-heading: var(--portal-ink)')
 })

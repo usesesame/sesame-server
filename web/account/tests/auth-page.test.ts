@@ -637,3 +637,14 @@ test('when the recovery email could not be sent, Later leaves without it', async
   expect(assign).toHaveBeenCalledWith('/account')
   expect(auth.requestRecoveryEmail).not.toHaveBeenCalled()
 })
+
+test('a blank first invitation still removes every invitation from history', async () => {
+  stubLocation('?invite=&invite=EXAMPLE')
+  const replaceState = vi.fn()
+  vi.stubGlobal('history', { state: null, replaceState })
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code')
+  expect(replaceState).toHaveBeenCalledWith(null, '', '/register')
+  expect(screen.queryByText('Invitation applied')).toBeNull()
+})

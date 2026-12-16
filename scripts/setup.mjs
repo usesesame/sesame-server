@@ -56,7 +56,7 @@ const adminOrigin = value('SESAME_ADMIN_ORIGIN', () => 'http://localhost:4174')
 const secureCookiesFor = (origin) => (origin.startsWith('https://') ? 'true' : 'false')
 const capabilitySigningKey = value('SESAME_CAPABILITY_SIGNING_KEY', secret)
 if (existing.has('SESAME_NAME_PEPPER') && localNamePepper(existing).length < 32) {
-  console.error('SESAME_NAME_PEPPER is incomplete. Restore the original value in deploy/compose/.env before running setup.')
+  console.error('SESAME_NAME_PEPPER must be a literal value of at least 32 characters. Restore the original value in deploy/compose/.env before running setup.')
   process.exit(1)
 }
 const settings = new Map([

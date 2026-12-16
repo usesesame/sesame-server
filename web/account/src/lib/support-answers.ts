@@ -103,7 +103,8 @@ export const HELP_ENTRIES: HelpEntry[] = [
     id: 'mobile-app',
     categories: ['general'],
     keywords: ['mobile app', 'android app', 'ios app', 'iphone app', 'phone app'],
-    title: 'There is no mobile app yet',
-    answer: 'Sesame is a desktop app for now.',
+    title: 'Sesame for Android',
+    answer: 'The Android app is in closed testing. You can download the desktop app for Windows or Linux.',
+    link: { label: 'Download Sesame', path: '/releases', site: true },
   },
 ]

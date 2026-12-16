@@ -84,6 +84,13 @@ test('desktop code help leads straight to Desktops for username accounts too', (
   expect(entry?.answer).not.toContain('verified email')
 })
 
-test.each(['account', 'billing'] as const)('%s guidance works for accounts without an email address', (topic) => {
-  expect(CATEGORY_GUIDANCE[topic].include.join(' ')).not.toMatch(/email address/i)
+test('account and billing guidance asks about the issue without requesting personal identifiers', () => {
+  expect(CATEGORY_GUIDANCE.account).toEqual({
+    include: ['What you need help with', 'Which page you were on', 'The exact message shown'],
+    placeholder: 'How can we help with your account?',
+  })
+  expect(CATEGORY_GUIDANCE.billing).toEqual({
+    include: ['What you tried to buy or activate', 'What the plan page shows'],
+    placeholder: 'What did you try to buy or activate?',
+  })
 })

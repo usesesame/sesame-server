@@ -58,7 +58,7 @@ export async function checkUsernameRegistration(stack, { binaries, legal, report
     assert.ok(created.json.recoveryCode)
     const bootstrap = await signup.call('GET', '/v1/account/bootstrap')
     assert.equal(bootstrap.status, 200)
-    assert.equal(bootstrap.json.account.username, username)
+    assert.ok(bootstrap.json.account.username === username, 'the account did not keep its chosen username')
     assert.equal(bootstrap.json.account.ready, true)
     assert.equal(bootstrap.json.security.recoveryCodeSet, true)
     assert.ok(!bootstrap.text.includes(created.json.recoveryCode))

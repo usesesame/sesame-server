@@ -107,7 +107,7 @@
 
   onMount(() => {
     if (isRegistering) {
-      if (linkedInvite) window.history.replaceState(window.history.state, '', `/register${nextQuery}`)
+      if (new URLSearchParams(window.location.search).has('invite')) window.history.replaceState(window.history.state, '', `/register${nextQuery}`)
       void loadRegistration()
       return
     }

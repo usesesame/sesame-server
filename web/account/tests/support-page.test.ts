@@ -355,3 +355,10 @@ test.each(['category=account', 'category=billing&intent=sync'])('a link with %s 
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(draft.message)
   expect(JSON.parse(sessionStorage.getItem('sesame-support-draft-v1')!)).toEqual(draft)
 })
+
+test('the mobile suggestion and common question agree on Android availability', async () => {
+  render(SupportPage, { account: null })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Is there an Android app?' } })
+  expect(screen.getByText('Is there a mobile app or browser extension?').closest('details')?.textContent).toContain('The Android app is in closed testing.')
+  expect(screen.getByRole('heading', { name: 'Sesame for Android' }).closest('article')?.textContent).toContain('The Android app is in closed testing.')
+})
