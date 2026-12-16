@@ -111,7 +111,7 @@ test('shows on-time and overdue first-response states', async () => {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   expect(await screen.findByText('On time')).toBeTruthy()
-  expect(screen.getByText('Overdue')).toBeTruthy()
+  expect(screen.getByText('Overdue', { selector: 'span' })).toBeTruthy()
   expect(screen.queryByText(/^Due /)).toBeNull()
 })
 
@@ -1067,4 +1067,31 @@ test('a saved note cannot turn a failed queue refresh into an empty queue', asyn
   expect(screen.getByText(other.subject)).toBeTruthy()
   expect(screen.queryByText('Queue refresh failed.')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Retry queue' })).toBeNull()
+})
+
+test.each(['pending', 'failed'])('Support can filter overdue tickets with a %s overview', async (state) => {
+  const overview = deferred()
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin: admin() }
+    if (path === '/v1/admin/overview') return overview.promise
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [], total: 0 }
+    return {}
+  })
+  render(App)
+  const support = await screen.findByRole('button', { name: 'Support' })
+  if (state === 'failed') {
+    overview.reject(new Error('Totals unavailable.'))
+    await screen.findByText('Totals unavailable.')
+  }
+  await fireEvent.click(support)
+  const status = await screen.findByLabelText('Filter by status') as HTMLSelectElement
+  expect(within(status).getByRole('option', { name: 'Overdue' })).toBeTruthy()
+  await fireEvent.change(status, { target: { value: 'overdue' } })
+  expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=overdue')
+  if (state === 'pending') {
+    overview.resolve({ overview: {} })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  expect(status.value).toBe('overdue')
+  expect(screen.queryByRole('alert')).toBeNull()
 })

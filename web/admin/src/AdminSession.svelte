@@ -1159,7 +1159,7 @@
         <div class="queue-tools">
           <div class="queue-search">
             <input id="ticket-search" type="search" aria-label="Search tickets" placeholder="Search tickets" bind:value={ticketQuery} oninput={onTicketSearch} />
-            <select aria-label="Filter by status" bind:value={ticketStatusFilter} onchange={filterTickets}><option value="">All statuses</option><option value="not_closed">Not closed</option>{#if typeof overview?.overdueTickets === 'number'}<option value="overdue">Overdue</option>{/if}<option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option></select>
+            <select aria-label="Filter by status" bind:value={ticketStatusFilter} onchange={filterTickets}><option value="">All statuses</option><option value="not_closed">Not closed</option>{#if canViewSupport}<option value="overdue">Overdue</option>{/if}<option value="open">Open</option><option value="in_progress">In progress</option><option value="waiting">Waiting</option><option value="closed">Closed</option></select>
             <button aria-expanded={filtersOpen} aria-controls="ticket-filters" onclick={() => { filtersOpen = !filtersOpen }}>
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
               Filters{#if filterCount} · {filterCount}{/if}
