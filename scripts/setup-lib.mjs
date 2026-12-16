@@ -3,6 +3,10 @@ import { chmodSync, closeSync, fsyncSync, openSync, renameSync, unlinkSync, writ
 
 const ASSIGNMENT = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/
 
+function envAssignment(line) {
+  return line.match(ASSIGNMENT) ?? line.match(/^\s*(?:export[ \t]+)?(SESAME_NAME_PEPPER)\s*[:=]\s*(.*)$/)
+}
+
 export function writeEnvFileAtomic(path, body, mode = 0o600) {
   const staging = `${path}.staging-${randomBytes(12).toString('hex')}`
   try {
@@ -27,7 +31,7 @@ export function writeEnvFileAtomic(path, body, mode = 0o600) {
 export function parseEnvText(text) {
   const values = new Map()
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    const match = line.match(ASSIGNMENT)
+    const match = envAssignment(line)
     if (match) values.set(match[1], match[2].trim())
   }
   return values
@@ -41,7 +45,7 @@ export function unmanagedEnvLines(text, managedNames) {
   const lines = []
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (line.trim() === '' || line.trimStart().startsWith('#')) continue
-    const match = line.match(ASSIGNMENT)
+    const match = envAssignment(line)
     if (match && managed.has(match[1])) continue
     lines.push(line)
   }
