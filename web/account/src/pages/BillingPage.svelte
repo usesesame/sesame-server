@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { newRequestPath } from '../lib/support'
   import { onDestroy } from 'svelte'
   import { ApiError } from '../lib/api'
   import type { Account, AuthState } from '../lib/auth'
@@ -248,7 +249,7 @@
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
-          <div class="button-row"><a class="button" href="/support/request">Ask support</a><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
+          <div class="button-row"><a class="button" href={newRequestPath('billing')}>Ask support</a><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
         {/if}
         {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}

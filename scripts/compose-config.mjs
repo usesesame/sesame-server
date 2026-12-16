@@ -10,6 +10,7 @@ const common = {
   SESAME_CAPABILITY_SIGNING_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
   SESAME_CAPABILITY_PUBLIC_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
   SESAME_ADMIN_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  SESAME_NAME_PEPPER: 'sesame-config-only-name-0123456789',
   SESAME_ADMIN_IP_PEPPER: 'sesame-config-only-pepper-0123456789',
   SESAME_ACCOUNT_ORIGIN: 'https://account.test.invalid',
   SESAME_ADMIN_ORIGIN: 'https://admin.test.invalid',
@@ -36,6 +37,17 @@ const projectValues = { ...productionValues, SESAME_DEPLOYMENT_PROFILE: 'project
 const productionProject = check('deploy/compose/compose.prod.yaml', projectValues)
 const candidateProject = check('deploy/compose/compose.candidate-check.yaml', projectValues)
 const developmentTLS = check('deploy/compose/compose.yaml', { ...common, SESAME_SESSION_SECURE: 'true', SESAME_ADMIN_SESSION_SECURE: 'true' })
+
+for (const stack of [development, developmentWithOverride, production]) {
+  if (stack.services.api.environment.SESAME_NAME_PEPPER !== common.SESAME_NAME_PEPPER) {
+    throw new Error('The API must receive SESAME_NAME_PEPPER for username registration.')
+  }
+  for (const [name, service] of Object.entries(stack.services)) {
+    if ((name !== 'api' && service.environment?.SESAME_NAME_PEPPER) || service.build?.args?.SESAME_NAME_PEPPER) {
+      throw new Error('Only the running API may receive SESAME_NAME_PEPPER.')
+    }
+  }
+}
 
 // `npm run dev` runs the API natively, so the override must publish the database.
 const developmentDatabasePorts = developmentWithOverride.services.db?.ports ?? []

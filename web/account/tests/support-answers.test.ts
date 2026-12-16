@@ -76,3 +76,14 @@ test('the Sync answer separates Sync you run yourself from Sesame Sync, which is
   expect(entry?.link).toEqual({ label: 'Read the roadmap', path: '/roadmap#sync', site: true })
   expect(entry?.answer).not.toMatch(/review|has to pass/i)
 })
+
+test('desktop code help leads straight to Desktops for username accounts too', () => {
+  const entry = HELP_ENTRIES.find((item) => item.id === 'desktop-link-code')
+  expect(entry?.link?.path).toBe('/account/desktops')
+  expect(entry?.answer).toContain('Settings, then Account')
+  expect(entry?.answer).not.toContain('verified email')
+})
+
+test.each(['account', 'billing'] as const)('%s guidance works for accounts without an email address', (topic) => {
+  expect(CATEGORY_GUIDANCE[topic].include.join(' ')).not.toMatch(/email address/i)
+})

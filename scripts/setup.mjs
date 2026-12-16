@@ -17,7 +17,7 @@ import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseEnvText, renderEnvFile, unmanagedEnvLines, writeEnvFileAtomic } from './setup-lib.mjs'
+import { localNamePepper, parseEnvText, renderEnvFile, unmanagedEnvLines, writeEnvFileAtomic } from './setup-lib.mjs'
 
 const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const composeDirectory = resolve(serverRoot, 'deploy', 'compose')
@@ -55,6 +55,10 @@ const accountOrigin = value('SESAME_ACCOUNT_ORIGIN', () => 'http://localhost:417
 const adminOrigin = value('SESAME_ADMIN_ORIGIN', () => 'http://localhost:4174')
 const secureCookiesFor = (origin) => (origin.startsWith('https://') ? 'true' : 'false')
 const capabilitySigningKey = value('SESAME_CAPABILITY_SIGNING_KEY', secret)
+if (existing.has('SESAME_NAME_PEPPER') && localNamePepper(existing).length < 32) {
+  console.error('SESAME_NAME_PEPPER is incomplete. Restore the original value in deploy/compose/.env before running setup.')
+  process.exit(1)
+}
 const settings = new Map([
   ['SESAME_DATABASE_PASSWORD', value('SESAME_DATABASE_PASSWORD', secret)],
   ['SESAME_DATABASE_OWNER_PASSWORD', value('SESAME_DATABASE_OWNER_PASSWORD', secret)],
@@ -63,6 +67,7 @@ const settings = new Map([
   ['SESAME_CAPABILITY_SIGNING_KEY', capabilitySigningKey],
   ['SESAME_ADMIN_ENCRYPTION_KEY', value('SESAME_ADMIN_ENCRYPTION_KEY', secret)],
   ['SESAME_ADMIN_IP_PEPPER', value('SESAME_ADMIN_IP_PEPPER', secret)],
+  ['SESAME_NAME_PEPPER', value('SESAME_NAME_PEPPER', secret)],
   ['SESAME_ACCOUNT_ORIGIN', accountOrigin],
   ['SESAME_ADMIN_ORIGIN', adminOrigin],
   ['SESAME_SESSION_SECURE', value('SESAME_SESSION_SECURE', () => secureCookiesFor(accountOrigin))],

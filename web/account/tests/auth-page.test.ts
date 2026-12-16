@@ -119,7 +119,7 @@ test('a suspended account sees its statement as plain text and stays on the page
   expect(screen.getByText('Account suspended for spam')).toBeTruthy()
   const body = screen.getByText('Facts: <b>bulk mail</b> sent on 2026-12-01.')
   expect(body.querySelector('b')).toBeNull()
-  expect(screen.getByRole('link', { name: 'contact support' }).getAttribute('href')).toBe('/support/request')
+  expect(screen.getByRole('link', { name: 'contact support' }).getAttribute('href')).toBe('/support?category=account#new-request')
   expect(onAuthenticated).not.toHaveBeenCalled()
   expect(assign).not.toHaveBeenCalled()
 })
@@ -354,11 +354,14 @@ test('shows the registration failure without claiming an account was created', a
 })
 
 test('an invitation link fills the code in and says so, with a way to use another code', async () => {
-  stubLocation('?invite=LINK-CODE')
+  stubLocation('?invite=LINK-CODE&invite=SECOND&next=https%3A%2F%2Fexample.test')
+  const replaceState = vi.fn()
+  vi.stubGlobal('history', { state: null, replaceState })
   auth.getRegistrationStatus.mockResolvedValue(open)
   auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   expect(await screen.findByText('Invitation applied')).toBeTruthy()
+  expect(replaceState).toHaveBeenCalledWith(null, '', '/register')
   expect(screen.queryByLabelText('Invitation code')).toBeNull()
   const user = userEvent.setup()
   await fillRegistration(user)
@@ -369,10 +372,14 @@ test('an invitation link fills the code in and says so, with a way to use anothe
 })
 
 test('using another code shows the field with the linked code in it', async () => {
-  stubLocation('?invite=LINK-CODE')
+  const next = '?next=%2Foauth%2Flogin%3Fid%3Dreq-1'
+  stubLocation(next + '&invite=LINK-CODE')
+  const replaceState = vi.fn()
+  vi.stubGlobal('history', { state: null, replaceState })
   auth.getRegistrationStatus.mockResolvedValue(open)
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   await fireEvent.click(await screen.findByRole('button', { name: 'Use another code' }))
+  expect(replaceState).toHaveBeenCalledWith(null, '', '/register' + next)
   expect((screen.getByLabelText('Invitation code') as HTMLInputElement).value).toBe('LINK-CODE')
   expect(screen.queryByText('Invitation applied')).toBeNull()
 })
@@ -393,7 +400,7 @@ test('shows the invite-only notice when registration is closed, with a way to as
   render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
   expect(await screen.findByText('Invite only for now')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull()
-  expect(screen.getByRole('link', { name: 'Ask for an invitation' }).getAttribute('href')).toBe('/support/request')
+  expect(screen.getByRole('link', { name: 'Ask for an invitation' }).getAttribute('href')).toBe('/support?category=account#new-request')
   expect(screen.getByRole('link', { name: 'Back to sign in' })).toBeTruthy()
 })
 

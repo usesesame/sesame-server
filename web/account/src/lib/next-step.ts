@@ -1,3 +1,4 @@
+import { newRequestPath } from './support'
 import type { VerificationEmail } from './auth'
 
 export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'billing' | 'notifications' | 'activity'
@@ -38,7 +39,7 @@ export function nextStep(input: NextStepInput): NextStep | null {
       id: 'request-access',
       title: 'Ask for beta access',
       body: 'This account has no beta access yet.',
-      action: { kind: 'link', path: '/support/request', label: 'Ask for access' },
+      action: { kind: 'link', path: newRequestPath('account'), label: 'Ask for access' },
     }
   }
   if (input.connectedDesktops > 0) return null
@@ -52,7 +53,7 @@ export function nextStep(input: NextStepInput): NextStep | null {
   return {
     id: 'connect-desktop',
     title: 'Connect your desktop',
-    body: 'Create a one-time code here and enter it in Sesame Settings.',
+    body: 'Use a one-time code to link the desktop app to your account. Linking does not upload your vault.',
     action: { kind: 'tab', tab: 'devices', label: 'Create a link code' },
     secondary: { label: 'Download Sesame', path: '/releases' },
   }

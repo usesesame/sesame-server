@@ -149,3 +149,11 @@ test('checkbox rows inside support forms stay inline flex rows with regular weig
   expect(row).toMatch(/font-weight:\s*var\(--weight-regular\)/)
   expect(rule('.support-form label.check-row .check-input')).toMatch(/top:\s*var\(--space-2\)/)
 })
+
+test('the account and public forms use the portal palette in system and explicit themes', () => {
+  const palette = rule(':root:not([data-theme]),\n:root[data-theme]')
+  expect(palette).toContain('--bg: var(--portal-sidebar-bg)')
+  expect(palette).toContain('--surface: var(--portal-item)')
+  expect(palette).toContain('--text-muted: var(--portal-muted)')
+  expect(palette).toContain('--text: var(--portal-ink)')
+})

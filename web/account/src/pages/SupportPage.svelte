@@ -50,12 +50,13 @@
   let supportMetadata: SupportMetadata | null = null
   let supportReplyEmail: boolean | null = null
   let ticketsLoaded = false
-  let firstTicketOpened = false
+  let autoSelectFirstTicket = true
   let formOpen = false
   let formFromLink = false
   let ticketSelection = 0
 
   let draftReady = false
+  let resumedDraft = false
   let dismissedHelp: string[] = []
 
   $: guidance = CATEGORY_GUIDANCE[category]
@@ -98,24 +99,32 @@
   onMount(() => {
     const query = new URLSearchParams(window.location.search)
     const prefill = (name: string) => (query.get(name) || '').trim()
+    const newRequest = window.location.hash === '#new-request'
     const draft = loadSupportDraft()
-    if (draft) {
-      formFromLink = Boolean(draft.subject || draft.message)
+    if (draft && (draft.subject || draft.message)) {
+      formFromLink = true
       category = draft.category
       subject = draft.subject
       message = draft.message
+      resumedDraft = newRequest
     }
-    const prefilledCategory = prefill('category')
-    if (SUPPORT_CATEGORIES.some((option) => option.value === prefilledCategory)) category = prefilledCategory as SupportCategory
-    if (prefill('intent') === 'sync') {
-      category = 'billing'
-      subject = 'I want Sesame Sync'
-      message = 'I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.'
+    if (!resumedDraft) {
+      const prefilledCategory = prefill('category')
+      if (SUPPORT_CATEGORIES.some((option) => option.value === prefilledCategory)) category = prefilledCategory as SupportCategory
+      if (prefill('intent') === 'sync') {
+        category = 'billing'
+        subject = 'I want Sesame Sync'
+        message = 'I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.'
+      }
+      appVersion = prefill('appVersion').slice(0, 40)
+      diagnosticCode = prefill('diagnosticCode').slice(0, 64)
+      browserIntegration = prefill('browserIntegration').slice(0, 64)
+      requestId = prefill('requestId').slice(0, 64)
     }
-    appVersion = prefill('appVersion').slice(0, 40)
-    diagnosticCode = prefill('diagnosticCode').slice(0, 64)
-    browserIntegration = prefill('browserIntegration').slice(0, 64)
-    requestId = prefill('requestId').slice(0, 64)
+    if (newRequest) {
+      autoSelectFirstTicket = false
+      void openForm()
+    }
     if (query.size > 0) formFromLink = true
     if (query.size > 0) window.history.replaceState({}, '', window.location.pathname + window.location.hash)
     draftReady = true
@@ -147,8 +156,8 @@
     try {
       tickets = await getSupportTickets()
       ticketsLoaded = true
-      const firstID = firstTicketOpened ? '' : (tickets.find((ticket) => ticket.unreadCount > 0) ?? tickets[0])?.id ?? ''
-      firstTicketOpened = true
+      const firstID = autoSelectFirstTicket ? (tickets.find((ticket) => ticket.unreadCount > 0) ?? tickets[0])?.id ?? '' : ''
+      autoSelectFirstTicket = false
       const nextID = ticketSelection === selectionAtStart && !ticketLoading ? selectID || selectedTicket?.id || firstID : ''
       if (nextID && tickets.some((ticket) => ticket.id === nextID)) await selectTicket(nextID)
       else if (selectedTicket && !tickets.some((ticket) => ticket.id === selectedTicket?.id)) selectedTicket = null
@@ -196,6 +205,7 @@
         ...(requestId.trim() ? { requestId: requestId.trim() } : {}),
       })
       receipt = result.requestId
+      resumedDraft = false
       clearSupportDraft()
       subject = ''; message = ''; category = 'general'; diagnosticCode = ''; browserIntegration = ''; requestId = ''
       if (account) await loadTickets(result.requestId)
@@ -212,7 +222,7 @@
   async function openForm() {
     formOpen = true
     await tick()
-    document.getElementById('new-request-title')?.focus()
+    document.getElementById('new-request')?.focus()
   }
 
   function helpHref(link: { path: string; site?: boolean }) {
@@ -330,13 +340,14 @@
   {/if}
 
   {#if showForm}
-    <section class="group support-new" id="new-request" aria-labelledby="new-request-title">
+    <section class="group support-new" aria-labelledby="new-request">
       <div class="support-columns">
         <div class="support-intake">
           {#if receipt}
-            <div class="support-receipt" role="status"><h2 class="section-title" id="new-request-title" tabindex="-1">Request {receipt}</h2><p class="group-note">Added to the queue. {account ? 'The request is now in your support history. You can follow replies above.' : 'Keep this reference for any follow-up. Guest request contents are not exposed through the public website.'}</p><div class="button-row">{#if account}<button class="button" type="button" on:click={() => viewReceipt(receipt)}>View request</button>{/if}<button class="button button-soft" type="button" on:click={() => { receipt = ''; formOpen = true }}>Send another report</button></div></div>
+            <div class="support-receipt" role="status"><h2 class="section-title" id="new-request" tabindex="-1">Request {receipt}</h2><p class="group-note">Added to the queue. {account ? 'The request is now in your support history. You can follow replies above.' : 'Keep this reference for any follow-up. Guest request contents are not exposed through the public website.'}</p><div class="button-row">{#if account}<button class="button" type="button" on:click={() => viewReceipt(receipt)}>View request</button>{/if}<button class="button button-soft" type="button" on:click={() => { receipt = ''; formOpen = true }}>Send another report</button></div></div>
           {:else}
-            <div class="support-form-head"><h2 class="section-title" id="new-request-title" tabindex="-1">New request</h2><span class="tag">No attachments</span></div>
+            <div class="support-form-head"><h2 class="section-title" id="new-request" tabindex="-1">New request</h2><span class="tag">No attachments</span></div>
+            {#if resumedDraft}<p class="group-note" role="status">We kept your unfinished request. Check the topic and message before sending.</p>{/if}
             <p class="support-response-expectation">We aim to reply within 3 business days.</p>
             {#if related.length > 0}
               <Notice title="You already have an open request on this topic" role="status" label="Existing request">
@@ -368,7 +379,7 @@
               <details class="support-advanced">
                 <summary><Icon name="chevron" />Add technical details <span>optional</span></summary>
                 <div class="support-advanced-fields">
-                  <label>App version<input type="text" bind:value={appVersion} maxlength="40" placeholder="0.4.1" /></label>
+                  <label>App version<input type="text" bind:value={appVersion} maxlength="40" placeholder="Version number" /></label>
                   <label>Diagnostic code<input type="text" bind:value={diagnosticCode} maxlength="64" pattern="[A-Za-z0-9._-]+" placeholder="UI-7F2A" /></label>
                   <label>Browser integration<input type="text" bind:value={browserIntegration} maxlength="64" pattern="[A-Za-z0-9._-]+" placeholder="ready" /></label>
                   <label>Request ID<input type="text" bind:value={requestId} maxlength="64" pattern="[A-Za-z0-9._-]+" placeholder="req-1234" /></label>
@@ -395,7 +406,7 @@
       <details><summary>Can support unlock my vault?</summary><p>No. Use your recovery kit, PIN, or Windows Hello. Without an unlock method, the vault cannot be recovered.</p></details>
       <details><summary>What can I import?</summary><p>Bitwarden, 1Password, major browsers, other password managers and authenticator apps. The import screen lists every format.</p></details>
       <details><summary>Does Sync work yet?</summary><p>Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the <a href={`${siteOrigin}/roadmap#sync`}>roadmap</a> has the details.</p></details>
-      <details><summary>Is there a mobile app or browser extension?</summary><p>There is no mobile app yet. The Chrome extension is in the Chrome Web Store and needs Sesame 0.4.1 or newer.</p></details>
+      <details><summary>Is there a mobile app or browser extension?</summary><p>The Android app is in closed testing. The <a href={`${siteOrigin}/support#pair-browser`}>browser pairing guide</a> lists which extension and desktop versions work together.</p></details>
       <details><summary>Where is my vault stored?</summary><p>On your computer.</p></details>
       <details><summary>Has Sesame been independently reviewed?</summary><p>Not yet. The <a href={`${siteOrigin}/security`}>security page</a> shows what that means for the current release.</p></details>
     </div>

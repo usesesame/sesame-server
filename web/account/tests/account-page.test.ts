@@ -230,6 +230,7 @@ test('the Desktops page explains why linking waits and shows the delivery state'
   render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'devices' })
   expect(await screen.findByText(/Sending the link to tester@example.invalid did not work/)).toBeTruthy()
   expect(screen.getByText('Verify your account email before connecting a desktop.')).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'Download Sesame' })).toBeNull()
 })
 
 test('a verified account with no desktop is pointed at connecting one, and the button asks for the Desktops page', async () => {
@@ -241,6 +242,7 @@ test('a verified account with no desktop is pointed at connecting one, and the b
   expect(await screen.findByRole('heading', { name: 'Connect your desktop' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
   expect(screen.getByText('None connected')).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'Desktop releases' })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Create a link code' }))
   expect(onSelectTab).toHaveBeenCalledWith('devices')
 })
@@ -249,6 +251,7 @@ test('an account that already has a desktop shows no next step and counts it', a
   mockAccess(bootstrap({ security: { activeSessions: 2, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
   expect(await screen.findByText('2 connected')).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Desktop releases' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
   expect(screen.queryByRole('heading', { name: 'Connect your desktop' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Verify your email' })).toBeNull()
 })
@@ -257,7 +260,7 @@ test('an account without beta access is told how to ask, not shown the connect s
   mockAccess(bootstrap({ access: { betaAccess: false, emailVerified: true, downloadsAllowed: true, licences: [] } }))
   render(AccountPage, { account: { ...account, betaAccess: false }, authState: { state: 'authenticated', account: { ...account, betaAccess: false } }, onSignedOut: vi.fn() })
   expect(await screen.findByRole('heading', { name: 'Ask for beta access' })).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Ask for access' }).getAttribute('href')).toBe('/support/request')
+  expect(screen.getByRole('link', { name: 'Ask for access' }).getAttribute('href')).toBe('/support?category=account#new-request')
   expect(screen.getByText('Not granted')).toBeTruthy()
 })
 
@@ -541,6 +544,7 @@ test('a desktop code shows its characters in groups with the time left', async (
   await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
   await screen.findByText('Desktop code')
+  expect(screen.getByText(/Settings, then Account/)).toBeTruthy()
   const groups = [...document.querySelectorAll('.code-group')].map((node) => node.textContent)
   expect(groups).toEqual(['K7QF', '2M9X', 'TR4B', 'H8WN'])
   expect(screen.getByText('SESAME-K7QF2M9XTR4BH8WN')).toBeTruthy()
@@ -551,6 +555,8 @@ test('a desktop code shows its characters in groups with the time left', async (
 test('the Desktops page has no separate password notice, and the password sits beside Create desktop code', async () => {
   const row = await openDesktops()
   expect(screen.queryByText('Account password required')).toBeNull()
+  expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
+  expect(screen.getByText(/Settings, then Account/)).toBeTruthy()
   const create = screen.getByRole('button', { name: 'Create desktop code' })
   expect(within(create.parentElement as HTMLElement).getByLabelText('Account password')).toBeTruthy()
   expect(screen.getAllByLabelText('Account password')).toHaveLength(1)

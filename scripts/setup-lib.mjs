@@ -61,6 +61,10 @@ export function renderEnvFile({ settings, preservedLines = [] }) {
   return body.join('\n')
 }
 
+export function localNamePepper(composeEnvironment) {
+  return (composeEnvironment.get('SESAME_NAME_PEPPER') || '').replace(/^(['"])(.*)\1$/, '$2').trim()
+}
+
 export function developmentApiEnvironment(processEnv, composeEnvironment) {
   const fromCompose = (name, fallback) => processEnv[name] || composeEnvironment.get(name) || fallback
   const databasePassword = fromCompose('SESAME_DATABASE_APP_PASSWORD', 'sesame-development-only')
@@ -74,6 +78,7 @@ export function developmentApiEnvironment(processEnv, composeEnvironment) {
     SESAME_ADMIN_SESSION_SECURE: fromCompose('SESAME_ADMIN_SESSION_SECURE', 'false'),
     SESAME_CAPABILITY_SIGNING_KEY: fromCompose('SESAME_CAPABILITY_SIGNING_KEY', ''),
     SESAME_ADMIN_ENCRYPTION_KEY: fromCompose('SESAME_ADMIN_ENCRYPTION_KEY', ''),
+    SESAME_NAME_PEPPER: processEnv.SESAME_NAME_PEPPER || localNamePepper(composeEnvironment),
     SESAME_ADMIN_IP_PEPPER: fromCompose('SESAME_ADMIN_IP_PEPPER', ''),
   }
 }

@@ -317,7 +317,7 @@ test('a paused plan says Sync is off and points to support instead of offering t
   expect(screen.getByText('Sync does not upload changes while the plan is paused, and your devices can still download the synced vault. To resume the plan, ask support. You can also cancel it in Stripe and then start Sync again here.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Resume plan' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
-  expect(screen.getByRole('link', { name: 'Ask support' }).getAttribute('href')).toBe('/support/request')
+  expect(screen.getByRole('link', { name: 'Ask support' }).getAttribute('href')).toBe('/support?category=billing#new-request')
   await fireEvent.click(screen.getByRole('button', { name: 'Manage plan and invoices' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0012'))
 })

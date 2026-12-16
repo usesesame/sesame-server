@@ -32,6 +32,47 @@ function actionToken(message) {
   return decodeURIComponent(match[1])
 }
 
+export async function checkUsernameRegistration(stack, { binaries, legal, report }) {
+  const signup = websiteBrowser(stack)
+  const username = 'studio.alex'
+  await report.check('the portal can check a username before registration', async () => {
+    await signup.protect()
+    const work = await proveWork(signup, 'username-check')
+    const response = await signup.call('POST', '/v1/auth/username/check', { json: { username, work } })
+    assert.equal(response.status, 200, `username check returned ${response.status}, check the name claims configuration`)
+    assert.equal(response.json.available, true)
+  })
+
+  const link = linkFrom(stack.adminctl(binaries, ['invite']), 'invite')
+  assert.equal(link.origin, stack.origins.web)
+  assert.equal(link.pathname, '/register')
+  const inviteCode = link.searchParams.get('invite')
+  assert.ok(inviteCode)
+  const register = async (browser, name) => browser.call('POST', '/v1/auth/register', { json: {
+    username: name, password: accountPassword, inviteCode, work: await proveWork(browser),
+    termsAccepted: true, termsVersion: legal.terms, privacyAcknowledged: true, privacyVersion: legal.privacy,
+  } })
+  await report.check('a username invitation opens a ready account without a recovery email', async () => {
+    const created = await register(signup, username)
+    assert.equal(created.status, 201)
+    assert.ok(created.json.recoveryCode)
+    const bootstrap = await signup.call('GET', '/v1/account/bootstrap')
+    assert.equal(bootstrap.status, 200)
+    assert.equal(bootstrap.json.account.username, username)
+    assert.equal(bootstrap.json.account.ready, true)
+    assert.equal(bootstrap.json.security.recoveryCodeSet, true)
+    assert.ok(!bootstrap.text.includes(created.json.recoveryCode))
+  })
+  await report.check('a different browser cannot reuse the invitation with a fresh proof', async () => {
+    const second = websiteBrowser(stack)
+    await second.protect()
+    const replay = await register(second, 'studio.blair')
+    assert.equal(replay.status, 403)
+    assert.equal(replay.json.error.code, 'registration_not_eligible')
+    assert.equal((await second.call('GET', '/v1/auth/me')).status, 401)
+  })
+}
+
 export async function provisionAccount(stack, { binaries, legal, report, confirmsAccountChanges = true }) {
   const { check } = report
   const context = { accountEmail, accountPassword, adminEmail, adminPassword, vaultId }

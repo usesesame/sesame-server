@@ -4,15 +4,15 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const backendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const [action, email] = process.argv.slice(2)
-if (!['bootstrap', 'reset', 'invite'].includes(action)) {
-  console.error('Usage: npm run admin:bootstrap -- <bootstrap|reset|invite> admin@example.com')
+const [action, ...args] = process.argv.slice(2)
+const unbound = action === 'invite' && args[0] === '--unbound'
+if (!['bootstrap', 'reset', 'invite'].includes(action) || args.length !== 1 || !args[0].trim() ||
+    (args[0] === '--unbound' && !unbound)) {
+  console.error('Usage: npm run admin:bootstrap -- <bootstrap|reset> admin@example.com')
+  console.error('       npm run account:invite -- <email|--unbound>')
   process.exit(2)
 }
-if (!email) {
-  console.error('Usage: npm run admin:bootstrap -- <bootstrap|reset|invite> admin@example.com')
-  process.exit(2)
-}
+const command = unbound ? [action] : [action, ...args]
 
 // Docker Compose interpolates the root .env, so the running API's admin key
 // lives there. This script used to read the key only from the shell, which let
@@ -82,10 +82,10 @@ const stackIsUp = existsSync(resolve(backendRoot, 'deploy', 'compose', 'compose.
   }).stdout?.trim()
 
 const result = stackIsUp
-  ? spawnSync('docker', [...compose, 'exec', '-T', '--', 'api', '/sesame-adminctl', action, email], {
+  ? spawnSync('docker', [...compose, 'exec', '-T', '--', 'api', '/sesame-adminctl', ...command], {
     cwd: backendRoot, env: environment, stdio: 'inherit',
   })
-  : spawnSync('go', ['run', './cmd/adminctl', action, email], { cwd: backendRoot, env: environment, stdio: 'inherit' })
+  : spawnSync('go', ['run', './cmd/adminctl', ...command], { cwd: backendRoot, env: environment, stdio: 'inherit' })
 if (result.error) {
   console.error(`Could not run the admin bootstrap command: ${result.error.message}`)
   process.exit(1)

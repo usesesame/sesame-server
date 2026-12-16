@@ -12,6 +12,10 @@ export const SUPPORT_CATEGORIES: Array<{ value: SupportCategory; label: string }
   { value: 'bug', label: 'Bug report' },
 ]
 
+export function newRequestPath(category: SupportCategory): string {
+  return `/support?category=${category}#new-request`
+}
+
 export function supportCategoryLabel(value: SupportCategory | string): string {
   return SUPPORT_CATEGORIES.find((category) => category.value === value)?.label ?? 'General'
 }
