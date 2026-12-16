@@ -1,3 +1,4 @@
+import { deferred } from './deferred'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, AuditEntry } from '../src/lib/types'
@@ -139,4 +140,24 @@ test('shows audited reads with the same action and target columns', async () => 
   expect(screen.getByText('ticket ticket-read')).toBeTruthy()
   expect(screen.getByText('diagnostics.read')).toBeTruthy()
   expect(screen.getByText('diagnostics SD-7K2MQ-X9P4T')).toBeTruthy()
+})
+
+test('a delayed audit export cannot start a download after sign out', async () => {
+  const file = deferred<Blob>()
+  const blob = vi.fn(() => file.promise)
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, blob })))
+  const createObjectURL = vi.fn()
+  Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
+  vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(() => {})
+  mockApp(() => ({ entries: [] }))
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Audit log' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Export CSV' }))
+  expect(blob).toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  await screen.findByLabelText('Email')
+  file.resolve(new Blob(['fictional audit']))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(createObjectURL).not.toHaveBeenCalled()
 })

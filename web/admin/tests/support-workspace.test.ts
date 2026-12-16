@@ -1,3 +1,4 @@
+import { deferred } from './deferred'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, EmailDeliveryReason, SavedReply, TicketDetail, TicketSummary } from '../src/lib/types'
@@ -883,4 +884,140 @@ test.each([
   await fireEvent.click(await screen.findByText('Cannot sign in'))
   expect(await screen.findByText('Ticket details')).toBeTruthy()
   expect(screen.getAllByText(label)).toHaveLength(2)
+})
+
+test.each([
+  ['Ticket status', 'closed', 'open'],
+  ['Ticket priority', 'urgent', 'normal'],
+  ['Assigned administrator', 'staff', ''],
+])('rejected edits keep the confirmed %s value', async (label, attempted, original) => {
+  mockApp((path) => {
+    if (path.endsWith('/assignees')) return { assignees: [{ id: 'staff', email: 'staff@example.invalid' }] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary()], total: 1 }
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail() }
+    return {}
+  })
+  api.mutate.mockRejectedValue(new Error('Update declined.'))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.change(await screen.findByLabelText(label), { target: { value: attempted } })
+  await screen.findByText('Update declined.')
+  expect((screen.getByLabelText(label) as HTMLSelectElement).value).toBe(original)
+})
+
+test.each(['status', 'reply'])('refreshes the queue when a delayed %s succeeds after leaving detail', async (action) => {
+  let saved = false
+  const pending = deferred()
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) return saved ? { tickets: [], total: 0 } : { tickets: [ticketSummary()], total: 1 }
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail() }
+    return {}
+  })
+  api.mutate.mockReturnValue(pending.promise)
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.change(await screen.findByLabelText('Filter by status'), { target: { value: 'open' } })
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  if (action === 'status') await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  else {
+    await fireEvent.input(await screen.findByLabelText('Reply to user'), { target: { value: 'Example' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Post reply' }))
+  }
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
+  saved = true
+  pending.resolve({ ticket: ticketDetail({ status: 'waiting' }) })
+  await screen.findByText('0 tickets')
+  expect(screen.queryByText('Cannot sign in')).toBeNull()
+  expect(screen.queryByLabelText('Ticket status')).toBeNull()
+})
+
+test('failed pagination keeps the rows with their original page', async () => {
+  mockApp((path) => {
+    if (path.includes('page=2')) throw new Error('Page unavailable.')
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary()], total: 101 }
+    return {}
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  await screen.findByText('Page unavailable.')
+  expect(screen.getByText(/page 1 of 2/)).toBeTruthy()
+  expect(screen.getByText('Cannot sign in')).toBeTruthy()
+})
+
+test('closing the last active ticket on page two reloads the remaining page', async () => {
+  let closed = false
+  mockApp((path) => {
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail({ status: closed ? 'closed' : 'open' }) }
+    if (path.includes('page=2')) return { tickets: closed ? [] : [ticketSummary()], total: closed ? 100 : 101 }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [ticketSummary({ id: 'first', subject: 'First page' })], total: closed ? 100 : 101 }
+    return {}
+  })
+  api.mutate.mockImplementation(async () => { closed = true; return {} })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.change(await screen.findByLabelText('Filter by status'), { target: { value: 'not_closed' } })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await screen.findByText('100 tickets')
+  expect(screen.getByText('First page')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Next' })).toBeNull()
+})
+
+test('a failed queue refresh after returning from a close cannot leave the old row visible', async () => {
+  const pending = deferred()
+  let closed = false
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) {
+      if (closed) throw new Error('Queue refresh failed.')
+      return { tickets: [ticketSummary()], total: 1 }
+    }
+    if (path.endsWith('/ticket-test')) return { ticket: ticketDetail() }
+    return {}
+  })
+  api.mutate.mockReturnValue(pending.promise)
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText('Cannot sign in'))
+  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
+  closed = true
+  pending.resolve({})
+  await screen.findByText('Queue refresh failed.')
+  expect(screen.queryByText('Cannot sign in')).toBeNull()
+})
+
+test('a superseded queue refresh cannot clear a newer failure after two ticket writes', async () => {
+  const first = ticketDetail({ id: 'first', subject: 'First ticket' })
+  const second = ticketDetail({ id: 'second', subject: 'Second ticket' })
+  const list = { tickets: [first, second], total: 2 }
+  const firstWrite = deferred()
+  const secondRefresh = deferred()
+  let reads = 0
+  mockApp((path) => {
+    if (path.endsWith('/first')) return { ticket: first }
+    if (path.endsWith('/second')) return { ticket: second }
+    if (path.startsWith('/v1/admin/support?')) {
+      if (++reads === 1) return list
+      if (reads === 2) return secondRefresh.promise
+      throw new Error('Latest refresh failed.')
+    }
+    return {}
+  })
+  api.mutate.mockImplementation(async (path: string) => path.includes('/first/') ? firstWrite.promise : {})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  for (const subject of ['First ticket', 'Second ticket']) {
+    await fireEvent.click(await screen.findByText(subject))
+    await fireEvent.change(await screen.findByLabelText('Ticket priority'), { target: { value: 'urgent' } })
+  }
+  await vi.waitFor(() => expect(reads).toBe(2))
+  firstWrite.resolve({})
+  await screen.findByText('Latest refresh failed.')
+  secondRefresh.resolve(list)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByRole('alert').textContent).toBe('Latest refresh failed.')
+  expect(screen.getByRole('heading', { name: 'Second ticket' })).toBeTruthy()
 })
