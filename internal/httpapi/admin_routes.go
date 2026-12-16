@@ -524,7 +524,7 @@ func (a *api) adminAccounts(response http.ResponseWriter, request *http.Request)
 	if !ok {
 		return
 	}
-	if !adminstore.Allowed(actor.Role, adminstore.PermissionAdminsManage) && actor.Role != adminstore.RoleReadonly {
+	if !adminstore.CanViewAdministrators(actor.Role) {
 		writeError(response, http.StatusForbidden, "admin_forbidden", "Your admin role cannot view administrators.")
 		return
 	}
@@ -747,14 +747,14 @@ func (a *api) adminOverview(response http.ResponseWriter, request *http.Request)
 	if !ok {
 		return
 	}
-	overview, err := a.config.Admin.Overview(request.Context())
+	overview, err := a.config.Admin.Overview(request.Context(), account.Role)
 	if err != nil {
 		adminStoreError(response, err)
 		return
 	}
 	body := map[string]any{"overview": overview}
 	if adminstore.Allowed(account.Role, adminstore.PermissionUsersRead) {
-		numbers, err := a.config.Admin.ProjectNumbers(request.Context())
+		numbers, err := a.config.Admin.ProjectNumbers(request.Context(), account.Role)
 		if err != nil {
 			requestLog(request.Context()).Warn("Sesame admin could not read the project numbers", "error", err)
 			body["numbersUnavailable"] = true

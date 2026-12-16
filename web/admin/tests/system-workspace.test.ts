@@ -49,3 +49,11 @@ test('shows an unauthorized snapshot', () => {
   expect(screen.getByRole('alert').textContent).toContain('System access changed')
   expect(screen.getByRole('alert').textContent).toContain('no longer has permission')
 })
+
+test('distinguishes capped mail counts from unavailable counts', () => {
+  const view = render(SystemWorkspace, { snapshot: snapshot({ emailOutbox: { status: 'degraded', pending: 100, failed: 99 } }), failure: '' })
+  expect(screen.getByText('100+ pending, 99 failed')).toBeTruthy()
+  view.unmount()
+  render(SystemWorkspace, { snapshot: snapshot({ emailOutbox: { status: 'unavailable', pending: 0, failed: 0 } }), failure: '' })
+  expect(screen.queryByText('0 pending, 0 failed')).toBeNull()
+})

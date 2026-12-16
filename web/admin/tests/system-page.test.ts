@@ -65,3 +65,74 @@ test('hides system navigation without permission', async () => {
   await screen.findByRole('heading', { name: 'Overview' })
   expect(screen.queryByRole('button', { name: 'System' })).toBeNull()
 })
+
+test('keeps health and queue failures independent and never requests mail config on overview', async () => {
+  let failed = true
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: { ...admin(), role: 'super' } }
+    if (path.endsWith('/overview')) return { overview: { openTickets: 0, unassignedTickets: 0, urgentTickets: 0 } }
+    if (failed) throw new APIError('Unavailable', 503)
+    return { ...healthy, maintenance: { status: 'not_run' }, database: { status: 'unavailable', timedOut: true } }
+  })
+  render(App)
+  await screen.findByText('Health check unavailable.')
+  expect(screen.getByRole('button', { name: '0 active tickets' })).toBeTruthy()
+  failed = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Database · Unavailable')).toBeTruthy()
+  expect(screen.getByText('Maintenance · Not run')).toBeTruthy()
+  expect(screen.queryByText('All systems ready')).toBeNull()
+  expect(api.request).not.toHaveBeenCalledWith('/v1/admin/system/config')
+})
+
+test('an earlier health check cannot replace a newer snapshot after returning to Overview', async () => {
+  let resolve!: (value: OperationalSnapshot) => void
+  let pending = true
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) throw new APIError('No overview.', 503)
+    if (pending) return new Promise<OperationalSnapshot>((done) => { resolve = done })
+    return healthy
+  })
+  render(App)
+  await screen.findByText('Checking services…')
+  pending = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  await screen.findByText('All systems ready')
+  resolve({ ...healthy, api: { status: 'degraded' } })
+  await new Promise((done) => setTimeout(done, 0))
+  expect(screen.getByText('All systems ready')).toBeTruthy()
+  expect(screen.getByText('No overview.')).toBeTruthy()
+})
+
+test.each(['ops', 'billing'])('limits overview data for %s without system access', async (role) => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: { ...admin(), role, permissions: [] } }
+    return { overview: { users: 100, activeAdminSessions: 3, openTickets: 2 }, numbersUnavailable: true }
+  })
+  render(App)
+  await screen.findByRole('heading', { name: 'Overview' })
+  expect(api.request).not.toHaveBeenCalledWith('/v1/admin/system/health')
+  expect(screen.queryByText('Support queue')).toBeNull()
+  expect(screen.queryByText('Admin sessions')).toBeNull()
+  if (role === 'billing') await screen.findByText('Account activity')
+  else expect(screen.queryByText('Account activity')).toBeNull()
+  expect(!!screen.queryByText('Activity history is unavailable.')).toBe(role === 'billing')
+})
+
+test('shows health during a slow overview and ignores its error after navigation', async () => {
+  let reject!: (reason: Error) => void
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return new Promise((_, fail) => { reject = fail })
+    if (path.endsWith('/health')) return { ...healthy, emailOutbox: { status: 'degraded', pending: 100, failed: 100 } }
+    return { flags: [] }
+  })
+  render(App)
+  await screen.findByText('Email · 100+ pending, 100+ failed')
+  expect(screen.getByText('Loading totals…')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Feature flags' }))
+  reject(new Error('Old totals failed'))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.queryByRole('alert')).toBeNull()
+})

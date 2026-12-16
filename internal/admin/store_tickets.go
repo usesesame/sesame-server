@@ -13,6 +13,9 @@ import (
 
 const notClosedTicketCondition = "status IN ('open', 'in_progress', 'waiting')"
 
+const pastFirstReplyDeadline = "first_response_at IS NULL AND created_at < NOW() - INTERVAL '24 hours'"
+const activeQueueOrder = `CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC, t.id`
+
 func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size int) ([]TicketSummary, int, error) {
 	if page < 1 {
 		page = 1
@@ -22,7 +25,9 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	}
 	conditions := []string{"TRUE"}
 	args := make([]any, 0, 5)
-	if filter.Status == TicketStatusFilterNotClosed {
+	if filter.Status == TicketStatusFilterOverdue {
+		conditions = append(conditions, notClosedTicketCondition, pastFirstReplyDeadline)
+	} else if filter.Status == TicketStatusFilterNotClosed {
 		conditions = append(conditions, "t."+notClosedTicketCondition)
 	} else if filter.Status != "" {
 		args = append(args, filter.Status)
@@ -47,24 +52,27 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.subject ILIKE $%d OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args), len(args), len(args)))
 	}
 	where := strings.Join(conditions, " AND ")
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
 	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sesame_support_requests t WHERE "+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sesame_support_requests t WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	args = append(args, size, (page-1)*size)
 	query := fmt.Sprintf(`
 		SELECT t.id, t.email, t.subject, t.status, t.priority, t.category, t.app_version, t.diagnostic_code, t.browser_integration, t.request_id,
-		       t.assigned_admin_id, t.created_at, t.updated_at, t.first_response_at, t.closed_at,
+		       t.assigned_admin_id, t.created_at, t.updated_at, t.first_response_at, t.closed_at, NOW(),
 		       (SELECT COUNT(*) FROM sesame_support_messages m WHERE m.ticket_id = t.id),
 		       COALESCE((SELECT a.username FROM sesame_accounts a WHERE a.id = t.account_id), '')
 		FROM sesame_support_requests t
 		WHERE %s
-		ORDER BY
-		  CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 END,
-		  t.updated_at DESC
+		ORDER BY `+activeQueueOrder+`
 		LIMIT $%d OFFSET $%d
 	`, where, len(args)-1, len(args))
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -72,9 +80,10 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	tickets := []TicketSummary{}
 	for rows.Next() {
 		var t TicketSummary
+		var now time.Time
 		var assigned sql.NullString
 		var firstResponse, closedAt sql.NullTime
-		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &t.MessageCount, &t.AccountUsername); err != nil {
+		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
 		if assigned.Valid {
@@ -89,31 +98,41 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 			cl := closedAt.Time
 			t.ClosedAt = &cl
 		}
-		t.SLADueAt = t.CreatedAt.Add(24 * time.Hour)
-		t.SLABreached = t.FirstResponseAt == nil && time.Now().UTC().After(t.SLADueAt) && t.Status != TicketClosed
-		if t.Status != TicketClosed {
-			t.QueuePosition = len(tickets) + 1
+		t.setFirstReplyDeadline(now)
+		if filter == (TicketListFilter{Status: TicketStatusFilterNotClosed}) {
+			t.QueuePosition = (page-1)*size + len(tickets) + 1
 		}
 		tickets = append(tickets, t)
 	}
 	return tickets, total, rows.Err()
 }
 
+func (t *TicketSummary) setFirstReplyDeadline(now time.Time) {
+	t.SLADueAt = t.CreatedAt.Add(24 * time.Hour)
+	t.FirstResponseLate = t.FirstResponseAt != nil && t.FirstResponseAt.After(t.SLADueAt)
+	t.SLABreached = t.FirstResponseAt == nil && now.After(t.SLADueAt) && t.Status != TicketClosed
+}
+
 func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, error) {
 	var d TicketDetail
+	var now time.Time
 	var accountID, assigned, abuseOutcome sql.NullString
 	var firstResponse, closedAt, abuseDecidedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
 		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
 		       request.diagnostic_code, request.browser_integration, request.request_id,
-		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at,
+		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at, NOW(),
+		       COALESCE((SELECT position FROM (
+		         SELECT t.id, ROW_NUMBER() OVER (ORDER BY `+activeQueueOrder+`) AS position
+		         FROM sesame_support_requests t WHERE `+notClosedTicketCondition+`
+		       ) queue WHERE queue.id = request.id), 0),
 		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at,
 		       COALESCE(account.username, '')
 		FROM sesame_support_requests request
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
 		LEFT JOIN sesame_accounts account ON account.id = request.account_id
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &d.AccountUsername)
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &d.AccountUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}
@@ -158,20 +177,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		ad := abuseDecidedAt.Time
 		d.AbuseDecidedAt = &ad
 	}
-	d.SLADueAt = d.CreatedAt.Add(24 * time.Hour)
-	d.SLABreached = d.FirstResponseAt == nil && time.Now().UTC().After(d.SLADueAt) && d.Status != TicketClosed
-	if d.Status != TicketClosed {
-		if err := s.db.QueryRowContext(ctx, `
-			SELECT COUNT(*) + 1 FROM sesame_support_requests queue
-			WHERE queue.status IN ('open', 'in_progress', 'waiting')
-			  AND (CASE queue.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-			       queue.updated_at, queue.id)
-		      < (CASE $2 WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-			         $3, $1)
-		`, d.ID, d.Priority, d.UpdatedAt).Scan(&d.QueuePosition); err != nil {
-			return TicketDetail{}, err
-		}
-	}
+	d.setFirstReplyDeadline(now)
 
 	msgRows, err := s.db.QueryContext(ctx, `
 		SELECT message.id, message.author_role, message.admin_email, message.body, message.sent_via_email, message.created_at,

@@ -16,7 +16,6 @@ type ProjectTotals struct {
 	DesktopsActive7d int
 	SyncVaults       int
 	SyncLicences     int
-	NewTickets       int
 }
 
 type rowQuerier interface {
@@ -39,9 +38,8 @@ func ProjectTotalsAt(ctx context.Context, q rowQuerier, asOf, newSince time.Time
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE `+linkedDesktopCondition("$1")+` AND last_seen_at >= $1::timestamptz - INTERVAL '7 days'),
 			(SELECT COUNT(*) FROM sesame_sync3_vaults WHERE created_at < $1),
 			(SELECT COUNT(DISTINCT licence.account_id) FROM sesame_licences licence JOIN sesame_accounts account ON account.id = licence.account_id
-				WHERE account.ready AND licence.product = $3 AND licence.issued_at < $1 AND `+liveLicenceCondition("$1")+`),
-			(SELECT COUNT(*) FROM sesame_support_requests WHERE created_at >= $2 AND created_at < $1)
-	`, asOf.UTC(), newSince.UTC(), SyncProduct).Scan(&totals.Accounts, &totals.VerifiedAccounts, &totals.NewAccounts, &totals.SignedIn30d, &totals.DesktopsLinked, &totals.DesktopsActive7d, &totals.SyncVaults, &totals.SyncLicences, &totals.NewTickets)
+				WHERE account.ready AND licence.product = $3 AND licence.issued_at < $1 AND `+liveLicenceCondition("$1")+`)
+	`, asOf.UTC(), newSince.UTC(), SyncProduct).Scan(&totals.Accounts, &totals.VerifiedAccounts, &totals.NewAccounts, &totals.SignedIn30d, &totals.DesktopsLinked, &totals.DesktopsActive7d, &totals.SyncVaults, &totals.SyncLicences)
 	return totals, err
 }
 

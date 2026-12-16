@@ -11,9 +11,9 @@ export type Plan = { id: string; name: string; price: string; annualPrice?: stri
 export type ReleaseArtifact = { id: string; format: 'nsis' | 'appimage' | 'deb' | 'rpm'; architecture: 'x86_64' | 'aarch64'; url: string; sha256: string; bytes: number; updaterCapable: boolean; updaterSignature: string; updaterSigningKeyId: string; distributionClass: 'lab' | 'early_access' | 'production'; sigstoreVerified: boolean; sigstoreIssuer?: string; sigstoreIdentity?: string; sigstoreBundleSha256?: string; authenticodeVerified: boolean; authenticodeSubject?: string; authenticodeThumbprint?: string; verifiedAt: string }
 export type Release = { id: string; channel: string; platform: string; architecture: string; version: string; url: string; sha256: string; signature: string; signingKeyId: string; supportedWindows: string; releaseNotesUrl: string; rollbackNotice: string; status: 'draft' | 'published' | 'withdrawn'; rolloutPercent: number; updateEnabled: boolean; killSwitch: boolean; manifestRevision: number; releaseSetDigest: string; releaseSetVerifiedAt?: string; artifacts: ReleaseArtifact[]; publicationBlockers: string[]; audit: AuditEntry[]; publishedAt?: string; artifact?: ReleaseArtifact }
 export type AuditEntry = { id: number; adminEmail: string; action: string; targetType: string; targetId?: string; detail: Record<string, unknown>; createdAt: string }
-export type Overview = { users: number; newUsersThisWeek: number; betaUsers: number; unverifiedUsers: number; suspendedUsers: number; activeAdminSessions: number; openTickets: number; unassignedTickets: number; urgentTickets: number }
+export type Overview = { users?: number; newUsersThisWeek?: number; betaUsers?: number; unverifiedUsers?: number; suspendedUsers?: number; activeAdminSessions?: number; openTickets?: number; unassignedTickets?: number; urgentTickets?: number; overdueTickets?: number }
 export type NamedCount = { name: string; count: number }
-export type DailyTotals = { day: string; accounts: number; verifiedAccounts: number; newAccounts: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; newTickets: number }
+export type DailyTotals = { day: string; accounts: number; verifiedAccounts: number; newAccounts: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; newTickets?: number }
 export type ProjectNumbers = { accounts: number; verifiedAccounts: number; newAccounts30d: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; platforms: NamedCount[]; versions: NamedCount[]; days: DailyTotals[] }
 export type OperationalStatus = 'ready' | 'degraded' | 'unavailable' | 'not_configured' | 'not_run'
 export type OperationalSnapshot = {
@@ -67,7 +67,7 @@ export type TicketSummary = {
   id: string; email: string; accountUsername?: string; subject: string; status: TicketStatus
   priority: TicketPriority; category: TicketCategory; appVersion: string; diagnosticCode: string; browserIntegration: string; requestId: string
   assignedAdminId?: string; messageCount: number
-  createdAt: string; updatedAt: string; firstResponseAt?: string; closedAt?: string; slaDueAt: string; slaBreached: boolean; queuePosition?: number
+  createdAt: string; updatedAt: string; firstResponseAt?: string; firstResponseLate?: boolean; closedAt?: string; slaDueAt: string; slaBreached: boolean; queuePosition?: number
 }
 
 export type TicketMessage = {

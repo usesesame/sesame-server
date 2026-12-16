@@ -109,6 +109,7 @@ test('shows a linked report as plain rows with its own tie, counts and newest ev
   const section = await screen.findByRole('region', { name: 'Diagnostics report' })
   expect(api.request).toHaveBeenCalledWith(`/v1/admin/diagnostics/${reportCode}`)
   expect(within(section).getByText('Sent from a linked desktop of account account-report')).toBeTruthy()
+  await fireEvent.click(within(section).getByText('Report details'))
   const rows = section.querySelector('dl[aria-label="Report details"]') as HTMLElement
   expect(rows).toBeTruthy()
   expect(within(rows).getByText('0.6.1')).toBeTruthy()
@@ -170,7 +171,7 @@ test('marks an email that no session confirmed and adds the account change line 
   const requester = (await screen.findByText('Requester')).closest('div') as HTMLElement
   expect(within(requester).getByText('requester@example.invalid')).toBeTruthy()
   expect(within(requester).getByText('not verified')).toBeTruthy()
-  expect(screen.getByText('Account changes are made only through the person\'s own signed-in account or a confirmation sent to the address on file.')).toBeTruthy()
+  expect(screen.getByText('Confirm account changes through sign-in or the address on file.')).toBeTruthy()
   expect(api.request).not.toHaveBeenCalledWith(`/v1/admin/diagnostics/${reportCode}`)
   cleanup()
 
@@ -179,7 +180,7 @@ test('marks an email that no session confirmed and adds the account change line 
   await openTicket(signedIn)
   const owner = (await screen.findByText('Requester')).closest('div') as HTMLElement
   expect(within(owner).queryByText('not verified')).toBeNull()
-  expect(screen.queryByText(/Account changes are made only/)).toBeNull()
+  expect(screen.queryByText(/Confirm account changes through/)).toBeNull()
 })
 
 test('a role without diagnostics access sees that a report is linked but does not open it', async () => {

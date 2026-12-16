@@ -45,7 +45,7 @@ const queryParameters = {
   'GET /v1/admin/support': [
     { name: 'page', schema: { type: 'integer', minimum: 1, default: 1 } },
     { name: 'size', schema: { type: 'integer', minimum: 1, maximum: 100, default: 25 } },
-    { name: 'status', schema: { type: 'string' } },
+    { name: 'status', schema: { type: 'string', enum: ['open', 'in_progress', 'waiting', 'closed', 'not_closed', 'overdue'] } },
     { name: 'priority', schema: { type: 'string' } },
     { name: 'category', schema: { type: 'string' } },
     { name: 'assigned', schema: { type: 'string' } },

@@ -121,7 +121,7 @@ func TestAdminSupportNotClosedFilterMatchesOverviewCounts(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`UPDATE sesame_support_requests SET priority = 'urgent' WHERE id IN ('ticket-open-urgent', 'ticket-closed-urgent')`,
-		`UPDATE sesame_support_requests SET status = 'waiting' WHERE id = 'ticket-waiting'`,
+		`UPDATE sesame_support_requests SET status = 'waiting', created_at = NOW() - INTERVAL '25 hours' WHERE id = 'ticket-waiting'`,
 		`UPDATE sesame_support_requests SET status = 'in_progress', assigned_admin_id = 'admin-readonly' WHERE id = 'ticket-progress-assigned'`,
 		`UPDATE sesame_support_requests SET status = 'closed', closed_at = NOW() WHERE id IN ('ticket-closed-urgent', 'ticket-closed-plain')`,
 	} {
@@ -162,6 +162,7 @@ func TestAdminSupportNotClosedFilterMatchesOverviewCounts(t *testing.T) {
 			OpenTickets       int `json:"openTickets"`
 			UnassignedTickets int `json:"unassignedTickets"`
 			UrgentTickets     int `json:"urgentTickets"`
+			OverdueTickets    int `json:"overdueTickets"`
 		} `json:"overview"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
@@ -181,7 +182,10 @@ func TestAdminSupportNotClosedFilterMatchesOverviewCounts(t *testing.T) {
 		t.Fatalf("urgent list = %d, overview says %d", got, overview.UrgentTickets)
 	}
 
-	for _, query := range []string{"status=not_closed%27%20OR%201%3D1", "status=NOT_CLOSED", "status=not_closed%20"} {
+	if got := total("status=overdue"); got != 1 || overview.OverdueTickets != got {
+		t.Fatalf("overdue count %d, list %d", overview.OverdueTickets, got)
+	}
+	for _, query := range []string{"status=overdue%20", "status=not_closed%27%20OR%201%3D1", "status=NOT_CLOSED", "status=not_closed%20"} {
 		response := env.adminRequest(t, readonly, http.MethodGet, "/v1/admin/support?"+query, nil)
 		if response.Code != http.StatusBadRequest || errorCode(t, response) != "invalid_ticket_filter" {
 			t.Fatalf("%s = %d %q, want 400 invalid_ticket_filter", query, response.Code, errorCode(t, response))

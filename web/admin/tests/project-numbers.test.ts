@@ -85,13 +85,13 @@ test('the overview shows the totals, three weekly charts with a table view, and 
   vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
   mockApp(numbers([day('2026-11-17', { accounts: 8 }), day('2026-11-24', { accounts: 10 }), day('2026-12-01', { accounts: 12, newAccounts: 2 })]))
   render(App)
-  const section = await screen.findByRole('region', { name: 'Project' })
-  expect(within(section).getByText('Signed in on the website in the last 30 days')).toBeTruthy()
+  const section = await screen.findByRole('region', { name: 'Account activity' })
+  expect(within(section).getByText('Web users · 30 days')).toBeTruthy()
   expect(within(section).getByText('Sync vaults')).toBeTruthy()
-  for (const title of ['Accounts', 'New accounts each week', 'Desktops seen in the last 7 days']) {
+  for (const title of ['Accounts', 'New accounts each week', 'Active desktops · 7 days']) {
     expect(within(section).getAllByText(title).length).toBeGreaterThan(0)
   }
-  expect(within(section).getAllByText('Show as a table')).toHaveLength(3)
+  expect(within(section).getAllByText('Show as a table')).toHaveLength(1)
   const lastWeek = section.querySelectorAll('.project-chart')[0].querySelectorAll('rect.hit')[2]
   await fireEvent.pointerEnter(lastWeek)
   expect(within(section).getByText('12 accounts')).toBeTruthy()
@@ -102,6 +102,14 @@ test('the overview shows the totals, three weekly charts with a table view, and 
   await fireEvent.pointerLeave(lastWeek)
   expect(within(section).queryByText('12 accounts')).toBeNull()
   expect(within(section).getAllByRole('img', { name: /^Accounts, / })).toHaveLength(1)
+  const trend = within(section).getByLabelText('Weekly trend')
+  await fireEvent.change(trend, { target: { value: '1' } })
+  expect(within(section).getByRole('img', { name: /^New accounts each week,/ })).toBeTruthy()
+  expect(within(section).queryByRole('img', { name: /^Accounts,/ })).toBeNull()
+  await fireEvent.change(trend, { target: { value: '2' } })
+  expect(within(section).getByText(/^5 desktops each week recorded/)).toBeTruthy()
+  expect(within(section).queryByRole('img')).toBeNull()
+  await fireEvent.click(within(section).getByText('More details'))
   expect(within(section).getByText('Linux')).toBeTruthy()
   expect(within(section).getAllByText('Unknown')).toHaveLength(2)
   expect(within(section).getByText('Other')).toBeTruthy()
@@ -111,8 +119,8 @@ test('the overview shows the totals, three weekly charts with a table view, and 
 test('a fresh install with too little history says when the charts start', async () => {
   mockApp(numbers([day('2026-12-01')]))
   render(App)
-  const section = await screen.findByRole('region', { name: 'Project' })
-  expect(within(section).getByText('The charts appear once daily totals cover two calendar weeks.')).toBeTruthy()
+  const section = await screen.findByRole('region', { name: 'Account activity' })
+  expect(within(section).getByText('Trends start in the second week.')).toBeTruthy()
   expect(within(section).queryByText('Show as a table')).toBeNull()
 })
 
@@ -121,7 +129,7 @@ test('weeks keep their place by date when weeks are missing between them', async
   vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
   mockApp(numbers([day('2026-11-02', { accounts: 8 }), day('2026-11-09', { accounts: 9 }), day('2026-11-30', { accounts: 12 })]))
   render(App)
-  const section = await screen.findByRole('region', { name: 'Project' })
+  const section = await screen.findByRole('region', { name: 'Account activity' })
   const line = section.querySelector('.project-chart path.mark-line')?.getAttribute('d') ?? ''
   const xs = [...line.matchAll(/[ML]([0-9.]+),/g)].map((match) => Number(match[1]))
   expect(xs).toHaveLength(3)
@@ -136,8 +144,9 @@ test('an admin is told when the project numbers could not be loaded', async () =
     return {}
   })
   render(App)
-  expect(await screen.findByText('The project numbers could not be loaded. Open the Overview again in a moment.')).toBeTruthy()
-  expect(screen.queryByRole('region', { name: 'Project' })).toBeNull()
+  expect(await screen.findByText('Activity history is unavailable.')).toBeTruthy()
+  expect(screen.getByText('12')).toBeTruthy()
+  expect(screen.queryByLabelText('Weekly trend')).toBeNull()
 })
 
 test('an admin whose role cannot read users sees no project section and no error', async () => {
@@ -149,7 +158,7 @@ test('an admin whose role cannot read users sees no project section and no error
   render(App)
   await screen.findByRole('heading', { level: 1, name: 'Overview' })
   await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(screen.queryByRole('region', { name: 'Project' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Account activity' })).toBeNull()
   expect(screen.queryByText(/could not be loaded/)).toBeNull()
 })
 
@@ -158,7 +167,7 @@ test('a week alone between gaps still shows as a point on the line', async () =>
   vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
   mockApp(numbers([day('2026-11-02', { accounts: 8 }), day('2026-11-23', { accounts: 9 }), day('2026-11-30', { accounts: 12 })]))
   render(App)
-  const section = await screen.findByRole('region', { name: 'Project' })
+  const section = await screen.findByRole('region', { name: 'Account activity' })
   const chart = section.querySelectorAll('.project-chart')[0]
   expect(chart.querySelectorAll('circle.lone')).toHaveLength(1)
 })

@@ -33,8 +33,9 @@ assert.deepEqual(missing, [], `undefined admin design tokens: ${missing.join(', 
 assert.match(main, /import ['"]\.\.\/design\/tokens\.css['"]/)
 assert.doesNotMatch(main, /\.\.\/\.\.\/design/)
 
-const app = readFileSync(join(root, 'src', 'App.svelte'), 'utf8')
-assert.doesNotMatch(app, />\s*sesame\s*</, 'App.svelte renders the wordmark lowercase; design/tokens.css says Sesame')
+for (const file of files.filter((file) => file.path.endsWith('.svelte'))) {
+  assert.doesNotMatch(file.text, />\s*sesame\s*</, `${file.path} renders the wordmark lowercase. Use Sesame.`)
+}
 
 for (const retired of ['--border-input-focus', '--focus-glow', '--field-border-focus']) {
   assert.ok(
