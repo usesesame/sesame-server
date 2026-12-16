@@ -165,6 +165,7 @@
   let pageTurn = 0
   let overviewLoading = false
   let queueLoading = false
+  let queueError = ''
   $: queue = overview && canViewSupport ? queueLinks(overview) : []
   $: figures = overview && canUsers ? accountFigures(overview, projectNumbers) : []
   $: secondary = overview && canUsers ? extraFigures(overview, projectNumbers, canViewAdmins) : []
@@ -376,7 +377,7 @@
     return params.toString()
   }
 
-  async function loadTickets(pageNumber = requestedPage) {
+  async function loadTickets(pageNumber = requestedPage, discardOnFailure = false) {
     requestedPage = pageNumber
     const turn = ++ticketListTurn
     const actor = me
@@ -395,10 +396,18 @@
       ticketsPage = requestedPage
       tickets = result.tickets
       ticketTotal = result.total
+      queueError = ''
     } catch (reason) {
       if (!current()) return false
       requestedPage = ticketsPage
-      throw reason
+      if (discardOnFailure) {
+        tickets = []
+        ticketTotal = 0
+      }
+      if (tickets.length) throw reason
+      queueError = reason instanceof Error && reason.message ? reason.message : 'The support queue is unavailable.'
+      supportAnnouncement = `Error: ${queueError}`
+      return false
     } finally {
       if (current()) queueLoading = false
     }
@@ -445,6 +454,7 @@
     clearTimeout(ticketSearchTimer)
     ticketListTurn++
     queueLoading = false
+    queueError = ''
     closeTicket()
     ticketDrafts = Object.create(null)
     tickets = []
@@ -483,15 +493,8 @@
 
   function assigneeEmail(id?: string) { return id ? (assignees.find((assignee) => assignee.id === id)?.email || id) : '' }
 
-  async function refreshQueueAfterWrite() {
-    try {
-      return await loadTickets()
-    } catch (reason) {
-      tickets = []
-      ticketTotal = 0
-      if (!error) showError(reason)
-      return false
-    }
+  function refreshQueueAfterWrite() {
+    return loadTickets(requestedPage, true)
   }
 
   async function updateTicket(action: string, body: Record<string, string>, message: string) {
@@ -1147,6 +1150,12 @@
         {#if canUsers && projectNumbersUnavailable}<p class="message error">Activity history is unavailable.</p>{/if}
       {:else if page === 'support'}
         <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Support status">{supportAnnouncement}</p>
+        {#if queueError}
+          <div class="section-head">
+            <p class="message error" role="alert">{queueError}</p>
+            <button onclick={() => loadTickets()} disabled={queueLoading}>Retry queue</button>
+          </div>
+        {/if}
         <div class="queue-tools">
           <div class="queue-search">
             <input id="ticket-search" type="search" aria-label="Search tickets" placeholder="Search tickets" bind:value={ticketQuery} oninput={onTicketSearch} />
@@ -1157,7 +1166,7 @@
             </button>
             {#if queueLoading}
               <span>Loading…</span>
-            {:else if !error || ticketTotal}
+            {:else if !queueError}
               <span>{plural(ticketTotal, 'ticket', 'tickets')}{#if ticketsPages > 1} · page {ticketsPage} of {ticketsPages}{/if}</span>
             {/if}
             {#if ticketsPages > 1}<button onclick={() => changeTicketsPage(ticketsPage - 1)} disabled={queueLoading || ticketsPage <= 1}>Prev</button><button onclick={() => changeTicketsPage(ticketsPage + 1)} disabled={queueLoading || ticketsPage >= ticketsPages}>Next</button>{/if}
@@ -1217,7 +1226,7 @@
                 {/each}
               </tbody>
             </table>
-            {#if tickets.length === 0 && !queueLoading && !error}<p class="empty">{ticketQuery || filterCount || ticketStatusFilter ? 'No tickets match these filters.' : 'No tickets yet.'}</p>{/if}
+            {#if tickets.length === 0 && !queueLoading && !queueError}<p class="empty">{ticketQuery || filterCount || ticketStatusFilter ? 'No tickets match these filters.' : 'No tickets yet.'}</p>{/if}
           </section>
           {#if selectedTicket}
             {#key selectedTicket.id}

@@ -1021,3 +1021,50 @@ test('a superseded queue refresh cannot clear a newer failure after two ticket w
   expect(screen.getByRole('alert').textContent).toBe('Latest refresh failed.')
   expect(screen.getByRole('heading', { name: 'Second ticket' })).toBeTruthy()
 })
+
+test('a saved note cannot turn a failed queue refresh into an empty queue', async () => {
+  const ticket = ticketDetail()
+  const other = ticketSummary({ id: 'other', subject: 'Another open ticket' })
+  let unavailable = false
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support?')) {
+      if (unavailable) throw new Error('Queue refresh failed.')
+      return { tickets: [ticket, other], total: 2 }
+    }
+    if (path.endsWith('/ticket-test')) return { ticket }
+    return {}
+  })
+  api.mutate.mockImplementation(async (path: string) => {
+    if (path.endsWith('/priority')) {
+      ticket.priority = 'urgent'
+      unavailable = true
+      return {}
+    }
+    return { note: { ...ticket.notes[0], id: 'another-note', body: 'Keep open' } }
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByText(ticket.subject))
+  await fireEvent.change(await screen.findByLabelText('Ticket priority'), { target: { value: 'urgent' } })
+  await screen.findByText('Queue refresh failed.')
+  await fireEvent.click(screen.getByText(/^Internal notes/))
+  await fireEvent.input(screen.getByLabelText('Internal note'), { target: { value: 'Keep open' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+  await screen.findByText('Internal note added.')
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
+  function expectUnavailable() {
+    expect(screen.queryByText('0 tickets')).toBeNull()
+    expect(screen.queryByText('No tickets yet.')).toBeNull()
+    expect(screen.getByText('Queue refresh failed.')).toBeTruthy()
+  }
+  expectUnavailable()
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry queue' }))
+  await vi.waitFor(() => expect((screen.getByRole('button', { name: 'Retry queue' }) as HTMLButtonElement).disabled).toBe(false))
+  expectUnavailable()
+  unavailable = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry queue' }))
+  await screen.findByText('2 tickets')
+  expect(screen.getByText(other.subject)).toBeTruthy()
+  expect(screen.queryByText('Queue refresh failed.')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Retry queue' })).toBeNull()
+})
