@@ -63,7 +63,7 @@ export function renderEnvFile({ settings, preservedLines = [] }) {
 
 export function localNamePepper(composeEnvironment) {
   const raw = composeEnvironment.get('SESAME_NAME_PEPPER') ?? ''
-  const match = raw.match(/^(?:"([^"\\$]*)"|'([^'\\]*)'|([^\s"'\\$]+))(?:\s+#.*)?$/)
+  const match = raw.match(/^(?:"([^"\\$]*)"|'([^'\\]*)'|([^\s"'\\$]+))(?: +#.*)?$/)
   return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim()
 }
 
