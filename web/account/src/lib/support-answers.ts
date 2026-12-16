@@ -12,8 +12,8 @@ export const CATEGORY_GUIDANCE: Record<SupportCategory, CategoryGuidance> = {
     placeholder: 'What were you trying to do, and what happened instead?',
   },
   account: {
-    include: ['The email address on the account', 'Which page you were on', 'The exact message shown'],
-    placeholder: 'Which page were you on, and what did it say?',
+    include: ['What you need help with', 'Which page you were on', 'The exact message shown'],
+    placeholder: 'How can we help with your account?',
   },
   import: {
     include: ['Which app you exported from', 'The file type, such as CSV or JSON, and not the file itself', 'The message Sesame showed'],
@@ -28,7 +28,7 @@ export const CATEGORY_GUIDANCE: Record<SupportCategory, CategoryGuidance> = {
     placeholder: 'Which browser and website, and what does Settings, Connections say?',
   },
   billing: {
-    include: ['What you tried to buy or activate', 'The email address on the account'],
+    include: ['What you tried to buy or activate', 'What the plan page shows'],
     placeholder: 'What did you try to buy or activate?',
   },
   bug: {
@@ -59,8 +59,8 @@ export const HELP_ENTRIES: HelpEntry[] = [
     categories: ['account', 'general'],
     keywords: ['link code', 'desktop link', 'link my desktop', 'link desktop', 'connect desktop', 'code expired', 'code does not work'],
     title: 'Linking a desktop with a code',
-    answer: 'A link code is one time and works for 10 minutes. Create a new one on the Desktops tab of your account, then enter it in Sesame Settings. Linking needs a verified email and beta access.',
-    link: { label: 'Open your account', path: '/account' },
+    answer: 'Create a one-time code on the Desktops page. In the desktop app, open Settings, then Account, and enter the code before it expires. You need beta access to link a desktop.',
+    link: { label: 'Open Desktops', path: '/account/desktops' },
   },
   {
     id: 'unlock-vault',
@@ -103,7 +103,8 @@ export const HELP_ENTRIES: HelpEntry[] = [
     id: 'mobile-app',
     categories: ['general'],
     keywords: ['mobile app', 'android app', 'ios app', 'iphone app', 'phone app'],
-    title: 'There is no mobile app yet',
-    answer: 'Sesame is a desktop app for now.',
+    title: 'Sesame for Android',
+    answer: 'The Android app is in closed testing. You can download the desktop app for Windows or Linux.',
+    link: { label: 'Download Sesame', path: '/releases', site: true },
   },
 ]

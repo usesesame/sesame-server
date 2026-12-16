@@ -34,7 +34,7 @@ test('connecting is not offered while linking is turned off, and the reason is g
 test('an account without beta access is told how to ask, not to connect', () => {
   const step = nextStep({ ...ready, betaGranted: false })
   expect(step?.id).toBe('request-access')
-  expect(step?.action).toEqual({ kind: 'link', path: '/support/request', label: 'Ask for access' })
+  expect(step?.action).toEqual({ kind: 'link', path: '/support?category=account#new-request', label: 'Ask for access' })
 })
 
 test('an account that already has a desktop has nothing left to do', () => {

@@ -32,7 +32,9 @@ Create the first administrator, which prints a one-time setup link:
 npm run admin:bootstrap -- bootstrap you@example.com
 ```
 
-Registration is invite-only by default. You can change the registration mode or send invitations from the administration portal.
+Registration is invite-only by default. To invite someone to choose a username, run `npm run account:invite -- --unbound`. Share the link privately. Anyone who has it can use it once within 24 hours. An invitation issued with `npm run account:invite -- you@example.com` works only for email registration with that address.
+
+If you set up the stack before username registration, run `npm run setup` again before starting it. It adds `SESAME_NAME_PEPPER` if missing. If this database already used a value, restore that value first. Keep it with your backups. Set `SESAME_SITE_ORIGIN` to your public website for the download and help links.
 
 This stack is for development and runs over plain HTTP, and [DEPLOYMENT.md](DEPLOYMENT.md) covers running the hosted service publicly. If you put the local stack behind TLS, set `SESAME_API_ORIGIN` and each portal origin to its HTTPS address in `deploy/compose/.env`, set `SESAME_SESSION_SECURE` and `SESAME_ADMIN_SESSION_SECURE` to `true`, and run `npm run compose:up` again so the portals pick up the new API address. Every API setting is listed in [.env.example](.env.example).
 

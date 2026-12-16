@@ -3,6 +3,10 @@ import { chmodSync, closeSync, fsyncSync, openSync, renameSync, unlinkSync, writ
 
 const ASSIGNMENT = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/
 
+function envAssignment(line) {
+  return line.match(ASSIGNMENT) ?? line.match(/^\s*(?:export[ \t]+)?(SESAME_NAME_PEPPER)\s*[:=]\s*(.*)$/)
+}
+
 export function writeEnvFileAtomic(path, body, mode = 0o600) {
   const staging = `${path}.staging-${randomBytes(12).toString('hex')}`
   try {
@@ -27,7 +31,7 @@ export function writeEnvFileAtomic(path, body, mode = 0o600) {
 export function parseEnvText(text) {
   const values = new Map()
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    const match = line.match(ASSIGNMENT)
+    const match = envAssignment(line)
     if (match) values.set(match[1], match[2].trim())
   }
   return values
@@ -41,7 +45,7 @@ export function unmanagedEnvLines(text, managedNames) {
   const lines = []
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (line.trim() === '' || line.trimStart().startsWith('#')) continue
-    const match = line.match(ASSIGNMENT)
+    const match = envAssignment(line)
     if (match && managed.has(match[1])) continue
     lines.push(line)
   }
@@ -61,6 +65,12 @@ export function renderEnvFile({ settings, preservedLines = [] }) {
   return body.join('\n')
 }
 
+export function localNamePepper(composeEnvironment) {
+  const raw = composeEnvironment.get('SESAME_NAME_PEPPER') ?? ''
+  const match = raw.match(/^(?:"([^"\\$]*)"|'([^'\\]*)'|([^\s"'\\$]+))(?: +#.*)?$/)
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim()
+}
+
 export function developmentApiEnvironment(processEnv, composeEnvironment) {
   const fromCompose = (name, fallback) => processEnv[name] || composeEnvironment.get(name) || fallback
   const databasePassword = fromCompose('SESAME_DATABASE_APP_PASSWORD', 'sesame-development-only')
@@ -74,6 +84,7 @@ export function developmentApiEnvironment(processEnv, composeEnvironment) {
     SESAME_ADMIN_SESSION_SECURE: fromCompose('SESAME_ADMIN_SESSION_SECURE', 'false'),
     SESAME_CAPABILITY_SIGNING_KEY: fromCompose('SESAME_CAPABILITY_SIGNING_KEY', ''),
     SESAME_ADMIN_ENCRYPTION_KEY: fromCompose('SESAME_ADMIN_ENCRYPTION_KEY', ''),
+    SESAME_NAME_PEPPER: processEnv.SESAME_NAME_PEPPER || localNamePepper(composeEnvironment),
     SESAME_ADMIN_IP_PEPPER: fromCompose('SESAME_ADMIN_IP_PEPPER', ''),
   }
 }

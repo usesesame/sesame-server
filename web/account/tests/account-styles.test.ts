@@ -107,7 +107,7 @@ test('the page title has no rule under it, and row groups sit on one raised card
   expect(rule('.page-header')).not.toMatch(/border/)
   for (const selector of ['.rows', '.spec-rows', '.check-rows', '.rows-empty']) {
     const body = rule(selector)
-    expect(body, selector).toMatch(/background:\s*var\(--surface\)/)
+    expect(body, selector).toMatch(/background:\s*var\(--portal-item\)/)
     expect(body, selector).toMatch(/border-radius:\s*var\(--radius-xl\)/)
     expect(body, selector).toMatch(/box-shadow:\s*var\(--shadow-raised\)/)
     expect(body, selector).not.toMatch(/border-top/)
@@ -116,12 +116,20 @@ test('the page title has no rule under it, and row groups sit on one raised card
   expect(css).toMatch(/:is\(\.rows, \.spec-rows, \.check-rows\) > :last-child\s*\{\s*border-bottom:\s*0;/)
 })
 
-test('the sidebar matches the desktop: its own background, icon rows and an accent tint on the current page', () => {
+test('the sidebar uses the desktop palette, full selection and keyboard focus in both themes', () => {
   expect(rule('.sidebar')).toMatch(/background:\s*var\(--portal-sidebar-bg\)/)
-  expect(css.slice(0, css.indexOf('}'))).toMatch(/--portal-sidebar-bg:\s*var\(--bg-2\)/)
-  expect(rule('.sidebar-nav a')).toMatch(/min-height:\s*var\(--portal-nav-h\)/)
-  expect(rule('.sidebar-nav a[aria-current="page"]')).toMatch(/background:\s*var\(--portal-nav-active\)[^}]*color:\s*var\(--accent-link\)/)
-  expect(rule('.nav-icon')).toMatch(/color:\s*var\(--text-muted\)/)
+  const palette = rule(':root')
+  expect(palette).toContain('--portal-sidebar-bg: light-dark(#f0f1ec, #101813)')
+  expect(palette).toContain('--portal-nav-active: light-dark(#dbe9dc, #354f40)')
+  expect(palette).toContain('--portal-item: light-dark(#fff, #29372f)')
+  expect(palette).toContain('--portal-nav-h: var(--portal-tap)')
+  const row = rule('.sidebar-nav a')
+  expect(row).toContain('min-height: var(--portal-nav-h)')
+  expect(row).toContain('border-radius: var(--radius-lg)')
+  expect(row).toContain('font-size: var(--type-3)')
+  expect(rule('.sidebar-nav a[aria-current="page"]')).toMatch(/background:\s*var\(--portal-nav-active\)[^}]*color:\s*var\(--portal-ink\)/)
+  expect(rule('.sidebar-nav a:focus-visible')).toContain('outline: var(--focus-outline)')
+  expect(rule('.nav-icon')).toContain('color: currentColor')
 })
 
 test('sign-in pages are one centred column with the mark above the title and the form on a raised card', () => {
@@ -140,4 +148,13 @@ test('checkbox rows inside support forms stay inline flex rows with regular weig
   expect(row).toMatch(/display:\s*flex/)
   expect(row).toMatch(/font-weight:\s*var\(--weight-regular\)/)
   expect(rule('.support-form label.check-row .check-input')).toMatch(/top:\s*var\(--space-2\)/)
+})
+
+test('the account and public forms use the portal palette in system and explicit themes', () => {
+  const palette = rule(':root:not([data-theme]),\n:root[data-theme]')
+  expect(palette).toContain('--bg: var(--portal-sidebar-bg)')
+  expect(palette).toContain('--surface: var(--portal-item)')
+  expect(palette).toContain('--text-muted: var(--portal-muted)')
+  expect(palette).toContain('--text: var(--portal-ink)')
+  expect(palette).toContain('--text-heading: var(--portal-ink)')
 })

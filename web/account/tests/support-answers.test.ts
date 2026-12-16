@@ -76,3 +76,21 @@ test('the Sync answer separates Sync you run yourself from Sesame Sync, which is
   expect(entry?.link).toEqual({ label: 'Read the roadmap', path: '/roadmap#sync', site: true })
   expect(entry?.answer).not.toMatch(/review|has to pass/i)
 })
+
+test('desktop code help leads straight to Desktops for username accounts too', () => {
+  const entry = HELP_ENTRIES.find((item) => item.id === 'desktop-link-code')
+  expect(entry?.link?.path).toBe('/account/desktops')
+  expect(entry?.answer).toContain('Settings, then Account')
+  expect(entry?.answer).not.toContain('verified email')
+})
+
+test('account and billing guidance asks about the issue without requesting personal identifiers', () => {
+  expect(CATEGORY_GUIDANCE.account).toEqual({
+    include: ['What you need help with', 'Which page you were on', 'The exact message shown'],
+    placeholder: 'How can we help with your account?',
+  })
+  expect(CATEGORY_GUIDANCE.billing).toEqual({
+    include: ['What you tried to buy or activate', 'What the plan page shows'],
+    placeholder: 'What did you try to buy or activate?',
+  })
+})

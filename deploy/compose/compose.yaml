@@ -47,6 +47,7 @@ services:
       SESAME_ADMIN_SESSION_SECURE: ${SESAME_ADMIN_SESSION_SECURE:-false}
       SESAME_CAPABILITY_SIGNING_KEY: ${SESAME_CAPABILITY_SIGNING_KEY:?Run npm run setup first.}
       SESAME_ADMIN_ENCRYPTION_KEY: ${SESAME_ADMIN_ENCRYPTION_KEY:?Run npm run setup first.}
+      SESAME_NAME_PEPPER: ${SESAME_NAME_PEPPER:?Run npm run setup first.}
       SESAME_ADMIN_IP_PEPPER: ${SESAME_ADMIN_IP_PEPPER:?Run npm run setup first.}
       SESAME_SMTP_ADDR: mailpit:1025
       SESAME_SMTP_FROM: Sesame <accounts@localhost>

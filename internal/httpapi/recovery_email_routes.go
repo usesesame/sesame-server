@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -44,8 +46,9 @@ func validContactCode(code string) bool {
 }
 
 func (a *api) sendRecoveryEmailCode(request *http.Request, store accounts.ContactStore, user accounts.User, email string) (bool, error) {
-	if a.config.EmailSender == nil {
-		return false, errors.New("account email is not configured")
+	sender, ok := a.config.EmailSender.(TransactionalEmailSender)
+	if !ok {
+		return false, errors.New("recovery codes require a transactional email sender")
 	}
 	if !a.identityWithinBudget(request, "recovery-email-account", user.ID, identityMailLimit, identityMailWindow) ||
 		!a.identityWithinBudget(request, "recovery-email-address", email, identityMailLimit, identityMailWindow) {
@@ -56,15 +59,42 @@ func (a *api) sendRecoveryEmailCode(request *http.Request, store accounts.Contac
 		return false, err
 	}
 	expiresAt := time.Now().UTC().Add(contactCodeTTL)
-	if err := store.StartRecoveryEmail(request.Context(), user.ID, user.SecurityGeneration, email, accounts.HashContactCode(user.ID, email, code), expiresAt); err != nil {
-		return false, err
-	}
-	err = a.config.EmailSender.SendAccountEmail(request.Context(), AccountEmail{
+	ctx := request.Context()
+	message := AccountEmail{
 		Kind: "contact-code", To: email, ExpiresAt: expiresAt,
 		Subject: "Your Sesame confirmation code",
 		Body:    "Enter " + code + " in Sesame to use this address for account recovery. The code expires in 30 minutes. If you didn't ask for it, ignore this email.",
+	}
+	err = store.StartRecoveryEmail(ctx, user.ID, user.SecurityGeneration, email, accounts.HashContactCode(user.ID, email, code), expiresAt, func(tx *sql.Tx) error {
+		return sender.SendAccountEmailTx(ctx, tx, message)
 	})
 	return err == nil, err
+}
+
+func (a *api) recoveryEmailNotice(ctx context.Context) accounts.RecoveryEmailNotice {
+	return func(tx *sql.Tx, updated accounts.User, previous string) error {
+		message := AccountEmail{
+			Kind: "security-recovery-email", AccountID: updated.ID, To: updated.Email, CopyTo: previous,
+			ExpiresAt: time.Now().UTC().Add(7 * 24 * time.Hour),
+			Subject:   "Your Sesame recovery email changed",
+			Body:      "A recovery email address was set on your Sesame account. Password reset links go to that address now.",
+		}
+		if updated.Email == "" {
+			message.Subject = "Your Sesame recovery email was removed"
+			message.Body = "The recovery email address was removed from your Sesame account. Use your recovery code if you forget your password."
+		}
+		if a.config.EmailSender == nil {
+			_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
+				AccountID: updated.ID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
+			})
+			return err
+		}
+		sender, ok := a.config.EmailSender.(TransactionalEmailSender)
+		if !ok {
+			return errors.New("recovery notices require a transactional email sender")
+		}
+		return sender.SendAccountEmailTx(ctx, tx, message)
+	}
 }
 
 func (a *api) startRecoveryEmail(response http.ResponseWriter, request *http.Request) {
@@ -140,7 +170,8 @@ func (a *api) confirmRecoveryEmail(response http.ResponseWriter, request *http.R
 		writeEmailAccountConflict(response)
 		return
 	}
-	updated, previous, err := store.ConfirmRecoveryEmail(request.Context(), user.ID, session.SecurityGeneration, code, time.Now().UTC())
+	ctx := request.Context()
+	updated, err := store.ConfirmRecoveryEmail(ctx, user.ID, session.SecurityGeneration, code, time.Now().UTC(), a.recoveryEmailNotice(ctx))
 	switch {
 	case errors.Is(err, accounts.ErrContactCodeInvalid):
 		writeError(response, http.StatusBadRequest, "invalid_code", "That code is wrong or has expired.")
@@ -159,7 +190,6 @@ func (a *api) confirmRecoveryEmail(response http.ResponseWriter, request *http.R
 		return
 	}
 	a.recordAccountEvent(request.Context(), updated.ID, "recovery_email_set", browserLabel(request), nil)
-	a.sendSecurityNotice(request.Context(), updated, previous, "security-recovery-email", "Your Sesame recovery email changed", "A recovery email address was set on your Sesame account. Password reset links go to that address now.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": updated})
 }
 
@@ -182,7 +212,8 @@ func (a *api) removeRecoveryEmail(response http.ResponseWriter, request *http.Re
 	if !a.useSessionConfirmation(response, request, sessionTokenHash) {
 		return
 	}
-	updated, previous, err := store.RemoveRecoveryEmail(request.Context(), user.ID, session.SecurityGeneration)
+	ctx := request.Context()
+	updated, err := store.RemoveRecoveryEmail(ctx, user.ID, session.SecurityGeneration, a.recoveryEmailNotice(ctx))
 	switch {
 	case errors.Is(err, accounts.ErrNoRecoveryEmail):
 		writeError(response, http.StatusNotFound, "no_recovery_email", "This account has no recovery email.")
@@ -198,7 +229,6 @@ func (a *api) removeRecoveryEmail(response http.ResponseWriter, request *http.Re
 		return
 	}
 	a.recordAccountEvent(request.Context(), updated.ID, "recovery_email_removed", browserLabel(request), nil)
-	a.sendSecurityNotice(request.Context(), updated, previous, "security-recovery-email", "Your Sesame recovery email was removed", "The recovery email address was removed from your Sesame account. Use your recovery code if you forget your password.")
 	writeJSON(response, http.StatusOK, map[string]any{"user": updated})
 }
 

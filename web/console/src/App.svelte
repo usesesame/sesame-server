@@ -25,16 +25,16 @@
   type Phase = 'loading' | 'unavailable' | 'setup' | 'pair' | 'signin' | 'app'
   type ViewId = 'devices' | 'members' | 'pairing' | 'audit' | 'owners' | 'sync' | 'settings' | 'updates' | 'system'
 
-  const nav: { id: ViewId; label: string }[] = [
-    { id: 'devices', label: 'Devices' },
-    { id: 'members', label: 'Members' },
-    { id: 'pairing', label: 'Pairing' },
-    { id: 'audit', label: 'Audit log' },
-    { id: 'owners', label: 'Owners' },
-    { id: 'sync', label: 'Sync' },
-    { id: 'settings', label: 'Settings' },
-    { id: 'updates', label: 'Updates' },
-    { id: 'system', label: 'System' },
+  const nav: { id: ViewId; label: string; icon: string }[] = [
+    { id: 'devices', label: 'Devices', icon: 'M3 4h18v13H3zM8 21h8M12 17v4' },
+    { id: 'members', label: 'Members', icon: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 20a7 5 0 0 1 14 0M17 5a3 3 0 0 1 0 6M18 15q3 1 3 5' },
+    { id: 'pairing', label: 'Pairing', icon: 'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2' },
+    { id: 'audit', label: 'Audit log', icon: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3' },
+    { id: 'owners', label: 'Owners', icon: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5' },
+    { id: 'sync', label: 'Sync', icon: 'M3 4v6h6M21 20v-6h-6M3 10a9 9 0 0 1 17-2M21 14a9 9 0 0 1-17 2' },
+    { id: 'settings', label: 'Settings', icon: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z' },
+    { id: 'updates', label: 'Updates', icon: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5' },
+    { id: 'system', label: 'System', icon: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1' },
   ]
 
   let phase = $state<Phase>('loading')
@@ -214,7 +214,9 @@
       <Brand />
       <nav aria-label="Console" use:navEdges bind:this={navNode} data-more={navMore}>
         {#each nav as item (item.id)}
-          <a href="#/{item.id}" aria-current={view === item.id ? 'page' : undefined} onclick={() => { pairingTarget = 'self' }}>{item.label}</a>
+          <a href="#/{item.id}" aria-current={view === item.id ? 'page' : undefined} onclick={() => { pairingTarget = 'self' }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={item.icon} /></svg><span>{item.label}</span>
+          </a>
         {/each}
       </nav>
       <div class="signed-in">

@@ -811,7 +811,14 @@
         <dl class="spec-rows">
           {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
           <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
-          <div><dt>Desktops</dt><dd>{desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}<button class="button button-text button-sm spec-action" type="button" on:click={() => onSelectTab('devices')}>Manage</button></dd></div>
+          <div>
+            <dt>Desktops</dt>
+            <dd>
+              {desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}
+              {#if desktopCount > 0}<a class="button button-text button-sm spec-action" href={`${siteOrigin}/releases`} aria-label="Desktop releases">Releases</a>{/if}
+              <button class="button button-text button-sm" class:spec-action={desktopCount === 0} type="button" on:click={() => onSelectTab('devices')}>Manage</button>
+            </dd>
+          </div>
           {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
           <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
           <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
@@ -985,7 +992,7 @@
         {:else if link?.state === 'pending' && link.code && linkSeconds > 0}
           <div class="code-card">
             <div class="code-card-head">
-              <div><p class="code-card-title">Desktop code</p><p class="code-card-hint">Enter it in Sesame Settings.</p></div>
+              <div><p class="code-card-title">Desktop code</p><p class="code-card-hint">In the desktop app, open Settings, then Account, and enter this code.</p></div>
               <p class="code-time" aria-label={`${linkSeconds} seconds remaining`}><span class="code-time-value">{linkCountdown}</span><span class="code-time-label">left</span></p>
             </div>
             <svg class="code-time-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="code-time-track" width="100" height="3" /><rect class="code-time-fill" width={linkFraction * 100} height="3" /></svg>
@@ -1006,6 +1013,7 @@
             <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Connect another desktop</button>
           </div>
         {:else}
+          <p class="group-note"><a href={`${siteOrigin}/releases`}>Download Sesame</a> and open Settings, then Account. Enter the code there to link the app without uploading your vault.</p>
           <div class="password-action">
             {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
             <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>

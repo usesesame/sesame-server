@@ -228,7 +228,7 @@ test('the common questions say Sync works on a server you run and that Sesame Sy
   expect(answer?.textContent).toBe('Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the roadmap has the details.')
   expect(answer?.querySelector('a')?.getAttribute('href')).toBe('https://website.test.invalid/roadmap#sync')
   const extension = screen.getByText('Is there a mobile app or browser extension?').closest('details')?.querySelector('p')
-  expect(extension?.textContent).toBe('There is no mobile app yet. The Chrome extension is in the Chrome Web Store and needs Sesame 0.4.1 or newer.')
+  expect(extension?.querySelector('a')?.getAttribute('href')).toBe('https://website.test.invalid/support#pair-browser')
 })
 
 test('prefills category and technical details from the query string', async () => {
@@ -328,4 +328,37 @@ test('a late response for the automatically opened request does not replace a ne
   expect((screen.getByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('The import still stops after the update.')
   expect(screen.getByRole('button', { name: /Import stops halfway/ }).getAttribute('aria-current')).toBe('true')
   expect(screen.queryByText('Loading request…')).toBeNull()
+})
+
+test.each(['/support?category=billing#new-request', '/support#new-request'])('a new request at %s keeps focus when ticket history arrives', async (path) => {
+  window.history.replaceState({}, '', path)
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
+  support.getSupportTicket.mockResolvedValue(ticketDetail())
+  render(SupportPage, { account })
+  await screen.findByRole('button', { name: /Cannot sign in/ })
+  expect(support.getSupportTicket).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'New request' }))
+  expect(document.activeElement?.id).toBe(window.location.hash.slice(1))
+  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe(path.includes('billing') ? 'billing' : 'general')
+  expect(window.location.search).toBe('')
+  expect(support.submitSupportRequest).not.toHaveBeenCalled()
+})
+
+test.each(['category=account', 'category=billing&intent=sync'])('a link with %s preserves the unfinished request', (query) => {
+  const draft = { category: 'bug', subject: 'Import stops', message: 'The import stops after three entries.' }
+  sessionStorage.setItem('sesame-support-draft-v1', JSON.stringify(draft))
+  window.history.replaceState({}, '', '/support?' + query + '#new-request')
+  render(SupportPage, { account: null })
+  expect(screen.getByText(/We kept your unfinished request/)).toBeTruthy()
+  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe(draft.category)
+  expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe(draft.subject)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(draft.message)
+  expect(JSON.parse(sessionStorage.getItem('sesame-support-draft-v1')!)).toEqual(draft)
+})
+
+test('the mobile suggestion and common question agree on Android availability', async () => {
+  render(SupportPage, { account: null })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Is there an Android app?' } })
+  expect(screen.getByText('Is there a mobile app or browser extension?').closest('details')?.textContent).toContain('The Android app is in closed testing.')
+  expect(screen.getByRole('heading', { name: 'Sesame for Android' }).closest('article')?.textContent).toContain('The Android app is in closed testing.')
 })

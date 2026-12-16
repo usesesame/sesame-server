@@ -58,3 +58,9 @@ test('two-column parts of the pages fold to one column on a phone', () => {
   expect(phoneRule('.spec-rows > div')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
   expect(phoneRule('.inline-form')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
 })
+
+test('the public header keeps the site and sign-in action reachable on narrow phones', () => {
+  expect(phoneRule('.public-bar')).toContain('flex-wrap: wrap')
+  expect(phoneRule('.public-actions')).toContain('flex-wrap: wrap')
+  expect(phoneRule('.public-site')).toContain('overflow-wrap: anywhere')
+})

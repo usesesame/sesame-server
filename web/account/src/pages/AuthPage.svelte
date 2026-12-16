@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { newRequestPath } from '../lib/support'
   import { onDestroy, onMount, tick } from 'svelte'
   import { getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus } from '../lib/auth'
   import { ApiError, type AccountStatement } from '../lib/api'
@@ -106,6 +107,7 @@
 
   onMount(() => {
     if (isRegistering) {
+      if (new URLSearchParams(window.location.search).has('invite')) window.history.replaceState(window.history.state, '', `/register${nextQuery}`)
       void loadRegistration()
       return
     }
@@ -273,7 +275,7 @@
       <h1>Invite only for now</h1>
       <div class="auth-form registration-closed">
         <p>Open your invitation link, or ask for one.</p>
-        <a class="button" href="/support/request">Ask for an invitation</a>
+        <a class="button" href={newRequestPath('account')}>Ask for an invitation</a>
         <a class="button button-soft" href="/login">Back to sign in</a>
       </div>
     {:else if step === 'code' && created}

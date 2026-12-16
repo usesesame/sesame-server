@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { describeFailure, legalVersions, redact, reporter, repositoryRoot, startStack } from './hosted-stack.mjs'
-import { accountSeesVault, provisionAccount, pushAndPull, turnSyncOn } from './hosted-journey.mjs'
+import { accountSeesVault, checkUsernameRegistration, provisionAccount, pushAndPull, turnSyncOn } from './hosted-journey.mjs'
 
 async function main(report, stack) {
   const { check } = report
@@ -14,7 +15,9 @@ async function main(report, stack) {
     stack.migrate(binaries)
   })
   const api = await check('the API starts on a loopback port with the hosted settings and reports ready', async () => stack.startApi(binaries))
-  const context = await provisionAccount(stack, { binaries, legal: legalVersions(repositoryRoot), report })
+  const options = { binaries, legal: legalVersions(repositoryRoot), report }
+  const context = await provisionAccount(stack, options)
+  await checkUsernameRegistration(stack, options)
   await turnSyncOn(stack, context, { report })
   await pushAndPull(stack, context, { report })
   await accountSeesVault(context, { report })
@@ -29,7 +32,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const started = Date.now()
   let stack
   try {
-    stack = await startStack({ label: 'smoke' })
+    stack = await startStack({ label: 'smoke', apiSettings: { SESAME_NAME_PEPPER: randomBytes(32).toString('hex') } })
     await main(report, stack)
     console.log(`Hosted smoke passed: ${report.passed} checks in ${Math.round((Date.now() - started) / 1000)} seconds.`)
   } catch (error) {

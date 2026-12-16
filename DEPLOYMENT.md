@@ -278,7 +278,9 @@ turn both on together.
   `SESAME_MAIL_ALLOWED_DOMAINS` lists further address domains separated by
   commas.
 - `SESAME_NAME_PEPPER` is at least 32 characters, and the API refuses to
-  start when Mail is on without it. Username sign-up and choosing a username
+  start when Mail is on without it. Before the first upgrade that offers
+  username registration, confirm that the production API has the original
+  value or create one if the database has never used one. Username sign-up and choosing a username
   need it whether Mail is on or off, and answer `503 names_unavailable`
   without it. The API keeps a keyed hash of every username and every name a
   mailbox or alias has used, so a deleted person's name is never given to
@@ -809,7 +811,9 @@ Those are normal.
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a
   one-time registration link that lasts 24 hours and works for an email
-  sign-up or a username sign-up through the API. `adminctl invite <email>`
+  sign-up or a username sign-up. The local wrapper issues the same link with
+  `npm run account:invite -- --unbound`. Keep it private because anyone who
+  has it can register. `adminctl invite <email>`
   prints one bound to that address, which only an email sign-up with that
   address can use.
 - **Sync starts off.** The `cloud_sync_available` flag is false until you
