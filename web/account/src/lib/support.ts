@@ -7,7 +7,7 @@ export const SUPPORT_CATEGORIES: Array<{ value: SupportCategory; label: string }
   { value: 'account', label: 'Account & sign-in' },
   { value: 'import', label: 'Import & migration' },
   { value: 'sync', label: 'Sesame Sync' },
-  { value: 'browser_helper', label: 'Browser helper' },
+  { value: 'browser_helper', label: 'Browser extension' },
   { value: 'billing', label: 'Billing & licences' },
   { value: 'bug', label: 'Bug report' },
 ]

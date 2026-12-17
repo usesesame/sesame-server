@@ -226,7 +226,11 @@
         }}
       />
     {:else if page === 'support'}
-      <SupportPage {account} />
+      {#if authState.state === 'loading'}
+        <p class="page-loading" role="status">Loading support…</p>
+      {:else}
+        {#key account?.id}<SupportPage {account} />{/key}
+      {/if}
     {:else if page === 'support-request'}
       <SupportRequestPage {account} authLoading={authState.state === 'loading'} />
     {:else if page === 'report'}

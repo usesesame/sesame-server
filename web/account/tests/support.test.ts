@@ -86,7 +86,7 @@ test('does not mistake ordinary hyphenated text or short identifiers for a recov
 
 test('maps categories and falls back to General', async () => {
   const { supportCategoryLabel } = await import('../src/lib/support')
-  expect(supportCategoryLabel('browser_helper')).toBe('Browser helper')
+  expect(supportCategoryLabel('browser_helper')).toBe('Browser extension')
   expect(supportCategoryLabel('something-unknown')).toBe('General')
 })
 

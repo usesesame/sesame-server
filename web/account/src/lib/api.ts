@@ -60,6 +60,7 @@ export const API_ROUTES = {
   activity: '/v1/account/activity',
   notifications: '/v1/account/notifications',
   downloads: '/v1/account/downloads',
+  latestRelease: '/v1/releases/latest',
 	downloadTickets: '/v1/account/download-tickets',
   supportRequests: '/v1/support/requests',
   support: '/v1/support',
