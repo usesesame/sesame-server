@@ -169,7 +169,7 @@
     try {
       const list = await getSupportTickets()
       if (request !== ticketListRequest) return
-      const first = ticketsLoaded ? null : list.find(ticket => ticket.unreadCount > 0) ?? list[0]
+      const first = ticketsLoaded || selectedTicket ? null : list.find(ticket => ticket.unreadCount > 0) ?? list[0]
       tickets = list
       ticketsLoaded = true
       if (formOpen || ticketSelection !== selectionAtStart || ticketLoading) return
@@ -185,7 +185,7 @@
       }
     } catch (reason) {
       if (request !== ticketListRequest) return
-      if (!ticketsLoaded) formOpen = true
+      if (!ticketsLoaded && !selectedTicket && ticketSelection === selectionAtStart) formOpen = true
       portalError = reason instanceof Error ? reason.message : 'Your support requests could not be loaded.'
     } finally {
       if (request === ticketListRequest) ticketsLoading = false
@@ -330,9 +330,9 @@
 
   <div class="support-workspace" class:with-history={tickets.length > 0}>
     {#if account}
-      {#if ticketsLoading && tickets.length === 0 && !showForm}
+      {#if ticketsLoading && tickets.length === 0 && !showForm && !selectedTicket}
         <p class="rows-empty" role="status">Loading your requests…</p>
-      {:else if tickets.length === 0 && ticketsLoaded}
+      {:else if tickets.length === 0 && ticketsLoaded && !selectedTicket && !receipt}
         <p class="visually-hidden">No requests yet.</p>
       {:else if tickets.length > 0}
         <div class="support-ticket-list" role="group" aria-label="Your support requests">
@@ -438,7 +438,7 @@
           </form>
         {/if}
       </div>
-    {:else if tickets.length > 0}
+    {:else if selectedTicket || tickets.length > 0}
       <div class="support-thread" aria-live="polite">
         {#if ticketLoading}
           <p class="rows-empty">Loading request…</p>

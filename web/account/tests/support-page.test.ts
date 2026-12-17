@@ -151,17 +151,23 @@ test('loads the account history and opens a conversation', async () => {
   expect(screen.getByRole('button', { name: 'Close request' })).toBeTruthy()
 })
 
-test('closes a request and offers the reopen path', async () => {
+test('closes a request and restores its reply box on reopen', async () => {
   const open = ticketDetail()
   const closed = ticketDetail({ status: 'closed', canClose: false, canReopen: true })
   support.getSupportTickets.mockResolvedValue([ticketSummary()])
   support.getSupportTicket.mockResolvedValueOnce(open).mockResolvedValue(closed)
   support.closeSupportTicket.mockResolvedValue(closed)
+  support.reopenSupportTicket.mockResolvedValue(open)
   render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Add a follow-up'), { target: { value: 'One more detail' } })
   await fireEvent.click(await screen.findByRole('button', { name: 'Close request' }))
   expect(support.closeSupportTicket).toHaveBeenCalledWith('ticket-test')
   expect(await screen.findByText('This request is closed. You can reopen it within 30 days of closing.')).toBeTruthy()
-  expect(await screen.findByRole('button', { name: 'Reopen request' })).toBeTruthy()
+  expect(screen.queryByLabelText('Add a follow-up')).toBeNull()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Reopen request' }))
+  expect(support.reopenSupportTicket).toHaveBeenCalledWith('ticket-test')
+  expect((await screen.findByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('One more detail')
+  expect(await screen.findByRole('button', { name: 'Close request' })).toBeTruthy()
 })
 
 test('says a request closed automatically after a time without activity', async () => {
@@ -437,6 +443,34 @@ test('sending twice creates one request and a failed refresh keeps its receipt',
   await screen.findByText('History unavailable')
   expect(screen.getByText('Request ref-test')).toBeTruthy()
   expect(screen.queryByLabelText('Short title')).toBeNull()
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ id: 'ref-test', subject: 'Import fails' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'View request' }))
+  expect(screen.queryByText('No requests yet.')).toBeNull()
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import fails' })))
+  expect(screen.getByLabelText('Add a follow-up')).toBeTruthy()
+})
+
+test('a late history failure and retry keep the conversation opened from a receipt', async () => {
+  let rejectHistory!: (reason: Error) => void
+  support.getSupportTickets.mockRejectedValueOnce(new Error('Initial history unavailable'))
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectHistory = reject }))
+    .mockResolvedValue([ticketSummary({ unreadCount: 1 }), ticketSummary({ id: 'new', subject: 'Import fails' })])
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  support.getSupportTicket.mockImplementation(async (id: string) => id === 'new'
+    ? ticketDetail({ id, subject: 'Import fails' }) : ticketDetail())
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'View request' }))
+  await fireEvent.input(screen.getByLabelText('Add a follow-up'), { target: { value: 'A new detail' } })
+  rejectHistory(new Error('History still unavailable'))
+  await screen.findByText('History still unavailable')
+  expect(screen.getByRole('heading', { name: 'Import fails' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByRole('button', { name: /Cannot sign in/ })
+  expect(support.getSupportTicket).not.toHaveBeenCalledWith('ticket-test')
+  expect((screen.getByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('A new detail')
 })
 
 test('browser status and a manually entered version survive a failed send and clear on success', async () => {
@@ -449,8 +483,13 @@ test('browser status and a manually entered version survive a failed send and cl
   await fireEvent.click(setup)
   await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Needs repair' }))
   await fireEvent.input(screen.getByLabelText('App version'), { target: { value: '1.1.2' } })
+  await fireEvent.input(screen.getByLabelText('Diagnostic code'), { target: { value: 'UI-EXAMPLE' } })
+  await fireEvent.input(screen.getByLabelText('Request ID'), { target: { value: 'req-example' } })
   await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Pairing trouble' } })
   await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'My browser cannot find the app.' } })
+  expect(JSON.parse(sessionStorage.getItem('sesame-support-draft-v1')!)).toEqual({
+    category: 'browser_helper', subject: 'Pairing trouble', message: 'My browser cannot find the app.',
+  })
   await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
   await screen.findByText('Please try again.')
   expect((screen.getByLabelText('App version') as HTMLInputElement).value).toBe('1.1.2')
@@ -488,4 +527,23 @@ test('version choices only load on demand and never overwrite a typed version', 
   } finally {
     fetch.mockRestore()
   }
+})
+
+test.each(['success', 'failure'])('an older history %s cannot replace the list refreshed after sending', async (result) => {
+  window.history.replaceState({}, '', '/support#new-request')
+  let finish!: () => void
+  support.getSupportTickets.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => result === 'success' ? resolve([]) : reject(new Error('Old history error'))
+  })).mockResolvedValue([ticketSummary({ id: 'new', subject: 'Import fails' })])
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  render(SupportPage, { account })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await screen.findByRole('button', { name: /Import fails/ })
+  finish()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(screen.queryByText('Old history error')).toBeNull()
+  expect(screen.getByRole('button', { name: /Import fails/ })).toBeTruthy()
+  expect(screen.getByText('Request new')).toBeTruthy()
 })
