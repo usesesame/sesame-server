@@ -39,9 +39,12 @@
       anchor.style.setProperty('--trigger-top', top + 'px')
     }
     positionMenu()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(positionMenu)
+    if (anchor.parentElement) observer?.observe(anchor.parentElement)
     window.addEventListener('scroll', positionMenu, true)
     window.addEventListener('resize', positionMenu)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('scroll', positionMenu, true)
       window.removeEventListener('resize', positionMenu)
     }

@@ -693,7 +693,10 @@ normal authorization failure and must link again.
 - `GET /v1/account/support` lists requests owned by the signed-in account,
   including unread staff-reply counts and close/reopen eligibility.
 - `GET /v1/account/support/{id}` returns that account's user/staff conversation
-  and marks only that thread read.
+  without changing its unread count.
+- `POST /v1/account/support/{id}/read` takes `{messageId}` after the portal
+  displays a staff reply. It marks that account's conversation as read through
+  the specified reply and returns `204`. Later replies remain unread.
 - `POST /v1/account/support/{id}/reply` adds a text-only user follow-up.
 - `POST /v1/account/support/{id}/close` closes the user's open request.
 - `POST /v1/account/support/{id}/reopen` reopens a request closed by the user

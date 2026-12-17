@@ -342,3 +342,25 @@ test('register stops before posting when the check cannot start', async () => {
   })).rejects.toThrow()
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/register'))).toBe(false)
 })
+
+test.each([200, 401, 503])('the session deadline covers a stalled %i response body', async status => {
+  const { loadAuthState } = await import('../src/lib/auth')
+  vi.useFakeTimers()
+  try {
+    let signal!: AbortSignal
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      signal = init.signal
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(new DOMException('Timed out', 'AbortError')))
+        },
+      }), { status })
+    })
+    const pending = loadAuthState()
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(signal.aborted).toBe(true)
+    await expect(pending).resolves.toEqual({ state: 'offline' })
+  } finally {
+    vi.useRealTimers()
+  }
+})

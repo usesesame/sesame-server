@@ -332,6 +332,7 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "GET /v1/downloads/{ticket}", service.redeemDownloadTicket)
 	service.route(mux, web, "GET /v1/account/support", service.accountSupportTickets)
 	service.route(mux, web, "GET /v1/account/support/{ticketID}", service.accountSupportTicket)
+	service.route(mux, web, "POST /v1/account/support/{ticketID}/read", service.accountSupportTicketAction("read"))
 	service.route(mux, web, "POST /v1/account/support/{ticketID}/reply", service.accountSupportTicketAction("reply"))
 	service.route(mux, web, "POST /v1/account/support/{ticketID}/close", service.accountSupportTicketAction("close"))
 	service.route(mux, web, "POST /v1/account/support/{ticketID}/reopen", service.accountSupportTicketAction("reopen"))

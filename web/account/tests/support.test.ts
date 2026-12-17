@@ -207,3 +207,15 @@ test('rejects a secret-shaped guest reply before any request', async () => {
   await expect(replyToSupportAccess('guest-token-test', 'password: hunter2')).rejects.toThrow('Remove a password-shaped value before sending.')
   expect(fetchMock).not.toHaveBeenCalled()
 })
+
+test('a read acknowledgment uses the ticket path, staff message ID and CSRF token', async () => {
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' }) : new Response(null, { status: 204 }))
+  const { markSupportRead } = await import('../src/lib/support')
+  await markSupportRead('ticket-test', 'reply-1')
+  const [url, init] = fetchMock.mock.calls.at(-1)!
+  expect(url).toBe('https://api.test.invalid/v1/account/support/ticket-test/read')
+  expect(init.method).toBe('POST')
+  expect(JSON.parse(init.body)).toEqual({ messageId: 'reply-1' })
+  expect(new Headers(init.headers).get('X-Sesame-CSRF')).toBe('csrf-test')
+})

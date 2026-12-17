@@ -165,3 +165,30 @@ test('moving focus outside dismisses the menu and it can immediately reopen', as
   await fireEvent.keyDown(trigger, { key: 'ArrowUp' })
   expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Sign out' }))
 })
+
+test('the open menu follows the footer when a sign-out error moves its trigger', async () => {
+  let resize!: () => void
+  const observe = vi.fn()
+  const disconnect = vi.fn()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback }
+    observe = observe
+    disconnect = disconnect
+  })
+  try {
+    render(AccountMenu, props({ signingOut: true }).props)
+    const trigger = screen.getByRole('button', { name: /Account menu/ })
+    const anchor = trigger.parentElement!
+    let top = 480
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top }) as DOMRect)
+    await fireEvent.click(trigger)
+    expect(observe).toHaveBeenCalledWith(anchor.parentElement)
+    top = 420
+    resize()
+    expect(anchor.style.getPropertyValue('--trigger-top')).toBe('420px')
+    await fireEvent.click(trigger)
+    expect(disconnect).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

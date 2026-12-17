@@ -5,6 +5,7 @@ import type { SupportTicketDetail, SupportTicketSummary } from '../src/lib/suppo
 const support = vi.hoisted(() => ({
   getSupportTickets: vi.fn(),
   getSupportTicket: vi.fn(),
+  markSupportRead: vi.fn(),
   closeSupportTicket: vi.fn(),
   reopenSupportTicket: vi.fn(),
   replyToSupportTicket: vi.fn(),
@@ -61,6 +62,7 @@ afterEach(() => {
   cleanup()
   support.getSupportTickets.mockReset()
   support.getSupportTicket.mockReset()
+  support.markSupportRead.mockReset()
   support.closeSupportTicket.mockReset()
   support.reopenSupportTicket.mockReset()
   support.replyToSupportTicket.mockReset()
@@ -546,4 +548,128 @@ test.each(['success', 'failure'])('an older history %s cannot replace the list r
   expect(screen.queryByText('Old history error')).toBeNull()
   expect(screen.getByRole('button', { name: /Import fails/ })).toBeTruthy()
   expect(screen.getByText('Request new')).toBeTruthy()
+})
+
+test('only a displayed conversation acknowledges its latest staff reply', async () => {
+  const staff = { id: 'm1', authorRole: 'staff' as const, body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' }
+  const detail = ticketDetail({ unreadCount: 2, messages: [staff, { ...staff, id: 'm2', body: 'Please retry.' }] })
+  let finish!: (value: SupportTicketDetail) => void
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 2 })])
+  support.getSupportTicket.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue(detail)
+  support.markSupportRead.mockImplementation(async () => {
+    expect(screen.getByText('Please retry.')).toBeTruthy()
+  })
+  render(SupportPage, { account })
+  await screen.findByText('Loading request…')
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  finish(detail)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(support.markSupportRead).not.toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: /Cannot sign in/ }))
+  await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledWith('ticket-test', 'm2'))
+  expect(support.markSupportRead).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(screen.queryByLabelText('2 unread support replies')).toBeNull())
+})
+
+test('a background tab waits for the conversation to become visible', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
+    support.getSupportTicket.mockResolvedValue(ticketDetail({ unreadCount: 1, messages: [
+      { id: 'm1', authorRole: 'staff', body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' },
+    ] }))
+    render(SupportPage, { account })
+    await screen.findByText('Try the update.')
+    expect(support.markSupportRead).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledWith('ticket-test', 'm1'))
+  } finally {
+    hidden.mockRestore()
+  }
+})
+
+test('a failed acknowledgment leaves the reply visible and unread', async () => {
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ unreadCount: 1, messages: [
+    { id: 'm1', authorRole: 'staff', body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' },
+  ] }))
+  support.markSupportRead.mockRejectedValue(new Error('Offline'))
+  render(SupportPage, { account })
+  await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledTimes(1))
+  expect(screen.getByText('Try the update.')).toBeTruthy()
+  expect(screen.getByLabelText('1 unread support reply')).toBeTruthy()
+})
+
+test('a receipt conversation remains reachable without a history row', async () => {
+  support.getSupportTickets.mockRejectedValue(new Error('History unavailable'))
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ id: 'new', subject: 'Import fails' }))
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'View request' }))
+  await fireEvent.input(await screen.findByLabelText('Add a follow-up'), { target: { value: 'Please help' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to request' }))
+  expect((screen.getByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('Please help')
+  expect(support.getSupportTicket).toHaveBeenCalledTimes(1)
+  expect(support.getSupportTickets).toHaveBeenCalledTimes(2)
+})
+
+test('clearing a prefilled browser status keeps focus on its trigger', async () => {
+  window.history.replaceState({}, '', '/support?browserIntegration=ready')
+  render(SupportPage)
+  const trigger = screen.getByLabelText('Browser autofill setup')
+  await fireEvent.click(trigger)
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Not checked' }))
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.textContent).toContain('Not checked')
+})
+
+test('reopening technical details retries unavailable feeds and retains previous suggestions', async () => {
+  let round = 0
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const platform = String(url).endsWith('windows') ? 'windows' : 'linux'
+    if (round === 1 && platform === 'windows') return Response.json({ available: true, platform, version: '1.0.0' })
+    if (round === 2 && platform === 'linux') return Response.json({ available: true, platform, version: '1.0.1' })
+    return new Response(null, { status: 503 })
+  })
+  try {
+    render(SupportPage)
+    const field = screen.getByLabelText('App version') as HTMLInputElement
+    const details = field.closest('details')!
+    const toggle = details.querySelector('summary')!
+    await fireEvent.click(toggle)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await fireEvent.input(field, { target: { value: '0.9.0' } })
+    for (const version of ['1.0.0', '1.0.1']) {
+      round++
+      await fireEvent.click(toggle)
+      await fireEvent.click(toggle)
+      await screen.findByRole('button', { name: version })
+    }
+    expect(screen.getByRole('button', { name: '1.0.0' })).toBeTruthy()
+    expect(field.value).toBe('0.9.0')
+  } finally {
+    fetch.mockRestore()
+  }
+})
+
+test.each(['Diagnostic code', 'Request ID'])('invalid %s links are ignored and edits reopen technical details', async label => {
+  window.history.replaceState({}, '', '/support?diagnosticCode=_abc&requestId=-abc')
+  render(SupportPage)
+  const input = screen.getByLabelText(label) as HTMLInputElement
+  expect(input.value).toBe('')
+  const details = input.closest('details')!
+  await fireEvent.input(input, { target: { value: '-bad' } })
+  await fireEvent.invalid(input)
+  expect(details.open).toBe(true)
+  expect(screen.getByRole('alert').textContent).toContain(label)
+  await fireEvent.click(details.querySelector('summary')!)
+  expect(details.open).toBe(false)
+  await fireEvent.invalid(input)
+  expect(details.open).toBe(true)
+  expect(document.activeElement).toBe(input)
 })

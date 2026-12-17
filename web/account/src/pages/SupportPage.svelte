@@ -11,6 +11,7 @@
     findSecretShapedText,
     getSupportMetadata,
     getSupportTicket,
+    markSupportRead,
     getSupportTickets,
     closeSupportTicket,
     reopenSupportTicket,
@@ -28,6 +29,7 @@
   import { clearSupportDraft, loadSupportDraft, matchHelp, relatedOpenTickets, saveSupportDraft } from '../lib/support-help'
 
   export let account: Account | null = null
+  export let onUnreadChange: (count: number) => void = () => {}
 
   let email = ''
   let subject = ''
@@ -47,7 +49,10 @@
   let portalError = ''
   const replies = new Map<string, string>()
   let reply = ''
-  let versions: string[] | null = null
+  let versions: string[] = []
+  let loadingVersions = false
+  let browserPrefilled = false
+  let detailError = ''
   let detailsOpen = false
   let ticketListRequest = 0
   let ticketSelection = 0
@@ -76,9 +81,59 @@
   $: showForm = !account || formOpen
 
   async function loadVersions(event: Event & { currentTarget: HTMLDetailsElement }) {
-    if (!event.currentTarget.isConnected || !event.currentTarget.open || versions !== null) return
-    versions = []
-    versions = await desktopVersions(Boolean(account))
+    if (!event.currentTarget.isConnected || !event.currentTarget.open || loadingVersions) return
+    loadingVersions = true
+    try {
+      const current = await desktopVersions(Boolean(account))
+      versions = [...new Set([...current, ...versions])].slice(0, 4)
+    } finally {
+      loadingVersions = false
+    }
+  }
+
+  function invalidDetail(event: Event & { currentTarget: HTMLInputElement }, label: string) {
+    event.preventDefault()
+    const input = event.currentTarget
+    const details = input.closest('details')
+    if (!details || details.querySelector('input:invalid') !== input) return
+    details.open = true
+    detailError = label + ' must start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.'
+    void tick().then(() => input.focus())
+  }
+
+  function acknowledge(node: HTMLElement, ticket: SupportTicketDetail) {
+    let current = ticket
+    let pending = false
+    async function displayed() {
+      const shown = current
+      await tick()
+      if (pending || shown !== selectedTicket || !node.isConnected || document.hidden || !shown.unreadCount) return
+      const last = shown.messages.filter(message => message.authorRole === 'staff').at(-1)
+      if (!last) return
+      pending = true
+      try {
+        await markSupportRead(shown.id, last.id)
+        const row = tickets.find(item => item.id === shown.id)
+        if (row && row.updatedAt === shown.updatedAt) {
+          tickets = tickets.map(item => item === row ? { ...item, unreadCount: 0 } : item)
+          onUnreadChange(tickets.reduce((total, item) => total + item.unreadCount, 0))
+        }
+      } catch {
+        pending = false
+      }
+    }
+    const check = () => void displayed()
+    document.addEventListener('visibilitychange', check)
+    check()
+    return {
+      update(next: SupportTicketDetail) {
+        if (current === next) return
+        current = next
+        pending = false
+        check()
+      },
+      destroy() { document.removeEventListener('visibilitychange', check) },
+    }
   }
 
   function supportEmailNotice(metadataUnavailable: boolean, metadata: SupportMetadata | null, currentAccount: Account | null, replyEmail: boolean | null) {
@@ -124,10 +179,11 @@
         message = 'I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.'
       }
       appVersion = prefill('appVersion').slice(0, 40)
-      diagnosticCode = prefill('diagnosticCode').slice(0, 64)
-      const browser = prefill('browserIntegration')
-      if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(browser)) browserIntegration = browser
-      requestId = prefill('requestId').slice(0, 64)
+      const reference = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : ''
+      diagnosticCode = reference(prefill('diagnosticCode'))
+      browserIntegration = reference(prefill('browserIntegration'))
+      browserPrefilled = Boolean(browserIntegration)
+      requestId = reference(prefill('requestId'))
     }
     detailsOpen = Boolean(appVersion || browserIntegration || diagnosticCode || requestId)
     if (newRequest) void openForm()
@@ -233,6 +289,9 @@
         ...(requestId.trim() ? { requestId: requestId.trim() } : {}),
       })
       receipt = result.requestId
+      selectedTicket = null
+      browserPrefilled = false
+      detailError = ''
       resumedDraft = false
       clearSupportDraft()
       subject = ''
@@ -254,12 +313,21 @@
 
   async function openForm() {
     ++ticketSelection
-    selectedTicket = null
     ticketLoading = false
     receipt = ''
     formOpen = true
     await tick()
     document.getElementById('new-request')?.focus()
+  }
+
+  async function backToRequest() {
+    if (!selectedTicket || sending) return
+    ++ticketSelection
+    ticketLoading = false
+    formOpen = false
+    reply = replies.get(selectedTicket.id) ?? ''
+    await tick()
+    document.getElementById('support-thread-title')?.focus()
   }
 
   function helpHref(link: { path: string; site?: boolean }) {
@@ -317,6 +385,9 @@
         <h2 class="section-title" id="support-requests-heading" tabindex="-1">Your requests</h2>
         <div class="button-row button-row-end">
           <button class="button button-text button-sm" type="button" on:click={() => loadTickets()} disabled={ticketsLoading || sending || updating}>{ticketsLoading ? 'Refreshing…' : 'Refresh'}</button>
+          {#if showForm && selectedTicket && !tickets.some(item => item.id === selectedTicket?.id)}
+            <button type="button" class="button button-secondary button-sm" disabled={sending} on:click={backToRequest}>Back to request</button>
+          {/if}
           {#if !showForm}<button class="button button-secondary button-sm" type="button" on:click={openForm} disabled={updating}>{hasDraft ? 'Continue draft' : 'New request'}</button>{/if}
         </div>
       </div>
@@ -339,7 +410,7 @@
           {#each tickets as ticket (ticket.id)}
             <button
               type="button"
-              aria-current={selectedTicket?.id === ticket.id ? 'true' : undefined}
+              aria-current={!showForm && selectedTicket?.id === ticket.id ? 'true' : undefined}
               disabled={sending || updating}
               on:click={() => openTicket(ticket.id)}
             >
@@ -424,12 +495,13 @@
                       </div>
                     {/if}
                   </div>
-                  <label>Diagnostic code<input type="text" bind:value={diagnosticCode} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="UI-7F2A" /></label>
-                  {#if category === 'browser_helper' || browserIntegration}
+                  <label>Diagnostic code<input type="text" bind:value={diagnosticCode} on:invalid={(event) => invalidDetail(event, 'Diagnostic code')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="UI-7F2A" /></label>
+                  {#if category === 'browser_helper' || browserPrefilled || browserIntegration}
                     <SupportChoice label="Browser autofill setup" options={browserChoices} bind:value={browserIntegration} />
                   {/if}
-                  <label>Request ID<input type="text" bind:value={requestId} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="req-1234" /></label>
+                  <label>Request ID<input type="text" bind:value={requestId} on:invalid={(event) => invalidDetail(event, 'Request ID')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="req-1234" /></label>
                 </div>
+                {#if detailError}<p class="inline-notice inline-danger" role="alert">{detailError}</p>{/if}
               </details>
               <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/notifications">Change your reply email setting</a>.{/if}</p>
               {#if error}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{error}</p>{/if}
@@ -445,7 +517,7 @@
         {:else if selectedTicket}
           <header class="support-thread-head">
             <div>
-              <h3 id="support-thread-title" tabindex="-1">{selectedTicket.subject}</h3>
+              <h3 use:acknowledge={selectedTicket} id="support-thread-title" tabindex="-1">{selectedTicket.subject}</h3>
               <p class="row-meta row-facts">
                 <span>{supportCategoryLabel(selectedTicket.category)}</span>
                 <span>Opened {formatDate(selectedTicket.createdAt)}</span>

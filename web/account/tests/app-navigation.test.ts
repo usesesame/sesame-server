@@ -197,3 +197,11 @@ test('Support waits for the account before choosing the form and reply settings'
   expect(await screen.findByText(/Reply emails are off/)).toBeTruthy()
   expect(screen.queryByLabelText('Email')).toBeNull()
 })
+
+test('Support offers a retry when the session check times out', async () => {
+  auth.loadAuthState.mockResolvedValue({ state: 'offline' })
+  render(App, { initialPath: '/support' })
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy()
+  expect(screen.queryByText('Loading support…')).toBeNull()
+  expect(screen.queryByLabelText('Email')).toBeNull()
+})

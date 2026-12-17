@@ -92,20 +92,32 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
 	return response
 }
 
-async function timedFetch(path: string, init: RequestInit): Promise<Response> {
+function timedFetch(path: string, init: RequestInit): Promise<Response> {
+  return timedRequest(path, init, response => response)
+}
+
+export function readSession<T>(consume: (response: Response) => Promise<T>): Promise<T> {
+  return timedRequest(API_ROUTES.me, {}, consume)
+}
+
+async function timedRequest<T>(path: string, init: RequestInit, consume: (response: Response) => T | Promise<T>): Promise<T> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
+  let response: Response | undefined
   try {
-    return await fetch(`${apiBase}${path}`, {
+    response = await fetch(`${apiBase}${path}`, {
       ...init,
       credentials: 'include',
       signal: controller.signal,
     })
+    const result = await consume(response)
+    controller.signal.throwIfAborted()
+    return result
   } catch (reason) {
-    if (reason instanceof DOMException && reason.name === 'AbortError') {
+    if (controller.signal.aborted || (reason instanceof DOMException && reason.name === 'AbortError')) {
       throw new ApiError('The Sesame account service did not respond. Please try again.', { code: 'timeout', status: 0 })
     }
+    if (response) throw reason
     const offline = typeof navigator !== 'undefined' && !navigator.onLine
     throw new ApiError(
       offline ? 'You appear to be offline. Please reconnect and try again.' : 'The Sesame account service could not be reached. Please try again.',

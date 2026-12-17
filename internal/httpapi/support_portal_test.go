@@ -193,3 +193,51 @@ func TestAccountSupportReportsAutomaticClosure(t *testing.T) {
 		t.Fatalf("account ticket detail = %+v, want closed automatically with the reopen path", detail.Ticket)
 	}
 }
+
+func TestAccountSupportReadAfterDisplay(t *testing.T) {
+	env := newSupportTestEnv(t)
+	owner := env.seedAccount(t, "read-owner", supportTestOwnerEmail)
+	other := env.seedAccount(t, "read-other", supportTestOtherEmail)
+	env.seedTicket(t, "read-ticket", "read-owner", supportTestOwnerEmail)
+	env.seedTicket(t, "other-ticket", "read-owner", supportTestOwnerEmail)
+	const path = "/v1/account/support/read-ticket"
+	if _, err := env.db.ExecContext(context.Background(), `
+		INSERT INTO sesame_support_messages (id, ticket_id, author_role, body, created_at)
+		VALUES ('first', 'read-ticket', 'staff', 'First reply', NOW()),
+		       ('second', 'read-ticket', 'staff', 'Another reply', NOW() + INTERVAL '1 second'),
+		       ('other', 'other-ticket', 'staff', 'Unrelated reply', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	checkUnread := func(want int) {
+		t.Helper()
+		response := env.request(http.MethodGet, path, nil, supportSession(owner))
+		var result struct{ Ticket struct{ UnreadCount int } }
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Ticket.UnreadCount != want {
+			t.Fatalf("detail status %d, unread %d, want %d", response.Code, result.Ticket.UnreadCount, want)
+		}
+	}
+	checkUnread(2)
+	checkUnread(2)
+	ack := func(session, message string, want int) {
+		t.Helper()
+		response := env.request(http.MethodPost, path+"/read", map[string]string{"messageId": message}, supportSession(session), supportWebMutation())
+		if response.Code != want {
+			t.Fatalf("acknowledge %q status %d, want %d", message, response.Code, want)
+		}
+	}
+	response := env.request(http.MethodPost, path+"/read", map[string]string{"messageId": "first"}, supportSession(owner))
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("unprotected read status %d", response.Code)
+	}
+	ack(other, "first", http.StatusNotFound)
+	ack(owner, "other", http.StatusNotFound)
+	ack(owner, "read-ticket-message", http.StatusNotFound)
+	ack(owner, "", http.StatusBadRequest)
+	ack(owner, strings.Repeat("x", 129), http.StatusBadRequest)
+	checkUnread(2)
+	ack(owner, "first", http.StatusNoContent)
+	checkUnread(1)
+	ack(owner, "second", http.StatusNoContent)
+	ack(owner, "first", http.StatusNoContent)
+	checkUnread(0)
+}

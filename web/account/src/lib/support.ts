@@ -119,6 +119,15 @@ export async function getSupportTicket(id: string): Promise<SupportTicketDetail>
   return (await response.json() as { ticket: SupportTicketDetail }).ticket
 }
 
+export async function markSupportRead(id: string, messageId: string): Promise<void> {
+  const response = await apiRequest(`${API_ROUTES.accountSupport}/${encodeURIComponent(id)}/read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messageId }),
+  })
+  if (!response.ok) throw await responseError(response)
+}
+
 export async function openSupportAccess(token: string): Promise<SupportTicketDetail> {
   const response = await apiRequest(API_ROUTES.supportAccess, {
     method: 'POST',
