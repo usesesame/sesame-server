@@ -60,6 +60,24 @@ func (a *api) accountSupportTicket(response http.ResponseWriter, request *http.R
 		writeJSON(response, http.StatusOK, map[string]any{"ticket": ticket})
 		return
 	}
+	if action == "read" {
+		var input struct {
+			MessageID string `json:"messageId"`
+		}
+		if !decodeJSONBodyWith(response, request, &input, "invalid_support_read", "The reply reference could not be read.") {
+			return
+		}
+		if input.MessageID == "" || len(input.MessageID) > 128 {
+			writeError(response, http.StatusBadRequest, "invalid_support_read", "Choose a support reply.")
+			return
+		}
+		if err := store.MarkSupportRead(request.Context(), user.ID, ticketID, input.MessageID); err != nil {
+			accountSupportError(response, err)
+			return
+		}
+		response.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if action == "reply" {
 		if !a.allowRequest(response, request, "support-reply", 12, time.Hour) {
 			return

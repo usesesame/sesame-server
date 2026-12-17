@@ -136,3 +136,59 @@ test('the menu waits while signing out', async () => {
   await fireEvent.click(screen.getByRole('button', { name: /Account menu/ }))
   expect((screen.getByRole('menuitem', { name: 'Signing out…' }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+test('the theme icons have names and left and right move focus within the choices', async () => {
+  const { props: p, calls } = props({ mail: null })
+  render(AccountMenu, p)
+  await fireEvent.keyDown(screen.getByRole('button', { name: /Account menu/ }), { key: 'Enter' })
+  const choices = screen.getAllByRole('menuitemradio')
+  expect(choices.map(choice => choice.title)).toEqual(['System', 'Light', 'Dark'])
+  expect(document.activeElement).toBe(choices[0])
+  await fireEvent.keyDown(choices[0], { key: 'ArrowLeft' })
+  expect(document.activeElement).toBe(choices[2])
+  await fireEvent.keyDown(choices[2], { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(choices[0])
+  await fireEvent.keyDown(choices[0], { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(choices[1])
+  expect(calls.theme).toEqual([])
+  await fireEvent.click(choices[1])
+  expect(calls.theme).toEqual(['light'])
+})
+
+test('moving focus outside dismisses the menu and it can immediately reopen', async () => {
+  render(AccountMenu, props().props)
+  const trigger = screen.getByRole('button', { name: /Account menu/ })
+  await fireEvent.click(trigger)
+  await fireEvent.focusIn(document.body)
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByRole('menu')).toBeNull()
+  await fireEvent.keyDown(trigger, { key: 'ArrowUp' })
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Sign out' }))
+})
+
+test('the open menu follows the footer when a sign-out error moves its trigger', async () => {
+  let resize!: () => void
+  const observe = vi.fn()
+  const disconnect = vi.fn()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback }
+    observe = observe
+    disconnect = disconnect
+  })
+  try {
+    render(AccountMenu, props({ signingOut: true }).props)
+    const trigger = screen.getByRole('button', { name: /Account menu/ })
+    const anchor = trigger.parentElement!
+    let top = 480
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({ top }) as DOMRect)
+    await fireEvent.click(trigger)
+    expect(observe).toHaveBeenCalledWith(anchor.parentElement)
+    top = 420
+    resize()
+    expect(anchor.style.getPropertyValue('--trigger-top')).toBe('420px')
+    await fireEvent.click(trigger)
+    expect(disconnect).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

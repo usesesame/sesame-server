@@ -155,10 +155,6 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 	}
 	ticket.CanClose = ticket.Status != "closed"
 	ticket.CanReopen = ticket.Status == "closed" && reopenUntil.Valid && reopenUntil.Time.After(time.Now().UTC())
-	if _, err := s.db.ExecContext(ctx, `UPDATE sesame_support_requests SET account_last_read_at = NOW() WHERE id = $1 AND account_id = $2`, ticketID, accountID); err != nil {
-		return SupportTicketDetail{}, err
-	}
-	ticket.UnreadCount = 0
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, author_role, body, created_at
 		FROM sesame_support_messages
@@ -178,6 +174,27 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 		ticket.Messages = append(ticket.Messages, message)
 	}
 	return ticket, rows.Err()
+}
+
+func (s *PostgresStore) MarkSupportRead(ctx context.Context, accountID, ticketID, messageID string) error {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE sesame_support_requests AS ticket
+		SET account_last_read_at = GREATEST(ticket.account_last_read_at, message.created_at)
+		FROM sesame_support_messages AS message
+		WHERE ticket.account_id = $1 AND ticket.id = $2
+		  AND message.ticket_id = ticket.id AND message.id = $3 AND message.author_role = 'staff'
+	`, accountID, ticketID, messageID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) CloseSupportTicket(ctx context.Context, accountID, ticketID string, now time.Time) (SupportTicketDetail, error) {

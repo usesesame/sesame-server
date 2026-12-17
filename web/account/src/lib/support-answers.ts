@@ -24,8 +24,8 @@ export const CATEGORY_GUIDANCE: Record<SupportCategory, CategoryGuidance> = {
     placeholder: 'Which devices are involved, and what does the Sync panel say on each?',
   },
   browser_helper: {
-    include: ['Your browser and its version', 'What Settings, Connections says about the browser', 'The website you tried'],
-    placeholder: 'Which browser and website, and what does Settings, Connections say?',
+    include: ['Your browser and its version', 'The status under Settings, Browser, then Browser autofill setup', 'Whether pairing, filling or saving failed'],
+    placeholder: 'Which browser are you using? What happened when you tried to pair, fill or save?',
   },
   billing: {
     include: ['What you tried to buy or activate', 'What the plan page shows'],
@@ -89,7 +89,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
     categories: ['browser_helper'],
     keywords: ['browser extension', 'browser helper', 'autofill not working', 'autofill does not work', 'extension not working', 'chrome extension', 'browser fill'],
     title: 'Checking the browser connection',
-    answer: 'Open Sesame Settings, then Connections, and look at the browser connection. If it offers Repair connection, press it, then try the website again.',
+    answer: 'Open Settings in the desktop app and choose Browser. Under Browser autofill setup, choose Repair connection if it appears. If the extension asks to pair, choose Pair browser in the desktop app.',
   },
   {
     id: 'delete-account',

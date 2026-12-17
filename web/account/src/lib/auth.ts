@@ -1,4 +1,4 @@
-import { API_ROUTES, ApiError, apiRequest, responseError, type AccountStatement } from './api'
+import { API_ROUTES, ApiError, apiRequest, readSession, responseError, type AccountStatement } from './api'
 import type { SignInName } from './usernames'
 import { apiBaseURL } from './runtime-config'
 import { clearSupportDraft } from './support-help'
@@ -143,13 +143,14 @@ export type AuthState =
 
 export async function loadAuthState(previousAccount?: Account): Promise<Exclude<AuthState, { state: 'loading' }>> {
   try {
-    const response = await apiRequest(API_ROUTES.me)
-    if (response.status === 401) {
-      const error = await responseError(response)
-      return { state: 'anonymous', expired: error.code === 'session_expired' }
-    }
-    if (!response.ok) return { state: 'error', error: await responseError(response) }
-    return { state: 'authenticated', account: (await response.json() as AuthResponse).user }
+    return await readSession(async response => {
+      if (response.status === 401) {
+        const error = await responseError(response)
+        return { state: 'anonymous', expired: error.code === 'session_expired' }
+      }
+      if (!response.ok) return { state: 'error', error: await responseError(response) }
+      return { state: 'authenticated', account: (await response.json() as AuthResponse).user }
+    })
   } catch (reason) {
     if (reason instanceof ApiError && ['offline', 'timeout', 'network_error'].includes(reason.code)) {
       return previousAccount ? { state: 'offline', account: previousAccount } : { state: 'offline' }

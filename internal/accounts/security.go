@@ -45,6 +45,7 @@ type AccountSecurityStore interface {
 	CreateSupportRequest(context.Context, SupportRequest) (string, error)
 	SupportTicketsForAccount(context.Context, string) ([]SupportTicketSummary, error)
 	SupportTicketForAccount(context.Context, string, string) (SupportTicketDetail, error)
+	MarkSupportRead(context.Context, string, string, string) error
 	ReplyToSupportTicket(context.Context, string, string, string) (SupportTicketDetail, error)
 	CloseSupportTicket(context.Context, string, string, time.Time) (SupportTicketDetail, error)
 	ReopenSupportTicket(context.Context, string, string, time.Time) (SupportTicketDetail, error)

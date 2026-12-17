@@ -7,7 +7,7 @@ export const SUPPORT_CATEGORIES: Array<{ value: SupportCategory; label: string }
   { value: 'account', label: 'Account & sign-in' },
   { value: 'import', label: 'Import & migration' },
   { value: 'sync', label: 'Sesame Sync' },
-  { value: 'browser_helper', label: 'Browser helper' },
+  { value: 'browser_helper', label: 'Browser extension' },
   { value: 'billing', label: 'Billing & licences' },
   { value: 'bug', label: 'Bug report' },
 ]
@@ -117,6 +117,15 @@ export async function getSupportTicket(id: string): Promise<SupportTicketDetail>
   const response = await apiRequest(`${API_ROUTES.accountSupport}/${encodeURIComponent(id)}`)
   if (!response.ok) throw await responseError(response)
   return (await response.json() as { ticket: SupportTicketDetail }).ticket
+}
+
+export async function markSupportRead(id: string, messageId: string): Promise<void> {
+  const response = await apiRequest(`${API_ROUTES.accountSupport}/${encodeURIComponent(id)}/read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messageId }),
+  })
+  if (!response.ok) throw await responseError(response)
 }
 
 export async function openSupportAccess(token: string): Promise<SupportTicketDetail> {

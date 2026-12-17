@@ -54,7 +54,7 @@ test('on a phone the sidebar becomes a top bar and its links open as a sheet wit
 
 test('two-column parts of the pages fold to one column on a phone', () => {
   const rules = phoneRules()
-  expect(rules).toMatch(/\.support-workspace,\s*\.support-columns,\s*\.support-request-section,\s*\.support-advanced-fields\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/)
+  expect(rules).toMatch(/\.support-workspace\.with-history,\s*\.support-request-section,\s*\.support-advanced-fields\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/)
   expect(phoneRule('.spec-rows > div')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
   expect(phoneRule('.inline-form')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
 })

@@ -12,6 +12,7 @@
   import RecoverPage from './pages/RecoverPage.svelte'
   import { accountLabel } from './lib/usernames'
   import PortalSidebar from './lib/PortalSidebar.svelte'
+  import Notice from './lib/Notice.svelte'
   import PageHeader from './lib/PageHeader.svelte'
   import { loadAuthState, getAccountBootstrap, signOut, type Account, type AuthState } from './lib/auth'
   import { accountPath, accountTabFromPath, accountTabLabel, normalizePath, type AccountTab } from './lib/account-routes'
@@ -50,6 +51,7 @@
   let account: Account | null = null
   let authState: AuthState = needsSessionCheck ? { state: 'loading' } : { state: 'anonymous' }
   let supportUnread = 0
+  let supportCountUpdated = false
   let billingAvailable: boolean | null = null
   let mail: MailLink | null = null
   let billingCheckFailed = false
@@ -95,11 +97,11 @@
         if (state.state === 'authenticated' || (state.state === 'offline' && state.account)) {
           void getAccountBootstrap()
             .then((bootstrap) => {
-              supportUnread = bootstrap.notificationCounts.support
+              if (!supportCountUpdated) supportUnread = bootstrap.notificationCounts.support
               billingAvailable = bootstrap.capabilities?.billing === true
               mail = safeMailLink(bootstrap.mail)
             })
-            .catch(() => { supportUnread = 0; billingCheckFailed = true })
+            .catch(() => { billingCheckFailed = true })
         }
       })
     }
@@ -226,7 +228,17 @@
         }}
       />
     {:else if page === 'support'}
-      <SupportPage {account} />
+      {#if authState.state === 'loading'}
+        <p class="page-loading" role="status">Loading support…</p>
+      {:else if authState.state === 'error' || authState.state === 'offline'}
+        <Notice kind="danger" title="We couldn't check your session." role="alert">
+          <button slot="action" class="button button-secondary button-sm" type="button" on:click={() => window.location.reload()}>Try again</button>
+        </Notice>
+      {:else}
+        {#key account?.id}
+          <SupportPage {account} onUnreadChange={(count) => { supportUnread = count; supportCountUpdated = true }} />
+        {/key}
+      {/if}
     {:else if page === 'support-request'}
       <SupportRequestPage {account} authLoading={authState.state === 'loading'} />
     {:else if page === 'report'}

@@ -5,6 +5,7 @@ import type { SupportTicketDetail, SupportTicketSummary } from '../src/lib/suppo
 const support = vi.hoisted(() => ({
   getSupportTickets: vi.fn(),
   getSupportTicket: vi.fn(),
+  markSupportRead: vi.fn(),
   closeSupportTicket: vi.fn(),
   reopenSupportTicket: vi.fn(),
   replyToSupportTicket: vi.fn(),
@@ -13,6 +14,7 @@ const support = vi.hoisted(() => ({
 }))
 
 const auth = vi.hoisted(() => ({
+  getAccountDownloads: vi.fn(async (): Promise<{ version: string }[]> => []),
   getNotificationPreferences: vi.fn(),
 }))
 
@@ -60,6 +62,7 @@ afterEach(() => {
   cleanup()
   support.getSupportTickets.mockReset()
   support.getSupportTicket.mockReset()
+  support.markSupportRead.mockReset()
   support.closeSupportTicket.mockReset()
   support.reopenSupportTicket.mockReset()
   support.replyToSupportTicket.mockReset()
@@ -150,17 +153,23 @@ test('loads the account history and opens a conversation', async () => {
   expect(screen.getByRole('button', { name: 'Close request' })).toBeTruthy()
 })
 
-test('closes a request and offers the reopen path', async () => {
+test('closes a request and restores its reply box on reopen', async () => {
   const open = ticketDetail()
   const closed = ticketDetail({ status: 'closed', canClose: false, canReopen: true })
   support.getSupportTickets.mockResolvedValue([ticketSummary()])
   support.getSupportTicket.mockResolvedValueOnce(open).mockResolvedValue(closed)
   support.closeSupportTicket.mockResolvedValue(closed)
+  support.reopenSupportTicket.mockResolvedValue(open)
   render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Add a follow-up'), { target: { value: 'One more detail' } })
   await fireEvent.click(await screen.findByRole('button', { name: 'Close request' }))
   expect(support.closeSupportTicket).toHaveBeenCalledWith('ticket-test')
-  expect(await screen.findByText('This request is closed. You can reopen it for 30 days, then start a new request if the problem returned.')).toBeTruthy()
-  expect(await screen.findByRole('button', { name: 'Reopen request' })).toBeTruthy()
+  expect(await screen.findByText('This request is closed. You can reopen it within 30 days of closing.')).toBeTruthy()
+  expect(screen.queryByLabelText('Add a follow-up')).toBeNull()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Reopen request' }))
+  expect(support.reopenSupportTicket).toHaveBeenCalledWith('ticket-test')
+  expect((await screen.findByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('One more detail')
+  expect(await screen.findByRole('button', { name: 'Close request' })).toBeTruthy()
 })
 
 test('says a request closed automatically after a time without activity', async () => {
@@ -169,7 +178,7 @@ test('says a request closed automatically after a time without activity', async 
   support.getSupportTicket.mockResolvedValue(closed)
   render(SupportPage, { account })
   await fireEvent.click(await screen.findByRole('button', { name: /Cannot sign in/ }))
-  expect(await screen.findByText('This request closed automatically after it had no activity for a while. You can reopen it for 30 days, then start a new request if the problem returned.')).toBeTruthy()
+  expect(await screen.findByText('This request closed automatically after a period of inactivity. You can reopen it within 30 days of closing.')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Reopen request' })).toBeTruthy()
 })
 
@@ -205,7 +214,7 @@ test('prefills the Sync interest request from the query string', async () => {
   render(SupportPage, { account: null })
   expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe('I want Sesame Sync')
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.')
-  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe('billing')
+  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe('billing')
 })
 
 test('the Sync prefill fits the form length limits', async () => {
@@ -234,7 +243,7 @@ test('the common questions say Sync works on a server you run and that Sesame Sy
 test('prefills category and technical details from the query string', async () => {
   window.history.replaceState({}, '', '/support?category=bug&appVersion=0.1.0-beta.3&diagnosticCode=UI-7F2A')
   render(SupportPage, { account: null })
-  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe('bug')
+  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe('bug')
   expect((screen.getByLabelText('App version') as HTMLInputElement).value).toBe('0.1.0-beta.3')
   expect((screen.getByLabelText('Diagnostic code') as HTMLInputElement).value).toBe('UI-7F2A')
 })
@@ -299,8 +308,8 @@ test('View request on the receipt selects the request and moves focus to its con
   await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
   const view = await screen.findByRole('button', { name: 'View request' })
   expect(support.submitSupportRequest).toHaveBeenCalledWith(expect.objectContaining({ email: account.email, subject: 'Import stops halfway' }))
-  await screen.findByRole('heading', { level: 3, name: 'Import stops halfway' })
-  expect(document.activeElement).not.toBe(screen.getByRole('heading', { level: 3, name: 'Import stops halfway' }))
+  expect(screen.queryByRole('heading', { level: 3, name: 'Import stops halfway' })).toBeNull()
+  expect(support.getSupportTicket).not.toHaveBeenCalled()
   await fireEvent.click(view)
   await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 3, name: 'Import stops halfway' })))
   expect(support.getSupportTicket).toHaveBeenLastCalledWith('ticket-new')
@@ -339,7 +348,7 @@ test.each(['/support?category=billing#new-request', '/support#new-request'])('a 
   expect(support.getSupportTicket).not.toHaveBeenCalled()
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'New request' }))
   expect(document.activeElement?.id).toBe(window.location.hash.slice(1))
-  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe(path.includes('billing') ? 'billing' : 'general')
+  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe(path.includes('billing') ? 'billing' : 'general')
   expect(window.location.search).toBe('')
   expect(support.submitSupportRequest).not.toHaveBeenCalled()
 })
@@ -350,7 +359,7 @@ test.each(['category=account', 'category=billing&intent=sync'])('a link with %s 
   window.history.replaceState({}, '', '/support?' + query + '#new-request')
   render(SupportPage, { account: null })
   expect(screen.getByText(/We kept your unfinished request/)).toBeTruthy()
-  expect((screen.getByLabelText('Topic') as HTMLSelectElement).value).toBe(draft.category)
+  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe(draft.category)
   expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe(draft.subject)
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(draft.message)
   expect(JSON.parse(sessionStorage.getItem('sesame-support-draft-v1')!)).toEqual(draft)
@@ -361,4 +370,306 @@ test('the mobile suggestion and common question agree on Android availability', 
   await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Is there an Android app?' } })
   expect(screen.getByText('Is there a mobile app or browser extension?').closest('details')?.textContent).toContain('The Android app is in closed testing.')
   expect(screen.getByRole('heading', { name: 'Sesame for Android' }).closest('article')?.textContent).toContain('The Android app is in closed testing.')
+})
+
+test('the composer replaces the thread and preserves separate drafts during navigation and refresh', async () => {
+  support.getSupportTickets.mockResolvedValue([ticketSummary(), ticketSummary({ id: 'other', subject: 'Tablet setup' })])
+  support.getSupportTicket.mockImplementation(async (id: string) => ticketDetail({ id }))
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Add a follow-up'), { target: { value: 'My first reply' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  expect(document.querySelector('.support-workspace')?.contains(screen.getByLabelText('Short title'))).toBe(true)
+  expect(screen.queryByLabelText('Add a follow-up')).toBeNull()
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Another question' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(support.getSupportTicket).toHaveBeenCalledTimes(1)
+  await fireEvent.click(screen.getByRole('button', { name: /Tablet setup/ }))
+  expect((await screen.findByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('')
+  await fireEvent.click(screen.getByRole('button', { name: /Cannot sign in/ }))
+  expect((await screen.findByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('My first reply')
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue draft' }))
+  expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe('Another question')
+})
+
+test('the topic menu supports keyboard selection and Escape', async () => {
+  render(SupportPage)
+  const topic = screen.getByLabelText('Topic')
+  await fireEvent.keyDown(topic, { key: 'ArrowDown' })
+  const first = screen.getByRole('menuitemradio', { name: 'General' })
+  expect(document.activeElement).toBe(first)
+  await fireEvent.keyDown(first, { key: 'End' })
+  const bug = screen.getByRole('menuitemradio', { name: 'Bug report' })
+  expect(document.activeElement).toBe(bug)
+  await fireEvent.keyDown(bug, { key: 'Escape' })
+  expect(document.activeElement).toBe(topic)
+  expect(screen.queryByRole('menu')).toBeNull()
+  await fireEvent.click(topic)
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Browser extension' }))
+  expect(topic.textContent).toContain('Browser extension')
+  expect(document.activeElement).toBe(topic)
+})
+
+test('a late conversation cannot take over a new request', async () => {
+  let finish!: (value: SupportTicketDetail) => void
+  support.getSupportTickets.mockResolvedValue([ticketSummary()])
+  support.getSupportTicket.mockReturnValue(new Promise<SupportTicketDetail>(resolve => { finish = resolve }))
+  render(SupportPage, { account })
+  await screen.findByText('Loading request…')
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  finish(ticketDetail())
+  await vi.waitFor(() => expect(screen.queryByText('Loading request…')).toBeNull())
+  expect(screen.queryByLabelText('Add a follow-up')).toBeNull()
+  expect(screen.getByLabelText('Short title')).toBeTruthy()
+})
+
+test('an expired request points to a new request without promising a reopen', async () => {
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ status: 'closed' })])
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ status: 'closed', canClose: false, canReopen: false }))
+  render(SupportPage, { account })
+  expect(await screen.findByText(/Start a new request if you still need help/)).toBeTruthy()
+  expect(screen.queryByText(/reopen/i)).toBeNull()
+})
+
+test('sending twice creates one request and a failed refresh keeps its receipt', async () => {
+  support.getSupportTickets.mockResolvedValueOnce([]).mockRejectedValue(new Error('History unavailable'))
+  let finish!: () => void
+  support.submitSupportRequest.mockReturnValue(new Promise(resolve => { finish = () => resolve({ requestId: 'ref-test' }) }))
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  const form = screen.getByLabelText('Short title').closest('form')!
+  await fireEvent.submit(form)
+  await fireEvent.submit(form)
+  expect(support.submitSupportRequest).toHaveBeenCalledTimes(1)
+  finish()
+  await screen.findByText('History unavailable')
+  expect(screen.getByText('Request ref-test')).toBeTruthy()
+  expect(screen.queryByLabelText('Short title')).toBeNull()
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ id: 'ref-test', subject: 'Import fails' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'View request' }))
+  expect(screen.queryByText('No requests yet.')).toBeNull()
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Import fails' })))
+  expect(screen.getByLabelText('Add a follow-up')).toBeTruthy()
+})
+
+test('a late history failure and retry keep the conversation opened from a receipt', async () => {
+  let rejectHistory!: (reason: Error) => void
+  support.getSupportTickets.mockRejectedValueOnce(new Error('Initial history unavailable'))
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectHistory = reject }))
+    .mockResolvedValue([ticketSummary({ unreadCount: 1 }), ticketSummary({ id: 'new', subject: 'Import fails' })])
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  support.getSupportTicket.mockImplementation(async (id: string) => id === 'new'
+    ? ticketDetail({ id, subject: 'Import fails' }) : ticketDetail())
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'View request' }))
+  await fireEvent.input(screen.getByLabelText('Add a follow-up'), { target: { value: 'A new detail' } })
+  rejectHistory(new Error('History still unavailable'))
+  await screen.findByText('History still unavailable')
+  expect(screen.getByRole('heading', { name: 'Import fails' })).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByRole('button', { name: /Cannot sign in/ })
+  expect(support.getSupportTicket).not.toHaveBeenCalledWith('ticket-test')
+  expect((screen.getByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('A new detail')
+})
+
+test('browser status and a manually entered version survive a failed send and clear on success', async () => {
+  window.history.replaceState({}, '', '/support?category=browser_helper&browserIntegration=ready#new-request')
+  support.submitSupportRequest.mockRejectedValueOnce(new Error('Please try again.')).mockResolvedValueOnce({ requestId: 'ref-new' })
+  render(SupportPage, { account })
+  await screen.findByText('No requests yet.')
+  const setup = screen.getByLabelText('Browser autofill setup')
+  expect(setup.textContent).toContain('No repair needed')
+  await fireEvent.click(setup)
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Needs repair' }))
+  await fireEvent.input(screen.getByLabelText('App version'), { target: { value: '1.1.2' } })
+  await fireEvent.input(screen.getByLabelText('Diagnostic code'), { target: { value: 'UI-EXAMPLE' } })
+  await fireEvent.input(screen.getByLabelText('Request ID'), { target: { value: 'req-example' } })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Pairing trouble' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'My browser cannot find the app.' } })
+  expect(JSON.parse(sessionStorage.getItem('sesame-support-draft-v1')!)).toEqual({
+    category: 'browser_helper', subject: 'Pairing trouble', message: 'My browser cannot find the app.',
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await screen.findByText('Please try again.')
+  expect((screen.getByLabelText('App version') as HTMLInputElement).value).toBe('1.1.2')
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  expect(support.submitSupportRequest).toHaveBeenLastCalledWith(expect.objectContaining({
+    browserIntegration: 'needsRepair', category: 'browser_helper', appVersion: '1.1.2',
+  }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Send another request' }))
+  expect((screen.getByLabelText('App version') as HTMLInputElement).value).toBe('')
+  expect(screen.queryByLabelText('Browser autofill setup')).toBeNull()
+})
+
+test('version choices only load on demand and never overwrite a typed version', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }))
+  try {
+    auth.getAccountDownloads.mockClear()
+    let finish!: () => void
+    auth.getAccountDownloads.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve([{ version: '2.1.0' }])
+    }))
+    render(SupportPage, { account })
+    await screen.findByText('No requests yet.')
+    expect(auth.getAccountDownloads).not.toHaveBeenCalled()
+    const field = screen.getByLabelText('App version') as HTMLInputElement
+    const details = field.closest('details')!
+    await fireEvent.click(details.querySelector('summary')!)
+    await vi.waitFor(() => expect(auth.getAccountDownloads).toHaveBeenCalledTimes(1))
+    await fireEvent.input(field, { target: { value: '1.0.2' } })
+    finish()
+    const suggestion = await screen.findByRole('button', { name: '2.1.0' })
+    expect(field.value).toBe('1.0.2')
+    await fireEvent.click(suggestion)
+    expect(field.value).toBe('2.1.0')
+    expect(auth.getAccountDownloads).toHaveBeenCalledTimes(1)
+  } finally {
+    fetch.mockRestore()
+  }
+})
+
+test.each(['success', 'failure'])('an older history %s cannot replace the list refreshed after sending', async (result) => {
+  window.history.replaceState({}, '', '/support#new-request')
+  let finish!: () => void
+  support.getSupportTickets.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => result === 'success' ? resolve([]) : reject(new Error('Old history error'))
+  })).mockResolvedValue([ticketSummary({ id: 'new', subject: 'Import fails' })])
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  render(SupportPage, { account })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await screen.findByRole('button', { name: /Import fails/ })
+  finish()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(screen.queryByText('Old history error')).toBeNull()
+  expect(screen.getByRole('button', { name: /Import fails/ })).toBeTruthy()
+  expect(screen.getByText('Request new')).toBeTruthy()
+})
+
+test('only a displayed conversation acknowledges its latest staff reply', async () => {
+  const staff = { id: 'm1', authorRole: 'staff' as const, body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' }
+  const detail = ticketDetail({ unreadCount: 2, messages: [staff, { ...staff, id: 'm2', body: 'Please retry.' }] })
+  let finish!: (value: SupportTicketDetail) => void
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 2 })])
+  support.getSupportTicket.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue(detail)
+  support.markSupportRead.mockImplementation(async () => {
+    expect(screen.getByText('Please retry.')).toBeTruthy()
+  })
+  render(SupportPage, { account })
+  await screen.findByText('Loading request…')
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  finish(detail)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(support.markSupportRead).not.toHaveBeenCalled()
+  await fireEvent.click(screen.getByRole('button', { name: /Cannot sign in/ }))
+  await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledWith('ticket-test', 'm2'))
+  expect(support.markSupportRead).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(screen.queryByLabelText('2 unread support replies')).toBeNull())
+})
+
+test('a background tab waits for the conversation to become visible', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
+    support.getSupportTicket.mockResolvedValue(ticketDetail({ unreadCount: 1, messages: [
+      { id: 'm1', authorRole: 'staff', body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' },
+    ] }))
+    render(SupportPage, { account })
+    await screen.findByText('Try the update.')
+    expect(support.markSupportRead).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledWith('ticket-test', 'm1'))
+  } finally {
+    hidden.mockRestore()
+  }
+})
+
+test('a failed acknowledgment leaves the reply visible and unread', async () => {
+  support.getSupportTickets.mockResolvedValue([ticketSummary({ unreadCount: 1 })])
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ unreadCount: 1, messages: [
+    { id: 'm1', authorRole: 'staff', body: 'Try the update.', createdAt: '2026-09-01T10:00:00Z' },
+  ] }))
+  support.markSupportRead.mockRejectedValue(new Error('Offline'))
+  render(SupportPage, { account })
+  await vi.waitFor(() => expect(support.markSupportRead).toHaveBeenCalledTimes(1))
+  expect(screen.getByText('Try the update.')).toBeTruthy()
+  expect(screen.getByLabelText('1 unread support reply')).toBeTruthy()
+})
+
+test('a receipt conversation remains reachable without a history row', async () => {
+  support.getSupportTickets.mockRejectedValue(new Error('History unavailable'))
+  support.submitSupportRequest.mockResolvedValue({ requestId: 'new' })
+  support.getSupportTicket.mockResolvedValue(ticketDetail({ id: 'new', subject: 'Import fails' }))
+  render(SupportPage, { account })
+  await fireEvent.input(await screen.findByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'View request' }))
+  await fireEvent.input(await screen.findByLabelText('Add a follow-up'), { target: { value: 'Please help' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'New request' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to request' }))
+  expect((screen.getByLabelText('Add a follow-up') as HTMLTextAreaElement).value).toBe('Please help')
+  expect(support.getSupportTicket).toHaveBeenCalledTimes(1)
+  expect(support.getSupportTickets).toHaveBeenCalledTimes(2)
+})
+
+test('clearing a prefilled browser status keeps focus on its trigger', async () => {
+  window.history.replaceState({}, '', '/support?browserIntegration=ready')
+  render(SupportPage)
+  const trigger = screen.getByLabelText('Browser autofill setup')
+  await fireEvent.click(trigger)
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Not checked' }))
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.textContent).toContain('Not checked')
+})
+
+test('reopening technical details retries unavailable feeds and retains previous suggestions', async () => {
+  let round = 0
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const platform = String(url).endsWith('windows') ? 'windows' : 'linux'
+    if (round === 1 && platform === 'windows') return Response.json({ available: true, platform, version: '1.0.0' })
+    if (round === 2 && platform === 'linux') return Response.json({ available: true, platform, version: '1.0.1' })
+    return new Response(null, { status: 503 })
+  })
+  try {
+    render(SupportPage)
+    const field = screen.getByLabelText('App version') as HTMLInputElement
+    const details = field.closest('details')!
+    const toggle = details.querySelector('summary')!
+    await fireEvent.click(toggle)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await fireEvent.input(field, { target: { value: '0.9.0' } })
+    for (const version of ['1.0.0', '1.0.1']) {
+      round++
+      await fireEvent.click(toggle)
+      await fireEvent.click(toggle)
+      await screen.findByRole('button', { name: version })
+    }
+    expect(screen.getByRole('button', { name: '1.0.0' })).toBeTruthy()
+    expect(field.value).toBe('0.9.0')
+  } finally {
+    fetch.mockRestore()
+  }
+})
+
+test.each(['Diagnostic code', 'Request ID'])('invalid %s links are ignored and edits reopen technical details', async label => {
+  window.history.replaceState({}, '', '/support?diagnosticCode=_abc&requestId=-abc')
+  render(SupportPage)
+  const input = screen.getByLabelText(label) as HTMLInputElement
+  expect(input.value).toBe('')
+  const details = input.closest('details')!
+  await fireEvent.input(input, { target: { value: '-bad' } })
+  await fireEvent.invalid(input)
+  expect(details.open).toBe(true)
+  expect(screen.getByRole('alert').textContent).toContain(label)
+  await fireEvent.click(details.querySelector('summary')!)
+  expect(details.open).toBe(false)
+  await fireEvent.invalid(input)
+  expect(details.open).toBe(true)
+  expect(document.activeElement).toBe(input)
 })

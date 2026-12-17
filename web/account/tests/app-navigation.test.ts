@@ -181,3 +181,27 @@ test('loading the account page shows one spinner, in the page and not in the hea
   expect(screen.queryByLabelText('Checking account session')).toBeNull()
   expect(screen.getByRole('navigation', { name: 'Portal navigation' })).toBeTruthy()
 })
+
+test('Support waits for the account before choosing the form and reply settings', async () => {
+  let resume!: () => void
+  auth.loadAuthState.mockReturnValue(new Promise(resolve => {
+    resume = () => resolve({ state: 'authenticated', account })
+  }))
+  auth.getAccountBootstrap.mockResolvedValue({ notificationCounts: { support: 0 } })
+  auth.getNotificationPreferences.mockResolvedValue({ supportReplies: false })
+  support.getSupportMetadata.mockResolvedValue({ receiptEmail: true })
+  support.getSupportTickets.mockResolvedValue([])
+  render(App, { initialPath: '/support' })
+  expect(screen.queryByLabelText('Email')).toBeNull()
+  resume()
+  expect(await screen.findByText(/Reply emails are off/)).toBeTruthy()
+  expect(screen.queryByLabelText('Email')).toBeNull()
+})
+
+test('Support offers a retry when the session check times out', async () => {
+  auth.loadAuthState.mockResolvedValue({ state: 'offline' })
+  render(App, { initialPath: '/support' })
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy()
+  expect(screen.queryByText('Loading support…')).toBeNull()
+  expect(screen.queryByLabelText('Email')).toBeNull()
+})
