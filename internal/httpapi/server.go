@@ -96,6 +96,7 @@ type Config struct {
 	MailUnsubscribe      MailUnsubscriber
 	MailInternalSecret   string
 	MailOrigin           string
+	MailTestHealthFile   string
 	Names                *names.Claims
 	RegisterWorkBits     int
 	AbuseReportWorkBits  int
@@ -123,6 +124,7 @@ const (
 )
 
 type OperationalSnapshot struct {
+	Mail             *OperationalMail       `json:"mail,omitempty"`
 	API              OperationalComponent   `json:"api"`
 	Version          OperationalVersion     `json:"version"`
 	Schema           OperationalSchema      `json:"schema"`

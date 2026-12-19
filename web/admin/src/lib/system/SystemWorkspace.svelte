@@ -1,11 +1,24 @@
 <script lang="ts">
   import type { OperationalSnapshot, OperationalStatus, SystemMailConfig } from '../types'
-  import { maintenanceAge, healthIssues, outboxCounts, states } from './health'
+  import { maintenanceAge, healthIssues, accountEmail, states, mailRows, staleMail, watchMail } from './health'
   import { sentenceCase } from '../labels'
 
   type Failure = '' | 'unavailable' | 'unauthorized'
 
-  const props: { snapshot: OperationalSnapshot | null; mail?: SystemMailConfig | null; failure: Failure } = $props()
+  const props: { snapshot: OperationalSnapshot | null; mail?: SystemMailConfig | null; failure: Failure; onRefresh?: () => Promise<void> } = $props()
+
+  let now = $state(performance.now())
+  let lastSample = $state<string>()
+
+  $effect(() => {
+    const report = props.snapshot?.mail
+    if (!report || props.failure) {
+      lastSample = undefined
+      return
+    }
+    if (report.sampledAt) lastSample = report.sampledAt
+    return watchMail(report, time => { now = time }, props.onRefresh)
+  })
 
   function statusText(status: OperationalStatus) {
     return sentenceCase(status)
@@ -20,14 +33,17 @@
 {:else if props.failure === 'unavailable'}
   <section class="panel system-message" role="alert">
     <h2>System status is unavailable</h2>
-    <p>The operational snapshot could not be loaded. Check API readiness, then try again.</p>
+    <p>Check API readiness, then try again.</p>
+    {#if props.onRefresh}<button onclick={props.onRefresh}>Retry</button>{/if}
   </section>
 {:else if !props.snapshot}
   <p class="empty" role="status">Loading system status.</p>
 {:else}
-  {@const issues = healthIssues(props.snapshot)}
-  <p class="system-summary" role="status" data-health={issues.length ? 'attention' : 'ready'}>
-    {issues.length ? 'System needs attention.' : 'System is operating normally.'}
+  {@const outbox = accountEmail(props.snapshot, now)}
+  {@const disabled = props.mail?.emailDeliveryConfigured === false}
+  {@const needsAttention = props.mail === null || healthIssues(props.snapshot, now).length > 0}
+  <p class="system-summary" role="status" data-health={needsAttention ? 'attention' : 'ready'}>
+    {needsAttention ? 'System needs attention.' : 'System is operating normally.'}
   </p>
 
   <div class="system-grid">
@@ -40,11 +56,26 @@
     </section>
 
     <section class="panel system-panel">
-      <h2>Email queue</h2>
-      <span class="system-status" data-health={props.snapshot.emailOutbox.status}>{statusText(props.snapshot.emailOutbox.status)}</span>
-      {#if outboxCounts(props.snapshot.emailOutbox)}<p>{outboxCounts(props.snapshot.emailOutbox)}</p>{/if}
-      {#if props.mail}<p>Mail sender {props.mail.emailDeliveryConfigured ? 'configured' : 'off'}. Staff notifications {props.mail.supportNotifyEmailConfigured ? 'on' : 'off'}.</p>{/if}
-      {#if props.snapshot.emailOutbox.status !== 'ready'}<p class="system-action">Check the email worker and failed deliveries.</p>{/if}
+      <h2>Account email</h2>
+      {#if disabled}
+        <span class="system-status">Sender off</span>
+      {:else}
+        <span class="system-status" data-health={outbox.status}>{statusText(outbox.status)}</span>
+      {/if}
+      {#if outbox.counts}<p>{outbox.counts}</p>{/if}
+      {#if props.mail}
+        <p>Staff notifications {!disabled && props.mail.supportNotifyEmailConfigured ? 'on' : 'off'}.</p>
+      {:else if props.mail === null}
+        <p class="system-action">Sender settings are unavailable.</p>
+      {/if}
+      {#if outbox.status === 'degraded'}
+        <p class="system-action">Check the email worker and failed deliveries.</p>
+      {:else if outbox.monitorMissing}
+        <p class="system-action">The account email monitor is unavailable.</p>
+      {/if}
+      {#if props.snapshot.emailOutbox.status === 'unavailable'}
+        <p class="system-action">Account email counts are unavailable.</p>
+      {/if}
     </section>
 
     <section class="panel system-panel">
@@ -54,6 +85,33 @@
       {#if props.snapshot.maintenance.status !== 'ready'}<p class="system-action">Check the latest maintenance job result.</p>{/if}
     </section>
   </div>
+
+  {#if props.snapshot.mail}
+    {@const report = props.snapshot.mail}
+    {@const checked = report.sampledAt ?? lastSample}
+    <section class="panel system-panel mail-health" aria-labelledby="mail-title">
+      <div class="section-head">
+        <h2 id="mail-title">Sesame Mail · Test</h2>
+        {#if checked}
+          <time datetime={checked}>Checked {new Date(checked).toLocaleString()}</time>
+        {/if}
+      </div>
+      {#if staleMail(report, now) || (!report.sampledAt && lastSample)}
+        <p class="system-action">Mail status is stale. Check the monitor on the test host.</p>
+      {:else if !report.checks || !report.sampledAt}
+        <p class="system-action">Mail status is unavailable.</p>
+      {:else}
+        {#each mailRows(report) as row (row.label)}
+          <div class="system-row" data-health={row.status}>
+            <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
+            <span class="system-status">{statusText(row.status)}</span>
+            {#if row.status !== 'ready'}<p>{row.action}</p>{/if}
+          </div>
+        {/each}
+        <p class="mail-unmeasured">The directory hook, offsite backups and host restores are still unmeasured.</p>
+      {/if}
+    </section>
+  {/if}
 
   <section class="panel system-panel">
     <h2>Dependencies</h2>

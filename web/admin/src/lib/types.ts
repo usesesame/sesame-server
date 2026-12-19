@@ -16,14 +16,29 @@ export type NamedCount = { name: string; count: number }
 export type DailyTotals = { day: string; accounts: number; verifiedAccounts: number; newAccounts: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; newTickets?: number }
 export type ProjectNumbers = { accounts: number; verifiedAccounts: number; newAccounts30d: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; platforms: NamedCount[]; versions: NamedCount[]; days: DailyTotals[] }
 export type OperationalStatus = 'ready' | 'degraded' | 'unavailable' | 'not_configured' | 'not_run'
+type AccountOutbox = { status: OperationalStatus; pending: number; failed: number }
+export type MailHealth = {
+  accountOutbox?: AccountOutbox
+  environment: 'mail-test'
+  status: OperationalStatus
+  sampledAt?: string
+  expiresAt?: number
+  stale: boolean
+  checks?: Partial<Record<string, OperationalStatus>>
+  queued?: number
+  overdueSeconds?: number
+  usedPercent?: number
+  certificateDays?: number
+}
 export type OperationalSnapshot = {
+  mail?: MailHealth
   api: { status: OperationalStatus }
   version: { version: string; commit: string }
   schema: { status: OperationalStatus; version: string }
   database: { status: OperationalStatus; timedOut: boolean }
   releasePipeline: { status: OperationalStatus }
   artifactDelivery: { status: OperationalStatus }
-  emailOutbox: { status: OperationalStatus; pending: number; failed: number }
+  emailOutbox: AccountOutbox
   maintenance: { status: OperationalStatus; lastRunAt?: string }
 }
 

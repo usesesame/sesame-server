@@ -1,4 +1,5 @@
-import type { OperationalSnapshot, OperationalStatus } from '../types'
+import { request } from '../api'
+import type { MailHealth, OperationalSnapshot, OperationalStatus } from '../types'
 
 type State = { label: string; status: OperationalStatus; detail: string; action: string }
 
@@ -22,17 +23,86 @@ export function states(snapshot: OperationalSnapshot): State[] {
   ]
 }
 
-export function healthIssues(snapshot: OperationalSnapshot) {
+export function healthIssues(snapshot: OperationalSnapshot, now = performance.now()) {
   const checks = [
     ...states(snapshot),
-    { label: 'Email queue', status: snapshot.emailOutbox.status },
+    { label: 'Account email', status: accountEmail(snapshot, now).status },
     { label: 'Maintenance', status: snapshot.maintenance.status },
   ]
+  if (snapshot.mail) checks.push({ label: 'Sesame Mail', status: staleMail(snapshot.mail, now) ? 'unavailable' : snapshot.mail.status })
   return checks.filter((check) => check.status !== 'ready')
+}
+
+export function accountEmail(snapshot: OperationalSnapshot, now: number) {
+  const direct = snapshot.emailOutbox
+  const report = snapshot.mail
+  const fresh = report?.sampledAt && !staleMail(report, now)
+  const monitor = fresh ? report.accountOutbox : undefined
+  const disabled = direct.status === 'not_configured'
+  const counts = disabled && monitor ? outboxCounts(monitor) : outboxCounts(direct)
+  let status = direct.status
+  if (monitor?.status === 'degraded' || (disabled && monitor?.pending)) status = 'degraded'
+  else if (fresh && !monitor && status === 'ready') status = 'unavailable'
+  return { status, counts, monitorMissing: fresh && !monitor }
 }
 
 export function outboxCounts(outbox: OperationalSnapshot['emailOutbox']) {
   if (outbox.status !== 'ready' && outbox.status !== 'degraded') return ''
   const count = (value: number) => value >= 100 ? '100+' : String(value)
   return `${count(outbox.pending)} pending, ${count(outbox.failed)} failed`
+}
+
+export async function loadHealth(): Promise<OperationalSnapshot> {
+  const started = performance.now()
+  const snapshot = await request<OperationalSnapshot & { mail?: { freshForMs?: number } }>('/v1/admin/system/health')
+  if (!snapshot.mail) return snapshot
+  const { freshForMs = 0, ...mail } = snapshot.mail
+  const valid = Number.isInteger(freshForMs) && freshForMs > 0 && freshForMs <= 61000
+  return { ...snapshot, mail: { ...mail, expiresAt: valid ? started + freshForMs : 0 } }
+}
+
+export function staleMail(report: MailHealth, now: number) {
+  return report.stale || (!!report.sampledAt && !(report.expiresAt && report.expiresAt > now))
+}
+
+export function watchMail(report: MailHealth, tick: (time: number) => void, refresh?: () => Promise<void>) {
+  const now = performance.now()
+  tick(now)
+  const deadline = report.expiresAt ?? 0
+  const expiry = deadline > now ? window.setTimeout(() => tick(deadline), Math.ceil(deadline - now)) : undefined
+  const timer = window.setTimeout(() => { void refresh?.() }, 30000)
+  return () => {
+    window.clearTimeout(expiry)
+    window.clearTimeout(timer)
+  }
+}
+
+const serviceNames: Record<string, string> = {
+  'mail-engine': 'Delivery engine', postgres: 'Mail database', 'mail-log-retention': 'Log retention',
+  accounts: 'Account service', 'accounts-db': 'Account database', discovery: 'OpenID discovery',
+  portal: 'Account portal', edge: 'Gateway', mail: 'Web client', jmapGate: 'JMAP endpoint',
+}
+
+export function mailRows(report: MailHealth): State[] {
+  const row = (label: string, keys: string[], detail: string, action: string): State => {
+    const values = keys.map(key => report.checks?.[key] ?? 'unavailable')
+    const status = values.includes('degraded') ? 'degraded' : values.every(value => value === 'ready') ? 'ready' : 'unavailable'
+    if (keys.length > 1 && status !== 'ready') {
+      detail = keys.filter(key => report.checks?.[key] !== 'ready').map(key => serviceNames[key]).join(', ')
+    }
+    return { label, status, detail, action }
+  }
+  let delivery = report.queued === undefined ? '' : (report.queued >= 100 ? '100+' : report.queued) + ' queued'
+  if (delivery && report.overdueSeconds) delivery += ', oldest ' + report.overdueSeconds + (report.overdueSeconds === 1 ? ' second' : ' seconds') + ' overdue'
+  const days = report.certificateDays
+  const expiry = days === undefined ? '' : days < 0 ? 'Expired' : days === 0 ? 'Expires in less than 24 hours' : days + (days === 1 ? ' day' : ' days') + ' until the first expiry'
+  return [
+    row('Mailbox delivery', ['mailboxDelivery'], delivery, 'Check the delivery queue and the next retry.'),
+    row('Mail engine', ['mail-engine', 'postgres', 'mail-log-retention'], 'Engine, database and log retention', 'Check the Mail services on the test host.'),
+    row('Sign-in services', ['accounts', 'accounts-db', 'discovery', 'portal'], 'Account portal and OpenID discovery', 'Check the account service and sign-in configuration.'),
+    row('Mailbox gateway', ['edge', 'mail', 'jmapGate'], 'Web client and JMAP gateway', 'Check the gateway and JMAP session endpoint.'),
+    row('Registration', ['inviteOnly'], report.checks?.inviteOnly === 'ready' ? 'Invite only' : '', 'Check the invitation requirement before inviting testers.'),
+    row('Disk space', ['disk'], report.usedPercent === undefined ? '' : report.usedPercent + '% used', 'Check free space on the test host.'),
+    row('Certificates', ['certificates'], expiry, 'Check certificate renewal on the gateway and engine.'),
+  ]
 }

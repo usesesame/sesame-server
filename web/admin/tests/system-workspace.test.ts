@@ -57,3 +57,82 @@ test('distinguishes capped mail counts from unavailable counts', () => {
   render(SystemWorkspace, { snapshot: snapshot({ emailOutbox: { status: 'unavailable', pending: 0, failed: 0 } }), failure: '' })
   expect(screen.queryByText('0 pending, 0 failed')).toBeNull()
 })
+
+test('keeps test delivery separate from account email and retires a stale reading', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-08-31T12:00:00Z'))
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { mailboxDelivery: 'degraded', disk: 'ready', certificates: 'ready' },
+    queued: 100, overdueSeconds: 87, usedPercent: 42, certificateDays: 17,
+  } }), mail: { emailDeliveryConfigured: false, supportNotifyEmailConfigured: false }, failure: '' })
+  expect(screen.getByText('Account email')).toBeTruthy()
+  expect(screen.getByText(/Sender off/)).toBeTruthy()
+  expect(screen.getByText('Mailbox delivery')).toBeTruthy()
+  expect(screen.getByText('100+ queued, oldest 87 seconds overdue')).toBeTruthy()
+  expect(screen.getByText('42% used')).toBeTruthy()
+  expect(screen.getByText('17 days until the first expiry')).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toContain('needs attention')
+  await vi.advanceTimersByTimeAsync(61000)
+  expect(screen.getByText(/Mail status is stale/)).toBeTruthy()
+  expect(screen.queryByText(/100\+ queued/)).toBeNull()
+})
+
+test('missing Mail data never appears as an empty queue', () => {
+  render(SystemWorkspace, { snapshot: snapshot({ mail: { environment: 'mail-test', status: 'unavailable', stale: false } }), failure: '' })
+  expect(screen.getByText('Mail status is unavailable.')).toBeTruthy()
+  expect(screen.queryByText('0 queued')).toBeNull()
+  expect(screen.getByRole('status').textContent).toContain('needs attention')
+})
+
+test('names a failed service and keeps only the sample time when reporting stops', async () => {
+  const sampledAt = new Date().toISOString()
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000, sampledAt,
+    checks: { 'mail-engine': 'ready', postgres: 'degraded', 'mail-log-retention': 'ready', mailboxDelivery: 'ready' }, queued: 4,
+  } }), failure: '' })
+  expect(screen.getByText('Mail database')).toBeTruthy()
+  expect(screen.getByText('4 queued')).toBeTruthy()
+  await view.rerender({ snapshot: snapshot({ mail: { environment: 'mail-test', status: 'unavailable', stale: false } }), failure: '' })
+  expect(screen.getByText(/Mail status is stale/)).toBeTruthy()
+  expect(view.container.querySelector('time')?.dateTime).toBe(sampledAt)
+  expect(screen.queryByText('4 queued')).toBeNull()
+})
+
+test('attributes a worker warning to account email even before a delivery fails', () => {
+  const report = snapshot({ mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { mailboxDelivery: 'ready', certificates: 'degraded' }, certificateDays: 0,
+    accountOutbox: { status: 'degraded', pending: 2, failed: 0 },
+  } })
+  render(SystemWorkspace, { snapshot: report, failure: '' })
+  const panel = screen.getByText('Account email').closest('section')!
+  expect(panel.textContent).toContain('Degraded')
+  expect(panel.textContent).not.toContain('Ready')
+  expect(screen.getByText('Expires in less than 24 hours')).toBeTruthy()
+})
+
+test('a configured staff address cannot send while delivery is off', async () => {
+  vi.useFakeTimers()
+  const report = snapshot({ emailOutbox: { status: 'not_configured', pending: 0, failed: 0 }, mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { mailboxDelivery: 'ready' }, accountOutbox: { status: 'degraded', pending: 3, failed: 0 },
+  } })
+  render(SystemWorkspace, { snapshot: report, failure: '', mail: { emailDeliveryConfigured: false, supportNotifyEmailConfigured: true } })
+  expect(screen.getByText('Staff notifications off.')).toBeTruthy()
+  expect(screen.getByText('3 pending, 0 failed')).toBeTruthy()
+  expect(screen.getByText('Sender off')).toBeTruthy()
+  await vi.advanceTimersByTimeAsync(61000)
+  expect(screen.queryByText(/pending/)).toBeNull()
+})
+
+test('missing notification telemetry cannot confirm that a worker is ready', () => {
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { mailboxDelivery: 'ready' },
+  } }), failure: '' })
+  const panel = screen.getByText('Account email').closest('section')!
+  expect(panel.textContent).toContain('Unavailable')
+  expect(panel.textContent).toContain('2 pending, 0 failed')
+  expect(panel.textContent).not.toContain('Ready')
+})

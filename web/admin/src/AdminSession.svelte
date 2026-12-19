@@ -4,6 +4,7 @@
   import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
+  import { loadHealth } from './lib/system/health'
   import OverviewHealth from './lib/system/OverviewHealth.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import BillingFacts from './lib/BillingFacts.svelte'
@@ -86,7 +87,7 @@
   let auditFrom = ''
   let auditTo = ''
   let system: OperationalSnapshot | null = null
-  let systemMail: SystemMailConfig | null = null
+  let systemMail: SystemMailConfig | null | undefined
   let systemFailure: '' | 'unavailable' | 'unauthorized' = ''
   let inviteEmail = ''
   let inviteRole: Role = 'support'
@@ -323,23 +324,43 @@
       if (next === 'audit') await loadAudit()
       if (next === 'system') {
         system = null
-        systemMail = null
-        systemFailure = ''
-        try {
-          const [health, mail] = await Promise.all([
-            request<OperationalSnapshot>('/v1/admin/system/health'),
-            request<SystemMailConfig>('/v1/admin/system/config'),
-          ])
-          if (turn !== pageTurn) return
-          system = health
-          systemMail = mail
-        } catch (reason) {
-          if (turn !== pageTurn) return
-          systemFailure = reason instanceof APIError && reason.status === 403 ? 'unauthorized' : 'unavailable'
-        }
+        await loadSystem(turn)
       }
     } catch (reason) { if (turn === pageTurn) showError(reason) } finally {
       if (turn === pageTurn) overviewLoading = false
+    }
+  }
+
+  function systemAccessDenied(reason: unknown) {
+    return reason instanceof APIError && (reason.status === 401 || reason.status === 403 || reason.code === 'session_changed')
+  }
+
+  async function loadSystemMail(turn: number) {
+    try {
+      const mail = await request<SystemMailConfig>('/v1/admin/system/config')
+      if (turn === pageTurn && !systemFailure) systemMail = mail
+    } catch (reason) {
+      if (turn !== pageTurn) return
+      systemMail = null
+      if (systemAccessDenied(reason)) {
+        system = null
+        systemFailure = 'unauthorized'
+      }
+    }
+  }
+
+  async function loadSystem(turn: number) {
+    systemFailure = ''
+    if (!system) systemMail = undefined
+    void loadSystemMail(turn)
+    try {
+      const health = await loadHealth()
+      if (turn === pageTurn && !systemFailure) system = health
+    } catch (reason) {
+      if (turn !== pageTurn || systemFailure) return
+      system = null
+      systemMail = null
+      systemFailure = systemAccessDenied(reason) ? 'unauthorized' : 'unavailable'
     }
   }
 
@@ -1562,7 +1583,7 @@
       {:else if page === 'audit'}
         <section class="panel audit-filters"><div><label>Action<input placeholder="user.suspend" bind:value={auditAction} /></label>{#if canAuditAll}<label>Admin ID<input placeholder="Optional" bind:value={auditAdmin} /></label>{/if}<label>From<input type="datetime-local" bind:value={auditFrom} /></label><label>To<input type="datetime-local" bind:value={auditTo} /></label></div><div class="toolbar"><button class="primary" onclick={loadAudit}>Apply filters</button>{#if canAuditAll}<button onclick={exportAudit}>Export CSV</button>{/if}<span>{plural(audit.length, 'result', 'results')} on this page</span></div></section><section class="table-panel"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th></tr></thead><tbody>{#each audit as entry (entry.id)}<tr><td>{date(entry.createdAt)}</td><td>{auditActor(entry)}</td><td><code>{entry.action}</code></td><td>{entry.targetType} {entry.targetId || ''}</td></tr>{/each}</tbody></table></section>
       {:else if page === 'system'}
-        <SystemWorkspace snapshot={system} mail={systemMail} failure={systemFailure} />
+        <SystemWorkspace onRefresh={() => loadSystem(++pageTurn)} snapshot={system} mail={systemMail} failure={systemFailure} />
       {/if}
     </main>
   </div>

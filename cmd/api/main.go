@@ -292,6 +292,7 @@ func main() {
 		config.MailDir = mailDirService
 		config.MailInternalSecret = mailInternalSecret
 		config.MailOrigin = mailOrigin
+		config.MailTestHealthFile = os.Getenv("SESAME_MAIL_TEST_HEALTH_FILE")
 		config.MailUnsubscribe = unsubscribe.NewSender()
 		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
 	}
