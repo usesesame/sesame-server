@@ -164,9 +164,12 @@ func (a *api) support(response http.ResponseWriter, request *http.Request) {
 
 func (a *api) runtimeRegistrationMode(ctx context.Context) string {
 	if a.config.Admin != nil {
-		if value, err := a.config.Admin.FeatureFlag(ctx, "registration_mode"); err == nil && (value == "closed" || value == "invite" || value == "public") {
+		if value, err := a.config.Admin.FeatureFlag(ctx, "registration_mode"); err == nil && a.validFeatureFlag("registration_mode", value) {
 			return value
 		}
+		return "closed"
+	}
+	if a.config.mailTestOrigin() {
 		return "closed"
 	}
 	return a.config.RegistrationMode

@@ -33,6 +33,7 @@ type UsernameRegistration struct {
 	RecoveryCodeHash      []byte
 	InviteHash            []byte
 	AllowPublic           bool
+	RequireInviteMode     bool
 	TermsAcceptedAt       time.Time
 	TermsVersion          string
 	PrivacyAcknowledgedAt time.Time
@@ -150,26 +151,23 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 		return User{}, err
 	}
 	defer tx.Rollback()
+	if input.RequireInviteMode {
+		if err := lockInviteMode(ctx, tx); err != nil {
+			return User{}, err
+		}
+		input.AllowPublic = false
+	}
 
 	inviteUsed := false
 	if !input.AllowPublic {
 		if len(input.InviteHash) == 0 {
 			return User{}, ErrNotEligible
 		}
-		var inviteEmail sql.NullString
-		var exhausted, expired, revoked bool
-		err := tx.QueryRowContext(ctx, `
-			SELECT email, uses >= max_uses, expires_at <= NOW(), revoked_at IS NOT NULL
-			FROM sesame_beta_invites
-			WHERE code_hash = $1
-			FOR UPDATE
-		`, input.InviteHash).Scan(&inviteEmail, &exhausted, &expired, &revoked)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return User{}, ErrNotEligible
-		case err != nil:
+		available, err := lockRegistrationInvite(ctx, tx, input.InviteHash, "")
+		if err != nil {
 			return User{}, err
-		case inviteEmail.Valid || exhausted || expired || revoked:
+		}
+		if !available {
 			return User{}, ErrNotEligible
 		}
 		inviteUsed = true
@@ -197,17 +195,17 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 	if err != nil {
 		return User{}, err
 	}
-	if inviteUsed {
-		if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_invites SET uses = uses + 1 WHERE code_hash = $1`, input.InviteHash); err != nil {
-			return User{}, err
-		}
-	}
 	if err := insertSessionTx(ctx, tx, accountID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.Now); err != nil {
 		return User{}, err
 	}
 	user, err := userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return User{}, err
+	}
+	if inviteUsed {
+		if err := consumeInvite(ctx, tx, input.InviteHash); err != nil {
+			return User{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err

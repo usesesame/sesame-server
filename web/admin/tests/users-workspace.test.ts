@@ -12,6 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
+import { APIError } from '../src/lib/api'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -587,13 +588,14 @@ test('support staff create a one-time invite link and choose how long it lasts',
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(screen.queryByText('Unused links on Mail test')).toBeNull()
   await fireEvent.change(screen.getByLabelText('Invite link lasts'), { target: { value: '168' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 168 })
   const link = await screen.findByLabelText('One-time sign-up link') as HTMLInputElement
   expect(link.value).toBe('https://account.example.invalid/register?invite=fictional-invite')
   expect(link.readOnly).toBe(true)
-  expect(screen.getByText(/Works once, until .*It is not shown again\./)).toBeTruthy()
+  expect(screen.getByText(/Works once, until .*Copy it before signing out or reloading\./)).toBeTruthy()
 })
 
 test('an invite defaults to three days', async () => {
@@ -727,4 +729,217 @@ test('the account row reopens details with Space or Enter and ignores unrelated 
     expect(await fireEvent.keyDown(row, { key })).toBe(false)
     expect(await screen.findByRole('heading', { name: 'tester@example.invalid' })).toBeTruthy()
   }
+})
+
+const pendingLink = { id: 'a'.repeat(64), createdAt: '2026-08-03T00:00:00Z', expiresAt: fictionalInvite.expiresAt, bound: false }
+const secondLink = { ...pendingLink, id: 'b'.repeat(64), bound: true }
+
+async function openMailInvites(list: (path: string) => unknown) {
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/v1/admin/auth/me') return { admin: admin(), mailTestInvites: true }
+    if (path.startsWith('/v1/admin/invites')) return list(path)
+    return { overview: {} }
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await screen.findByText('Unused links on Mail test')
+}
+
+test('Mail test identifies the new link, confirms a single revocation and clears the displayed link', async () => {
+  let items = [secondLink]
+  await openMailInvites(() => ({ invites: items, more: false }))
+  api.mutate.mockImplementationOnce(async () => {
+    items = [pendingLink, secondLink]
+    return { ...fictionalInvite, id: pendingLink.id }
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  expect(await screen.findByText(/Link aaaaaaaaaaaa works once/)).toBeTruthy()
+  const revoke = () => screen.getByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  await fireEvent.click(revoke())
+  expect(screen.getByText(/Revoke link aaaaaaaaaaaa on Mail test/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+  await fireEvent.click(revoke())
+  let finish = () => {}
+  api.mutate.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve }))
+  const confirm = screen.getByRole('button', { name: 'Revoke link' })
+  await fireEvent.click(confirm)
+  await fireEvent.click(confirm)
+  expect(api.mutate).toHaveBeenCalledTimes(2)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/invites/' + pendingLink.id, 'DELETE')
+  items = [secondLink]
+  finish()
+  expect(await screen.findByText('Link aaaaaaaaaaaa was revoked.')).toBeTruthy()
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(await screen.findByText(/Link bbbbbbbbbbbb/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })).toBeNull()
+})
+
+test('Mail test recovers a failed list and does not claim success after losing a revocation response', async () => {
+  let attempts = 0
+  await openMailInvites(() => {
+    if (++attempts === 1) throw new Error('offline')
+    return { invites: attempts === 2 ? [pendingLink] : [], more: false }
+  })
+  expect(await screen.findByRole('alert')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' }))
+  api.mutate.mockRejectedValueOnce(new Error('interrupted'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }))
+  expect(await screen.findByText(/could not confirm/)).toBeTruthy()
+  expect(screen.queryByText(/was revoked/)).toBeNull()
+  expect(await screen.findByText('No unused links.')).toBeTruthy()
+})
+
+test('Mail test pages through unused links and rejects a malformed list', async () => {
+  let malformed = false
+  await openMailInvites((path) => {
+    if (malformed) return { invites: [{ ...pendingLink, id: '../users' }], more: false }
+    if (path.includes('page=2')) return { invites: [secondLink], more: false }
+    return { invites: [pendingLink], more: true }
+  })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next links' }))
+  expect(await screen.findByText(/Link bbbbbbbbbbbb/)).toBeTruthy()
+  malformed = true
+  await fireEvent.click(screen.getByRole('button', { name: 'Previous links' }))
+  expect(await screen.findByRole('alert')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Revoke link/ })).toBeNull()
+  expect(api.mutate).not.toHaveBeenCalled()
+})
+
+test('Mail test distinguishes a cancelled step-up from a link another operator already revoked', async () => {
+  let items = [pendingLink]
+  await openMailInvites(() => ({ invites: items, more: false }))
+  const attempt = async (reason: Error) => {
+    api.mutate.mockRejectedValueOnce(reason)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }))
+  }
+  await attempt(new APIError('Cancelled', 403, 'admin_step_up_cancelled'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByText(/was revoked/)).toBeNull()
+  items = []
+  await attempt(new APIError('Unavailable', 404, 'admin_record_not_found'))
+  expect(await screen.findByText('This link is no longer available.')).toBeTruthy()
+  expect(await screen.findByText('No unused links.')).toBeTruthy()
+})
+
+test('Mail test rejects an unexpected success body when revoking a link', async () => {
+  await openMailInvites(() => ({ invites: [pendingLink], more: false }))
+  api.mutate.mockResolvedValueOnce({})
+  await fireEvent.click(await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }))
+  expect(await screen.findByText(/could not confirm/)).toBeTruthy()
+  expect(screen.queryByText(/was revoked/)).toBeNull()
+})
+
+test('Mail test removes an issued link from the screen when a refresh finds it gone', async () => {
+  let items = [pendingLink]
+  await openMailInvites(() => ({ invites: items, more: false }))
+  api.mutate.mockResolvedValueOnce({ ...fictionalInvite, id: pendingLink.id })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  items = []
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  expect(await screen.findByText('No unused links.')).toBeTruthy()
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+})
+
+test('incomplete creation replies never show a usable link and refresh unused invitations without retrying', async () => {
+  const link = { ...fictionalInvite, id: pendingLink.id }
+  const replies = [
+    {}, fictionalInvite, { ...link, id: [link.id] }, { ...link, expiresAt: 'unknown' },
+    { ...link, inviteUrl: 'invalid' }, { ...link, inviteUrl: 'https://account.example.invalid/register?invite=' },
+    { ...link, inviteUrl: 'javascript:void(0)' }, new APIError('Interrupted', 0, 'timeout'),
+  ]
+  const list = vi.fn(() => ({ invites: [pendingLink], more: false }))
+  await openMailInvites(list)
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  for (const [index, response] of replies.entries()) {
+    if (response instanceof APIError) api.mutate.mockRejectedValueOnce(response)
+    else api.mutate.mockResolvedValueOnce(response)
+    await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+    expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toContain('We could not confirm the new link')
+    expect(list).toHaveBeenCalledTimes(index + 2)
+    expect(api.mutate).toHaveBeenCalledTimes(index + 1)
+  }
+})
+
+test('an interrupted creation reply outside Mail test shows no empty link', async () => {
+  mockApp(() => ({}))
+  api.mutate.mockResolvedValueOnce({})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Create invite link' }))
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  expect(screen.getByRole('alert').textContent).toContain('We could not confirm the new link')
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+})
+
+test.each([true, false])('an invitation survives navigation when returning before the reply is %s', async (early) => {
+  let deliver!: (value: unknown) => void
+  const created = new Promise((resolve) => { deliver = resolve })
+  let items: typeof pendingLink[] = []
+  await openMailInvites(() => ({ invites: items, more: false }))
+  await screen.findByText('No unused links.')
+  api.mutate.mockReturnValueOnce(created)
+  const button = () => screen.getByRole('button', { name: 'Create invite link' }) as HTMLButtonElement
+  const visit = async (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  await fireEvent.click(button())
+  await visit('Overview')
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  if (early) {
+    await visit('Users')
+    expect(button().disabled).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('Creating invite link...')).toBeTruthy()
+    await fireEvent.click(button())
+  }
+  items = [pendingLink]
+  deliver({ ...fictionalInvite, id: pendingLink.id })
+  await created
+  if (!early) await visit('Users')
+  expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  await visit('Overview')
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  await visit('Users')
+  expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+})
+
+test('a later page can still contain the issued link after refreshing page one', async () => {
+  let displaced = false
+  await openMailInvites(path => displaced && !path.includes('page=2')
+    ? { invites: [secondLink], more: true }
+    : { invites: [pendingLink], more: false })
+  api.mutate.mockResolvedValueOnce({ ...fictionalInvite, id: pendingLink.id })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  displaced = true
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next links' }))
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  expect((screen.getByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+})
+
+test('a late empty list from a previous visit cannot clear the current link', async () => {
+  let finish!: (value: unknown) => void
+  const earlier = new Promise((resolve) => { finish = resolve })
+  let delay = false
+  await openMailInvites(() => delay ? earlier : { invites: [pendingLink], more: false })
+  api.mutate.mockResolvedValueOnce({ ...fictionalInvite, id: pendingLink.id })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  delay = true
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  await screen.findByText('Loading links...')
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  delay = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  finish({ invites: [], more: false })
+  await earlier
+  await waitFor(() => expect((screen.getByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl))
 })

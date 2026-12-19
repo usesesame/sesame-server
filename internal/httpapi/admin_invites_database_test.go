@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -110,7 +111,7 @@ func TestAnInviteExpiryMustBeOneToOneHundredSixtyEightHours(t *testing.T) {
 	}
 }
 
-func TestAnInviteHasNoAddressOneUseAndOnlyItsHashInTheAudit(t *testing.T) {
+func TestAnInviteHasNoAddressOneUseAndOnlyItsReferenceInTheAudit(t *testing.T) {
 	env := newAdminStepUpEnv(t)
 	support := seedStepUpAdmin(t, env, "admin-invite-create", "invite-create@example.invalid", adminstore.RoleSupport)
 	for _, hours := range []int{1, 168} {
@@ -158,16 +159,145 @@ func TestAnInviteHasNoAddressOneUseAndOnlyItsHashInTheAudit(t *testing.T) {
 		`, support.ID).Scan(&target, &detail); err != nil {
 			t.Fatalf("read audit: %v", err)
 		}
-		if target != hex.EncodeToString(hash) {
-			t.Fatalf("audit target = %q, want the invite hash", target)
-		}
-		if strings.Contains(detail, token) || strings.Contains(target, token) {
-			t.Fatalf("audit holds the invite code: %s %s", target, detail)
+		if target != fmt.Sprintf("%x", sha256.Sum256(hash)) || strings.Contains(detail, hex.EncodeToString(hash)) || strings.Contains(detail, token) {
+			t.Fatal("expected only the opaque invitation reference in the audit")
 		}
 		t.Cleanup(func() {
 			if _, err := env.db.ExecContext(context.Background(), `DELETE FROM sesame_beta_invites WHERE code_hash = $1`, hash); err != nil {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func seedPendingInvite(t *testing.T, env *supportTestEnv, actor adminstore.Account, maxUses int) string {
+	t.Helper()
+	ctx := context.Background()
+	code, err := env.adminStore.CreateBetaInvite(ctx, actor, "", time.Now().Add(time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := adminstore.HashToken(code)
+	t.Cleanup(func() {
+		var active bool
+		if err := env.db.QueryRowContext(ctx, `DELETE FROM sesame_beta_invites WHERE code_hash=$1
+			RETURNING uses=0 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND max_uses=$2`, hash, maxUses).Scan(&active); err != nil || !active {
+			t.Error("expected an unchanged active invitation")
+		}
+	})
+	if _, err := env.db.ExecContext(ctx, "UPDATE sesame_beta_invites SET max_uses=$2 WHERE code_hash=$1", hash, maxUses); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(hash))
+}
+
+func TestMailInviteManagement(t *testing.T) {
+	env := newSupportTestEnv(t, func(c *Config) {
+		c.MailOrigin = "https://mail.example.test"
+		c.MailTestHealthFile = "test.json"
+		c.AdminStepUpTTL = time.Minute
+	})
+	ctx := context.Background()
+	actor := seedStepUpAdmin(t, env, "invite-operator", "operator@example.invalid", adminstore.RoleSupport)
+	viewer := seedStepUpAdmin(t, env, "invite-viewer", "viewer@example.invalid", adminstore.RoleReadonly)
+	now := time.Now().UTC()
+	staff := stepUpSession(t, env, actor, now, now.UnixNano())
+	other := stepUpSession(t, env, viewer, now, now.UnixNano())
+	stale := stepUpSession(t, env, actor, now.Add(-time.Hour), now.UnixNano()+1)
+	const route = "/v1/admin/invites"
+	call := func(session, method, path string, want int) string {
+		t.Helper()
+		res := adminSessionRequest(t, env, session, method, path, nil)
+		if res.Code != want {
+			t.Fatalf("%s returned %d, want %d", method, res.Code, want)
+		}
+		return res.Body.String()
+	}
+	if !strings.Contains(call(staff, "GET", "/v1/admin/auth/me", 200), `"mailTestInvites":true`) {
+		t.Fatal("missing test capability")
+	}
+	created := env.callInvite(t, inviteCall{actor: &actor, authenticatedAt: now, body: map[string]int{"expiresInHours": 24}})
+	var link struct{ ID, InviteURL string }
+	if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &link) != nil || len(link.ID) != 64 {
+		t.Fatal("missing reference")
+	}
+	u, err := url.Parse(link.InviteURL)
+	if err != nil {
+		t.Fatal("invalid link")
+	}
+	token := u.Query().Get("invite")
+	hash := adminstore.HashToken(token)
+	defer func() {
+		if _, err := env.db.ExecContext(ctx, "DELETE FROM sesame_beta_invites WHERE code_hash=$1", hash); err != nil {
+			t.Error(err)
+		}
+	}()
+	bound, err := env.adminStore.CreateBetaInvite(ctx, actor, "private@example.invalid", now.Add(time.Hour), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := env.db.ExecContext(ctx, "DELETE FROM sesame_beta_invites WHERE code_hash=$1", adminstore.HashToken(bound)); err != nil {
+			t.Error(err)
+		}
+	}()
+	multiUse := seedPendingInvite(t, env, actor, 2)
+	call(staff, "DELETE", route+"/"+multiUse, 404)
+	list := call(staff, "GET", route, 200)
+	if strings.Contains(list, multiUse) {
+		t.Fatal("listed a multi-use invitation")
+	}
+	for _, secret := range []string{token, bound, hex.EncodeToString(hash), hex.EncodeToString(adminstore.HashToken(bound)), "@", "inviteUrl"} {
+		if strings.Contains(list, secret) {
+			t.Fatal("private invitation data returned")
+		}
+	}
+	if !strings.Contains(list, link.ID) || !strings.Contains(list, `"bound":true`) {
+		t.Fatal("link missing")
+	}
+	first := call(staff, "GET", route+"?size=1", 200)
+	second := call(staff, "GET", route+"?size=1&page=2", 200)
+	if !strings.Contains(first, `"more":true`) || strings.Contains(first, link.ID) || !strings.Contains(second, link.ID) {
+		t.Fatal("incorrect invitation pages")
+	}
+	path := route + "/" + link.ID
+	call("", "GET", route, 401)
+	call(other, "GET", route, 403)
+	call(other, "DELETE", path, 403)
+	call(stale, "DELETE", path, 403)
+	call(staff, "DELETE", route+"/invalid", 400)
+	call(staff, "DELETE", route+"/"+strings.Repeat("0", 64), 404)
+	call(staff, "GET", route+"?page=1000001", 400)
+	noCSRF := env.request("DELETE", path, nil, func(r *http.Request) {
+		r.Header.Set("Origin", supportTestAdminOrigin)
+		r.AddCookie(&http.Cookie{Name: adminSessionCookie, Value: staff})
+	})
+	if errorCode(t, noCSRF) != "invalid_csrf" {
+		t.Fatal("CSRF check missing")
+	}
+	call(staff, "DELETE", path, 204)
+	call(staff, "DELETE", path, 404)
+	after := call(staff, "GET", route, 200)
+	if strings.Contains(after, link.ID) || !strings.Contains(after, `"bound":true`) {
+		t.Fatal("wrong link changed")
+	}
+	var count int
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_admin_audit_log WHERE admin_id=$1 AND action='user.invite.revoke' AND target_id=$2 AND detail::text NOT LIKE '%@%' AND strpos(detail::text,$3)=0`, actor.ID, link.ID, token).Scan(&count); err != nil || count != 1 {
+		t.Fatal("expected one private audit record")
+	}
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_admin_audit_log WHERE admin_id=$1 AND action='user.invite.create' AND target_id=$2`, actor.ID, link.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("creation and revocation must refer to the same invitation")
+	}
+}
+
+func TestMailInviteAbsentOutsideTest(t *testing.T) {
+	env := newAdminStepUpEnv(t)
+	actor := seedStepUpAdmin(t, env, "outside-operator", "outside@example.invalid", adminstore.RoleSuper)
+	session := stepUpSession(t, env, actor, time.Now().UTC(), time.Now().UnixNano())
+	id := seedPendingInvite(t, env, actor, 1)
+	for method, path := range map[string]string{"GET": "/v1/admin/invites", "DELETE": "/v1/admin/invites/" + id} {
+		if got := adminSessionRequest(t, env, session, method, path, nil).Code; got != 404 {
+			t.Fatalf("%s status %d", method, got)
+		}
 	}
 }

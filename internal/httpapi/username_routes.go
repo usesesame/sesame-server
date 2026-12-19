@@ -111,12 +111,16 @@ func (a *api) registerUsername(response http.ResponseWriter, request *http.Reque
 	now := time.Now().UTC()
 	user, err := store.RegisterWithUsername(request.Context(), accounts.UsernameRegistration{
 		Username: username, PasswordHash: passwordHash, RecoveryCodeHash: codeHash,
-		InviteHash: inviteHash, AllowPublic: registrationMode == "public",
+		InviteHash: inviteHash, AllowPublic: registrationMode == "public", RequireInviteMode: a.config.mailTestOrigin(),
 		TermsAcceptedAt: now, TermsVersion: termsVersion,
 		PrivacyAcknowledgedAt: now, PrivacyVersion: privacyVersion,
 		Names: a.config.Names, SessionTokenHash: sessionHash,
 		SessionExpiresAt: now.Add(a.config.SessionDuration), SessionLabel: browserLabel(request), Now: now,
 	})
+	if errors.Is(err, accounts.ErrRegistrationClosed) {
+		writeError(response, http.StatusForbidden, "registration_closed", "Sesame beta registration is not open.")
+		return
+	}
 	if errors.Is(err, accounts.ErrNotEligible) {
 		writeError(response, http.StatusForbidden, "registration_not_eligible", "This beta invitation is unavailable.")
 		return

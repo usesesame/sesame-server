@@ -638,7 +638,7 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339),
 		"bound":     boundTo != nil,
 	}
-	err = s.mutate(ctx, actor, "user.invite.create", "invite", fmt.Sprintf("%x", tokenHash), ipHash, detail, func(tx *sql.Tx) error {
+	err = s.mutate(ctx, actor, "user.invite.create", "invite", InviteReference(tokenHash), ipHash, detail, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO sesame_beta_invites (code_hash, email, max_uses, expires_at)
 			VALUES ($1, $2, 1, $3)
@@ -760,6 +760,19 @@ func (s *Store) FeatureFlags(ctx context.Context) ([]FeatureFlag, error) {
 		flags = append(flags, flag)
 	}
 	return flags, rows.Err()
+}
+
+func (s *Store) SetMailTestRegistration(ctx context.Context, actor Account, value string, revision time.Time, ipHash string) error {
+	if value != "closed" && value != "invite" {
+		return ErrNotAllowed
+	}
+	return s.mutate(ctx, actor, "flag.update", "flag", "registration_mode", ipHash, map[string]any{"value": value, "environment": "mail-test"}, func(tx *sql.Tx) error {
+		return affected(tx.ExecContext(ctx, `
+			UPDATE sesame_feature_flags SET value = $1, updated_by = $2,
+				updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')
+			WHERE key = 'registration_mode' AND updated_at = $3 AND value <> $1
+		`, value, actor.ID, revision))
+	})
 }
 
 func (s *Store) UpdateFeatureFlag(ctx context.Context, actor Account, key, value, ipHash string) error {

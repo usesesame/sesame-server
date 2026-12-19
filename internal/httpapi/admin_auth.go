@@ -55,6 +55,8 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.projectRoute(mux, admin, "POST /v1/admin/users/{accountID}/owner-release", a.adminUserAction("owner-release", true))
 	a.projectRoute(mux, admin, "DELETE /v1/admin/users/{accountID}/owner-release", a.adminUserAction("owner-release", false))
 	a.route(mux, admin, "POST /v1/admin/invites", a.createSignUpInvite)
+	a.route(mux, admin, "GET /v1/admin/invites", a.pendingSignUpInvites)
+	a.route(mux, admin, "DELETE /v1/admin/invites/{inviteID}", a.revokeSignUpInvite)
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/beta", a.adminUserAction("beta", true))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/beta", a.adminUserAction("beta", false))
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/suspend", a.adminUserAction("suspend", true))
@@ -220,7 +222,7 @@ func (a *api) adminLogin(response http.ResponseWriter, request *http.Request) {
 	}
 	a.setAdminSessionCookie(response, token)
 	admin.Permissions = adminstore.EffectivePermissions(admin.Role)
-	writeJSON(response, http.StatusOK, map[string]any{"admin": admin, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
+	a.writeAdminIdentity(response, admin)
 }
 
 func (a *api) adminSetupBegin(response http.ResponseWriter, request *http.Request) {
@@ -287,7 +289,7 @@ func (a *api) adminSetupComplete(response http.ResponseWriter, request *http.Req
 	}
 	a.setAdminSessionCookie(response, token)
 	account.Permissions = adminstore.EffectivePermissions(account.Role)
-	writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
+	a.writeAdminIdentity(response, account)
 }
 
 func (a *api) adminForRequest(response http.ResponseWriter, request *http.Request) (adminstore.Account, bool) {
@@ -408,7 +410,7 @@ func (a *api) adminStepUp(response http.ResponseWriter, request *http.Request) {
 func (a *api) adminMe(response http.ResponseWriter, request *http.Request) {
 	account, ok := a.adminForRequest(response, request)
 	if ok {
-		writeJSON(response, http.StatusOK, map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()})
+		a.writeAdminIdentity(response, account)
 	}
 }
 
@@ -496,4 +498,12 @@ func adminStoreError(response http.ResponseWriter, err error) {
 		return
 	}
 	writeError(response, http.StatusServiceUnavailable, "admin_action_unavailable", "The admin action could not be completed and no change was committed.")
+}
+
+func (a *api) writeAdminIdentity(response http.ResponseWriter, account adminstore.Account) {
+	body := map[string]any{"admin": account, "deploymentProfile": a.config.DeploymentProfile, "billing": a.billingAvailable()}
+	if a.config.mailTestEnabled() && adminstore.Allowed(account.Role, adminstore.PermissionUsersManage) {
+		body["mailTestInvites"] = true
+	}
+	writeJSON(response, http.StatusOK, body)
 }

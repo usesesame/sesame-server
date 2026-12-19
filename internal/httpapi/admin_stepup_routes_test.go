@@ -33,6 +33,7 @@ var adminMutatingRoutes = []adminMutatingRoute{
 	{http.MethodDelete, "/v1/admin/users/{accountID}/mail-outbound", true},
 	{http.MethodPost, "/v1/admin/users/{accountID}/warn", true},
 	{http.MethodPost, "/v1/admin/invites", true},
+	{http.MethodDelete, "/v1/admin/invites/{inviteID}", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/devices/{deviceID}", true},
 	{http.MethodPost, "/v1/admin/users/{accountID}/sync-licence", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/sync-licence", true},

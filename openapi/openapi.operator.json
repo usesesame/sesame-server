@@ -3109,6 +3109,87 @@
         "x-sesame-availability": "configured-admin-only",
         "x-sesame-handler": "createSignUpInvite",
         "x-sesame-registration-pattern": "/v1/admin/invites"
+      },
+      "get": {
+        "operationId": "getV1AdminInvites",
+        "summary": "GET pending sign up invites",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "pendingSignUpInvites",
+        "x-sesame-registration-pattern": "/v1/admin/invites"
+      }
+    },
+    "/v1/admin/invites/{inviteID}": {
+      "delete": {
+        "operationId": "deleteV1AdminInvitesInviteID",
+        "summary": "DELETE revoke sign up invite",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "inviteID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque invite id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "revokeSignUpInvite",
+        "x-sesame-registration-pattern": "/v1/admin/invites/{inviteID}"
       }
     },
     "/v1/admin/overview": {
@@ -7374,5 +7455,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 184
+  "x-sesame-operation-count": 186
 }
