@@ -190,7 +190,95 @@ test('a late account notification does not implicate mailbox delivery', async ()
   expect(screen.queryByText('All systems ready')).toBeNull()
 })
 
-test('a failed refresh clears monitored counts and reopening System loads a new report', async () => {
+test('a slow or failed configuration leaves both queues visible and recovers on refresh', async () => {
+  let configStatus = 200
+  let queued = 2
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    if (path.endsWith('/config')) {
+      if (configStatus !== 200) {
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        throw new APIError('Unavailable', configStatus)
+      }
+      return { supportNotifyEmailConfigured: false, emailDeliveryConfigured: false }
+    }
+    return { ...healthy, emailOutbox: { status: 'ready', pending: 4, failed: 0 }, mail: {
+      environment: 'mail-test', status: 'ready', stale: false, freshForMs: 61000, sampledAt: new Date().toISOString(),
+      checks: { mailboxDelivery: 'ready' }, queued, accountOutbox: { status: 'ready', pending: 4, failed: 0 },
+    } }
+  })
+  render(App)
+  await screen.findByRole('button', { name: 'System' })
+  vi.useFakeTimers()
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: 'System' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText('Sender off')).toBeTruthy()
+    configStatus = 503
+    queued = 5
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(screen.getByText('5 queued')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(screen.getByText('Sender settings are unavailable.')).toBeTruthy()
+    expect(screen.queryByText(/Sender off|Staff notifications|operating normally/)).toBeNull()
+    expect(screen.getByText('5 queued')).toBeTruthy()
+    expect(screen.getByText('4 pending, 0 failed')).toBeTruthy()
+    configStatus = 200
+    await vi.advanceTimersByTimeAsync(29000)
+    expect(screen.getByText('Sender off')).toBeTruthy()
+    expect(screen.queryByText('Sender settings are unavailable.')).toBeNull()
+    configStatus = 403
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(screen.getByRole('alert').textContent).toContain('System access changed')
+    expect(screen.queryByText(/queued|pending|Sender off/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    const requests = api.request.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(api.request.mock.calls).toHaveLength(requests)
+  } finally { vi.useRealTimers() }
+})
+
+test('an earlier configuration response cannot override a new System visit', async () => {
+  let reject!: (reason: Error) => void
+  let first = true
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    if (path.endsWith('/health')) return healthy
+    if (first) return new Promise((_, fail) => { reject = fail })
+    return { emailDeliveryConfigured: false, supportNotifyEmailConfigured: false }
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'System' }))
+  await screen.findByText('Service identity')
+  first = false
+  await fireEvent.click(screen.getByRole('button', { name: 'System' }))
+  await screen.findByText('Sender off')
+  reject(new APIError('Denied', 403))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(screen.getByText('Sender off')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a late health response cannot undo a configuration access denial', async () => {
+  let resolve!: (value: OperationalSnapshot) => void
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    if (path.endsWith('/health')) return new Promise<OperationalSnapshot>(done => { resolve = done })
+    throw new APIError('Denied', 401)
+  })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'System' }))
+  await screen.findByText('System access changed')
+  resolve(healthy)
+  await new Promise(done => setTimeout(done, 0))
+  expect(screen.getByText('System access changed')).toBeTruthy()
+  expect(screen.queryByText('Service identity')).toBeNull()
+})
+
+test('a failed refresh clears monitored counts and Retry resumes polling in place', async () => {
   let interrupted = false
   let pending = 3
   api.request.mockImplementation(async (path: string) => {
@@ -219,10 +307,13 @@ test('a failed refresh clears monitored counts and reopening System loads a new 
     expect(screen.queryByText(/pending/)).toBeNull()
     interrupted = false
     pending = 1
-    await fireEvent.click(screen.getByRole('button', { name: 'System' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByText('1 pending, 0 failed')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
+    pending = 2
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(screen.getByText('2 pending, 0 failed')).toBeTruthy()
   } finally { vi.useRealTimers() }
 })
 

@@ -87,7 +87,7 @@
   let auditFrom = ''
   let auditTo = ''
   let system: OperationalSnapshot | null = null
-  let systemMail: SystemMailConfig | null = null
+  let systemMail: SystemMailConfig | null | undefined
   let systemFailure: '' | 'unavailable' | 'unauthorized' = ''
   let inviteEmail = ''
   let inviteRole: Role = 'support'
@@ -324,8 +324,6 @@
       if (next === 'audit') await loadAudit()
       if (next === 'system') {
         system = null
-        systemMail = null
-        systemFailure = ''
         await loadSystem(turn)
       }
     } catch (reason) { if (turn === pageTurn) showError(reason) } finally {
@@ -333,20 +331,36 @@
     }
   }
 
-  async function loadSystem(turn: number) {
+  function systemAccessDenied(reason: unknown) {
+    return reason instanceof APIError && (reason.status === 401 || reason.status === 403 || reason.code === 'session_changed')
+  }
+
+  async function loadSystemMail(turn: number) {
     try {
-      const [health, mail] = await Promise.all([
-        loadHealth(),
-        request<SystemMailConfig>('/v1/admin/system/config'),
-      ])
-      if (turn !== pageTurn) return
-      system = health
-      systemMail = mail
+      const mail = await request<SystemMailConfig>('/v1/admin/system/config')
+      if (turn === pageTurn && !systemFailure) systemMail = mail
     } catch (reason) {
       if (turn !== pageTurn) return
+      systemMail = null
+      if (systemAccessDenied(reason)) {
+        system = null
+        systemFailure = 'unauthorized'
+      }
+    }
+  }
+
+  async function loadSystem(turn: number) {
+    systemFailure = ''
+    if (!system) systemMail = undefined
+    void loadSystemMail(turn)
+    try {
+      const health = await loadHealth()
+      if (turn === pageTurn && !systemFailure) system = health
+    } catch (reason) {
+      if (turn !== pageTurn || systemFailure) return
       system = null
       systemMail = null
-      systemFailure = reason instanceof APIError && reason.status === 403 ? 'unauthorized' : 'unavailable'
+      systemFailure = systemAccessDenied(reason) ? 'unauthorized' : 'unavailable'
     }
   }
 

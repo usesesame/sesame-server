@@ -33,16 +33,17 @@
 {:else if props.failure === 'unavailable'}
   <section class="panel system-message" role="alert">
     <h2>System status is unavailable</h2>
-    <p>The operational snapshot could not be loaded. Check API readiness, then try again.</p>
+    <p>Check API readiness, then try again.</p>
+    {#if props.onRefresh}<button onclick={props.onRefresh}>Retry</button>{/if}
   </section>
 {:else if !props.snapshot}
   <p class="empty" role="status">Loading system status.</p>
 {:else}
   {@const outbox = accountEmail(props.snapshot, now)}
   {@const disabled = props.mail?.emailDeliveryConfigured === false}
-  {@const issues = healthIssues(props.snapshot, now)}
-  <p class="system-summary" role="status" data-health={issues.length ? 'attention' : 'ready'}>
-    {issues.length ? 'System needs attention.' : 'System is operating normally.'}
+  {@const needsAttention = props.mail === null || healthIssues(props.snapshot, now).length > 0}
+  <p class="system-summary" role="status" data-health={needsAttention ? 'attention' : 'ready'}>
+    {needsAttention ? 'System needs attention.' : 'System is operating normally.'}
   </p>
 
   <div class="system-grid">
@@ -62,7 +63,11 @@
         <span class="system-status" data-health={outbox.status}>{statusText(outbox.status)}</span>
       {/if}
       {#if outbox.counts}<p>{outbox.counts}</p>{/if}
-      {#if props.mail}<p>Staff notifications {!disabled && props.mail.supportNotifyEmailConfigured ? 'on' : 'off'}.</p>{/if}
+      {#if props.mail}
+        <p>Staff notifications {!disabled && props.mail.supportNotifyEmailConfigured ? 'on' : 'off'}.</p>
+      {:else if props.mail === null}
+        <p class="system-action">Sender settings are unavailable.</p>
+      {/if}
       {#if outbox.status === 'degraded'}
         <p class="system-action">Check the email worker and failed deliveries.</p>
       {:else if outbox.monitorMissing}
