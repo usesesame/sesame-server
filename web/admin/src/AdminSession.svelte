@@ -4,6 +4,7 @@
   import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
+  import { loadHealth } from './lib/system/health'
   import OverviewHealth from './lib/system/OverviewHealth.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import BillingFacts from './lib/BillingFacts.svelte'
@@ -335,7 +336,7 @@
   async function loadSystem(turn: number) {
     try {
       const [health, mail] = await Promise.all([
-        request<OperationalSnapshot>('/v1/admin/system/health'),
+        loadHealth(),
         request<SystemMailConfig>('/v1/admin/system/config'),
       ])
       if (turn !== pageTurn) return

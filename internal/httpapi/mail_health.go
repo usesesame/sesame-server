@@ -13,6 +13,7 @@ type OperationalMail struct {
 	Environment     string                       `json:"environment"`
 	Status          OperationalStatus            `json:"status"`
 	SampledAt       *time.Time                   `json:"sampledAt,omitempty"`
+	FreshForMS      int64                        `json:"freshForMs,omitempty"`
 	Stale           bool                         `json:"stale"`
 	Checks          map[string]OperationalStatus `json:"checks,omitempty"`
 	Queued          *int                         `json:"queued,omitempty"`
@@ -124,10 +125,12 @@ func readMailHealth(path string, now time.Time) *OperationalMail {
 	}
 	sampled := time.Unix(report.Sample, 0).UTC()
 	result.SampledAt = &sampled
-	if now.Unix()-report.Sample > 60 {
+	remaining := sampled.Add(61 * time.Second).Sub(now)
+	if remaining <= 0 {
 		result.Stale = true
 		return result
 	}
+	result.FreshForMS = (remaining + time.Millisecond - 1).Milliseconds()
 	result.AccountOutbox = report.Checks["accountOutbox"].notifications()
 	result.Checks = make(map[string]OperationalStatus)
 	for _, name := range []string{"accounts", "accounts-db", "discovery", "mail-engine", "postgres", "edge", "mail", "portal", "jmapGate", "inviteOnly", "mail-log-retention"} {

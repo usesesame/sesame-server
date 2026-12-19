@@ -62,7 +62,7 @@ test('keeps test delivery separate from account email and retires a stale readin
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-08-31T12:00:00Z'))
   render(SystemWorkspace, { snapshot: snapshot({ mail: {
-    environment: 'mail-test', status: 'degraded', stale: false, sampledAt: new Date().toISOString(),
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
     checks: { mailboxDelivery: 'degraded', disk: 'ready', certificates: 'ready' },
     queued: 100, overdueSeconds: 87, usedPercent: 42, certificateDays: 17,
   } }), mail: { emailDeliveryConfigured: false, supportNotifyEmailConfigured: false }, failure: '' })
@@ -88,7 +88,7 @@ test('missing Mail data never appears as an empty queue', () => {
 test('names a failed service and keeps only the sample time when reporting stops', async () => {
   const sampledAt = new Date().toISOString()
   const view = render(SystemWorkspace, { snapshot: snapshot({ mail: {
-    environment: 'mail-test', status: 'degraded', stale: false, sampledAt,
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000, sampledAt,
     checks: { 'mail-engine': 'ready', postgres: 'degraded', 'mail-log-retention': 'ready', mailboxDelivery: 'ready' }, queued: 4,
   } }), failure: '' })
   expect(screen.getByText('Mail database')).toBeTruthy()
@@ -101,7 +101,7 @@ test('names a failed service and keeps only the sample time when reporting stops
 
 test('attributes a worker warning to account email even before a delivery fails', () => {
   const report = snapshot({ mail: {
-    environment: 'mail-test', status: 'ready', stale: false, sampledAt: new Date().toISOString(),
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
     checks: { mailboxDelivery: 'ready', certificates: 'degraded' }, certificateDays: 0,
     accountOutbox: { status: 'degraded', pending: 2, failed: 0 },
   } })
@@ -115,7 +115,7 @@ test('attributes a worker warning to account email even before a delivery fails'
 test('a configured staff address cannot send while delivery is off', async () => {
   vi.useFakeTimers()
   const report = snapshot({ emailOutbox: { status: 'not_configured', pending: 0, failed: 0 }, mail: {
-    environment: 'mail-test', status: 'ready', stale: false, sampledAt: new Date().toISOString(),
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
     checks: { mailboxDelivery: 'ready' }, accountOutbox: { status: 'degraded', pending: 3, failed: 0 },
   } })
   render(SystemWorkspace, { snapshot: report, failure: '', mail: { emailDeliveryConfigured: false, supportNotifyEmailConfigured: true } })
@@ -128,7 +128,7 @@ test('a configured staff address cannot send while delivery is off', async () =>
 
 test('missing notification telemetry cannot confirm that a worker is ready', () => {
   render(SystemWorkspace, { snapshot: snapshot({ mail: {
-    environment: 'mail-test', status: 'ready', stale: false, sampledAt: new Date().toISOString(),
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
     checks: { mailboxDelivery: 'ready' },
   } }), failure: '' })
   const panel = screen.getByText('Account email').closest('section')!

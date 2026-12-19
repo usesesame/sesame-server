@@ -1,25 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { request } from '../api'
   import { sentenceCase } from '../labels'
   import type { OperationalSnapshot } from '../types'
-  import { maintenanceAge, healthIssues, accountEmail, watchMail } from './health'
+  import { loadHealth, maintenanceAge, healthIssues, accountEmail, watchMail } from './health'
 
   const { onOpen }: { onOpen: () => void } = $props()
   let snapshot = $state<OperationalSnapshot | null>(null)
   let loading = $state(true)
-  let now = $state(Date.now())
+  let now = $state(performance.now())
   const issues = $derived(snapshot ? healthIssues(snapshot, now).map(check => check.label + ' · ' + sentenceCase(check.status)) : [])
 
   $effect(() => {
-    if (snapshot?.mail) return watchMail(time => { now = time }, load)
+    if (snapshot?.mail) return watchMail(snapshot.mail, time => { now = time }, load)
   })
 
   async function load() {
     loading = !snapshot
     try {
-      const result = await request<OperationalSnapshot>('/v1/admin/system/health')
-      snapshot = result
+      snapshot = await loadHealth()
     } catch {
       snapshot = null
     } finally {

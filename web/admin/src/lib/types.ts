@@ -22,6 +22,7 @@ export type MailHealth = {
   environment: 'mail-test'
   status: OperationalStatus
   sampledAt?: string
+  expiresAt?: number
   stale: boolean
   checks?: Partial<Record<string, OperationalStatus>>
   queued?: number

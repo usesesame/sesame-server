@@ -143,7 +143,7 @@ test('refreshes Mail health and removes the report if access changes', async () 
   const report = () => ({
     ...healthy,
     mail: {
-      environment: 'mail-test', sampledAt: new Date().toISOString(), stale: false,
+      environment: 'mail-test', freshForMs: 61000, sampledAt: new Date().toISOString(), stale: false,
       accountOutbox: { status: 'ready', pending: 0, failed: 0 },
       status: delayed ? 'degraded' : 'ready', checks: { mailboxDelivery: delayed ? 'degraded' : 'ready' },
       queued: delayed ? 2 : 0, overdueSeconds: delayed ? 87 : 0,
@@ -180,7 +180,7 @@ test('a late account notification does not implicate mailbox delivery', async ()
     if (path.endsWith('/me')) return { admin: admin() }
     if (path.endsWith('/overview')) return { overview: {} }
     return { ...healthy, mail: {
-      environment: 'mail-test', status: 'ready', stale: false, sampledAt: new Date().toISOString(),
+      environment: 'mail-test', status: 'ready', stale: false, freshForMs: 61000, sampledAt: new Date().toISOString(),
       checks: { mailboxDelivery: 'ready' }, accountOutbox: { status: 'degraded', pending: 1, failed: 0 },
     } }
   })
@@ -201,7 +201,7 @@ test('a failed refresh clears monitored counts and reopening System loads a new 
     return {
       ...healthy, emailOutbox: { status: 'not_configured', pending: 0, failed: 0 },
       mail: {
-        environment: 'mail-test', status: 'ready', stale: false, sampledAt: new Date().toISOString(),
+        environment: 'mail-test', status: 'ready', stale: false, freshForMs: 61000, sampledAt: new Date().toISOString(),
         checks: { mailboxDelivery: 'ready' }, accountOutbox: { status: 'degraded', pending, failed: 0 },
       },
     }
@@ -224,4 +224,79 @@ test('a failed refresh clears monitored counts and reopening System loads a new 
     expect(screen.getByText('1 pending, 0 failed')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   } finally { vi.useRealTimers() }
+})
+
+test.each([-120000, 120000])('Mail expires by elapsed time with a browser offset of %i ms', async (offset) => {
+  const sampledAt = new Date().toISOString()
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(Date.parse(sampledAt) + offset)
+    api.request.mockImplementation(async (path: string) => {
+      if (path.endsWith('/me')) return { admin: admin() }
+      if (path.endsWith('/overview')) return { overview: {} }
+      if (path.endsWith('/config')) return { supportNotifyEmailConfigured: false, emailDeliveryConfigured: false }
+      return {
+        ...healthy, emailOutbox: { status: 'not_configured', pending: 0, failed: 0 },
+        mail: {
+          environment: 'mail-test', status: 'ready', sampledAt, stale: false, freshForMs: 1250,
+          queued: 5, checks: { mailboxDelivery: 'ready' },
+          accountOutbox: { status: 'degraded', pending: 3, failed: 0 },
+        },
+      }
+    })
+    render(App)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText('Account email · 3 pending, 0 failed')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1250)
+    expect(screen.getByText('Sesame Mail · Unavailable')).toBeTruthy()
+    expect(screen.queryByText(/3 pending/)).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'View system' }))
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(Date.parse(sampledAt) - offset)
+    await vi.advanceTimersByTimeAsync(1249)
+    expect(screen.getByText('5 queued')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(screen.getByText(/Mail status is stale/)).toBeTruthy()
+    expect(screen.queryByText(/5 queued|3 pending/)).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+test('a late response cannot extend Mail freshness or replace the next reading', async () => {
+  vi.useFakeTimers()
+  try {
+    let calls = 0
+    api.request.mockImplementation(async (path: string) => {
+      if (path.endsWith('/me')) return { admin: admin() }
+      if (path.endsWith('/overview')) return { overview: {} }
+      const first = ++calls === 1
+      if (first) await new Promise(resolve => setTimeout(resolve, 2000))
+      return { ...healthy, mail: {
+        environment: 'mail-test', status: 'ready', sampledAt: new Date().toISOString(),
+        stale: false, freshForMs: first ? 1000 : 61000,
+        accountOutbox: { status: 'ready', pending: 0, failed: 0 },
+      } }
+    })
+    render(App)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(screen.getByText('Sesame Mail · Unavailable')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(screen.getByText('All systems ready')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(61000)
+    expect(calls).toBe(4)
+    expect(screen.getByText('All systems ready')).toBeTruthy()
+  } finally { vi.useRealTimers() }
+})
+
+test.each([undefined, null, -1, 0, 61001, '60000', 0.5])('rejects a Mail lifetime of %s', async freshForMs => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    return { ...healthy, mail: {
+      environment: 'mail-test', status: 'ready', sampledAt: new Date().toISOString(),
+      stale: false, freshForMs, accountOutbox: { status: 'ready', pending: 0, failed: 0 },
+    } }
+  })
+  render(App)
+  await screen.findByText('Sesame Mail · Unavailable')
+  expect(screen.queryByText('All systems ready')).toBeNull()
 })

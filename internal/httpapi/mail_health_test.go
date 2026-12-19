@@ -134,3 +134,24 @@ func TestMailHealthAccountNotifications(t *testing.T) {
 		}
 	}
 }
+
+func TestMailHealthRemainingLifetime(t *testing.T) {
+	file := mailSample(t, "{"+exampleChecks+"}")
+	for _, age := range []int64{0, 32500, 60000, 60999, 61000, 72000} {
+		got := readMailHealth(file, time.UnixMilli(1800000000000+age))
+		body, err := json.Marshal(got)
+		var wire struct {
+			FreshForMS *int64 `json:"freshForMs"`
+		}
+		if err != nil || json.Unmarshal(body, &wire) != nil {
+			t.Fatal("marshal")
+		}
+		if age >= 61000 {
+			if !got.Stale || wire.FreshForMS != nil || got.Queued != nil {
+				t.Fatalf("expired at %d", age)
+			}
+		} else if got.Stale || wire.FreshForMS == nil || *wire.FreshForMS != 61000-age {
+			t.Fatalf("wrong lifetime at %d", age)
+		}
+	}
+}

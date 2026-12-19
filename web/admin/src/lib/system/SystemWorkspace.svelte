@@ -7,7 +7,7 @@
 
   const props: { snapshot: OperationalSnapshot | null; mail?: SystemMailConfig | null; failure: Failure; onRefresh?: () => Promise<void> } = $props()
 
-  let now = $state(Date.now())
+  let now = $state(performance.now())
   let lastSample = $state<string>()
 
   $effect(() => {
@@ -17,7 +17,7 @@
       return
     }
     if (report.sampledAt) lastSample = report.sampledAt
-    return watchMail(time => { now = time }, props.onRefresh)
+    return watchMail(report, time => { now = time }, props.onRefresh)
   })
 
   function statusText(status: OperationalStatus) {

@@ -1359,6 +1359,9 @@ route decoding.
   The optional `mail` section reports test Mail service states, queue depth
   capped at 100, the oldest overdue delivery in seconds, disk usage and
   the shortest certificate lifetime. It excludes addresses and message data.
+  A fresh report includes `freshForMs`, the milliseconds left before the
+  reading reaches 61 seconds of age. Use elapsed request time to reduce
+  this lifetime. The sample timestamp is for display.
   A stale report keeps its sample time and omits the measurements. The
   separate `emailOutbox` counts describe account notifications. A fresh
   `mail.accountOutbox` reports pending and failed notification counts,

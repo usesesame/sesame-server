@@ -1,3 +1,4 @@
+import { request } from '../api'
 import type { MailHealth, OperationalSnapshot, OperationalStatus } from '../types'
 
 type State = { label: string; status: OperationalStatus; detail: string; action: string }
@@ -22,7 +23,7 @@ export function states(snapshot: OperationalSnapshot): State[] {
   ]
 }
 
-export function healthIssues(snapshot: OperationalSnapshot, now = Date.now()) {
+export function healthIssues(snapshot: OperationalSnapshot, now = performance.now()) {
   const checks = [
     ...states(snapshot),
     { label: 'Account email', status: accountEmail(snapshot, now).status },
@@ -51,16 +52,27 @@ export function outboxCounts(outbox: OperationalSnapshot['emailOutbox']) {
   return `${count(outbox.pending)} pending, ${count(outbox.failed)} failed`
 }
 
-export function staleMail(report: MailHealth, now: number) {
-  return report.stale || (!!report.sampledAt && now - Date.parse(report.sampledAt) >= 61000)
+export async function loadHealth(): Promise<OperationalSnapshot> {
+  const started = performance.now()
+  const snapshot = await request<OperationalSnapshot & { mail?: { freshForMs?: number } }>('/v1/admin/system/health')
+  if (!snapshot.mail) return snapshot
+  const { freshForMs = 0, ...mail } = snapshot.mail
+  const valid = Number.isInteger(freshForMs) && freshForMs > 0 && freshForMs <= 61000
+  return { ...snapshot, mail: { ...mail, expiresAt: valid ? started + freshForMs : 0 } }
 }
 
-export function watchMail(tick: (time: number) => void, refresh?: () => Promise<void>) {
-  tick(Date.now())
-  const clock = window.setInterval(() => tick(Date.now()), 1000)
+export function staleMail(report: MailHealth, now: number) {
+  return report.stale || (!!report.sampledAt && !(report.expiresAt && report.expiresAt > now))
+}
+
+export function watchMail(report: MailHealth, tick: (time: number) => void, refresh?: () => Promise<void>) {
+  const now = performance.now()
+  tick(now)
+  const deadline = report.expiresAt ?? 0
+  const expiry = deadline > now ? window.setTimeout(() => tick(deadline), Math.ceil(deadline - now)) : undefined
   const timer = window.setTimeout(() => { void refresh?.() }, 30000)
   return () => {
-    window.clearInterval(clock)
+    window.clearTimeout(expiry)
     window.clearTimeout(timer)
   }
 }
