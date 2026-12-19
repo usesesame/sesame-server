@@ -3,6 +3,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -187,7 +188,7 @@ func TestAnInviteWithNoAddressAdmitsOneUsernameSignUp(t *testing.T) {
 		t.Fatalf("recovery code: %v", err)
 	}
 	now := time.Now().UTC()
-	signUp := func(username string, marker byte) error {
+	signUp := func(hash []byte, username string, marker byte) error {
 		_, err := accountStore.RegisterWithUsername(ctx, accounts.UsernameRegistration{
 			Username: username, PasswordHash: "fictional-unused-hash", RecoveryCodeHash: codeHash,
 			InviteHash: hash, TermsAcceptedAt: now, TermsVersion: "2026-08-18",
@@ -196,14 +197,101 @@ func TestAnInviteWithNoAddressAdmitsOneUsernameSignUp(t *testing.T) {
 		})
 		return err
 	}
-	if err := signUp(fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000), 201); err != nil {
+	if err := signUp(hash, fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000), 201); err != nil {
 		t.Fatalf("sign-up with the invite: %v", err)
 	}
-	if err := signUp(fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000+1), 202); !errors.Is(err, accounts.ErrNotEligible) {
+	if err := signUp(hash, fmt.Sprintf("fictional-invited-%d", now.UnixNano()%100000+1), 202); !errors.Is(err, accounts.ErrNotEligible) {
 		t.Fatalf("a second sign-up with the invite: %v, want ErrNotEligible", err)
 	}
 	var detail string
 	if err := db.QueryRowContext(ctx, `SELECT detail::text FROM sesame_admin_audit_log WHERE admin_id = $1 AND action = 'user.invite.create'`, actor.ID).Scan(&detail); err != nil || !strings.Contains(detail, `"bound": false`) {
 		t.Fatalf("audit detail = %q, %v", detail, err)
 	}
+
+	reference := func(hash []byte) string { return fmt.Sprintf("%x", sha256.Sum256(hash)) }
+	if err := store.RevokeBetaInvite(ctx, actor, reference(hash), ""); !errors.Is(err, ErrNotFound) {
+		t.Fatal("revoked a redeemed invitation")
+	}
+	issue := func(t *testing.T) []byte {
+		t.Helper()
+		code, err := store.CreateBetaInvite(ctx, actor, "", now.Add(time.Hour), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := HashToken(code)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM sesame_beta_invites WHERE code_hash=$1", key) })
+		return key
+	}
+	t.Run("audit failure rolls back", func(t *testing.T) {
+		key := issue(t)
+		if err := store.RevokeBetaInvite(ctx, actor, reference(key), "invalid\x00audit"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatal("expected an audit write failure")
+		}
+		if err := store.RevokeBetaInvite(ctx, actor, reference(key), ""); err != nil {
+			t.Fatal("failed audit consumed the grant")
+		}
+		if err := signUp(key, "fictional-invited-revoked", 203); !errors.Is(err, accounts.ErrNotEligible) {
+			t.Fatal("revocation did not prevent registration")
+		}
+	})
+	t.Run("expiry while waiting for the lock", func(t *testing.T) {
+		key := issue(t)
+		if _, err := db.ExecContext(ctx, `UPDATE sesame_beta_invites SET expires_at=clock_timestamp()+interval '1 second' WHERE code_hash=$1`, key); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `SELECT code_hash FROM sesame_beta_invites WHERE code_hash=$1 FOR UPDATE`, key); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() { result <- store.RevokeBetaInvite(ctx, actor, reference(key), "") }()
+		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		for {
+			var blocked bool
+			if _, err := tx.ExecContext(wait, "SELECT pg_stat_clear_snapshot()"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.QueryRowContext(wait, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				break
+			}
+			time.Sleep(time.Millisecond * 10)
+		}
+		if _, err := tx.ExecContext(wait, `SELECT pg_sleep_until(expires_at + interval '10 milliseconds') FROM sesame_beta_invites WHERE code_hash=$1`, key); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(<-result, ErrNotFound) {
+			t.Fatal("revoked an expired invitation")
+		}
+		var changed bool
+		if err := db.QueryRowContext(ctx, `SELECT revoked_at IS NOT NULL OR EXISTS (
+			SELECT 1 FROM sesame_admin_audit_log WHERE action='user.invite.revoke' AND target_id=$2
+		) FROM sesame_beta_invites WHERE code_hash=$1`, key, reference(key)).Scan(&changed); err != nil || changed {
+			t.Fatal("expired invitation changed or acquired a revocation audit entry")
+		}
+	})
+	t.Run("simultaneous registration and revocation", func(t *testing.T) {
+		for i := range 5 {
+			key := issue(t)
+			start := make(chan struct{})
+			result := make(chan error, 1)
+			go func() { <-start; result <- store.RevokeBetaInvite(ctx, actor, reference(key), "") }()
+			close(start)
+			registration := signUp(key, fmt.Sprintf("fictional-invited-race-%d", i), byte(210+i))
+			revoke := <-result
+			if !(registration == nil && errors.Is(revoke, ErrNotFound) || errors.Is(registration, accounts.ErrNotEligible) && revoke == nil) {
+				t.Fatalf("expected one winner, registration %v, revocation %v", registration, revoke)
+			}
+		}
+	})
 }

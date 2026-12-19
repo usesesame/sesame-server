@@ -773,3 +773,44 @@ func TestAContactCodeExpiresByTheClockAfterTheLock(t *testing.T) {
 		t.Fatalf("recovery email after an expired code = %v, %v", recovery, err)
 	}
 }
+
+func TestMailRegistrationRechecksThePauseInBothTransactions(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	claims := signupClaims(t, db)
+	input := signupInput(t, claims, "fictional-paused", 173)
+	deleteUsernameOnCleanup(t, db, input.Username)
+	input.AllowPublic = false
+	input.RequireInviteMode = true
+	input.InviteHash = seedInvite(t, db, "fictional-paused", nil, 0, time.Hour, false)
+	email := Registration{Email: "paused@example.invalid", InviteHash: input.InviteHash, RequireInviteMode: true}
+	var before string
+	err := db.QueryRowContext(ctx, `SELECT value FROM sesame_feature_flags WHERE key='registration_mode'`).Scan(&before)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if before == "" {
+			_, _ = db.ExecContext(ctx, `DELETE FROM sesame_feature_flags WHERE key='registration_mode'`)
+		} else {
+			_, _ = db.ExecContext(ctx, `UPDATE sesame_feature_flags SET value=$1 WHERE key='registration_mode'`, before)
+		}
+	})
+	for _, mode := range []string{"closed", "public", "invite"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO sesame_feature_flags(key,value) VALUES ('registration_mode',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, mode); err != nil {
+			t.Fatal(err)
+		}
+		if mode == "invite" {
+			if _, err := store.RegisterWithUsername(ctx, input); err != nil {
+				t.Fatalf("resume: %v", err)
+			}
+			break
+		}
+		if _, err := store.RegisterWithUsername(ctx, input); !errors.Is(err, ErrRegistrationClosed) {
+			t.Fatal("username registration ignored pause")
+		}
+		if _, err := store.RegisterEligible(ctx, email); !errors.Is(err, ErrRegistrationClosed) {
+			t.Fatal("email registration ignored pause")
+		}
+	}
+}

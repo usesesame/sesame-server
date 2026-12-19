@@ -8,6 +8,7 @@
   import OverviewHealth from './lib/system/OverviewHealth.svelte'
   import SystemWorkspace from './lib/system/SystemWorkspace.svelte'
   import BillingFacts from './lib/BillingFacts.svelte'
+  import SignUpInvites from './lib/SignUpInvites.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import { desktopLabel } from './lib/projectNumbers'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
@@ -20,7 +21,7 @@
   export let onSignedOut: () => void
 
   type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
-  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean }
+  type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean; mailTestInvites?: boolean }
   type RefundPreview = { payment: { invoiceId: string; status: string; amountMinor: number; refundableMinor: number; currency: string; paidAt?: string; disputed: boolean; alreadyRefunded: boolean; refundablePayments: number }; periodEnd?: string; withdrawn: boolean; canKeepSync: boolean }
   type RefundAnswer = { refund: { action: 'refund_keep' | 'refund_end'; amountMinor: number; currency: string; alreadyRefunded: boolean; refundPending: boolean; keepUntil?: string } }
   const pageNames: Record<Page, string> = { overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases', plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System' }
@@ -76,6 +77,7 @@
   let lookupTurn = 0
   let selectedUser: User | null = null
   let flags: Flag[] = []
+  let mailTestRegistration = false
   let plans: Plan[] = []
   let releases: Release[] = []
   let publications: ExtensionPublication[] = []
@@ -92,8 +94,7 @@
   let inviteEmail = ''
   let inviteRole: Role = 'support'
   let inviteURL = ''
-  let signUpInviteHours = 72
-  let signUpInvite: { inviteUrl: string; expiresAt: string } | null = null
+  let mailTestInvites = false
   let busy = false
   let tickets: TicketSummary[] = []
   let ticketTotal = 0
@@ -199,7 +200,7 @@
   })
 
   function applyIdentity(result: AdminIdentity) {
-    signUpInvite = null
+    mailTestInvites = result.mailTestInvites === true
     me = result.admin
     deploymentProfile = result.deploymentProfile === 'project' ? 'project' : 'operator'
     billingConfigured = result.billing === true
@@ -312,7 +313,13 @@
         void loadAssignees()
         void loadSavedReplies()
       }
-      if (next === 'flags') flags = (await request<{ flags: Flag[] }>('/v1/admin/flags')).flags
+      if (next === 'flags') {
+        flags = []
+        const answer = await request<{ flags: Flag[]; mailTestRegistration?: boolean }>('/v1/admin/flags')
+        if (turn !== pageTurn) return
+        mailTestRegistration = answer.mailTestRegistration === true
+        flags = answer.flags
+      }
       if (next === 'plans') plans = (await request<{ plans: Plan[] }>('/v1/admin/plans')).plans
       if (next === 'releases') {
         releases = (await request<{ releases: Release[] }>('/v1/admin/releases')).releases
@@ -844,16 +851,50 @@
     pending = 'user-pause-mail'
   }
 
-  function stageFlag(flag: Flag, select: HTMLSelectElement) {
-    if (select.value === flag.value) { stagedFlag = null; return }
+  function stageFlag(flag: Flag, current: string, select: HTMLSelectElement) {
+    if (select.value === current) { stagedFlag = null; return }
     stagedFlag = { key: flag.key, value: select.value }
   }
 
+  async function changeMailRegistration(flag: Flag, value: string) {
+    const turn = pageTurn
+    let acknowledged = false
+    try {
+      const result = await mutate<void>('/v1/admin/flags/registration_mode', 'PATCH', { value, mailTestUpdatedAt: flag.updatedAt })
+      acknowledged = result === undefined
+    } catch (reason) {
+      if (reason instanceof APIError && reason.code === 'admin_step_up_cancelled') return
+    } finally {
+      if (turn === pageTurn) stagedFlag = null
+    }
+    if (turn !== pageTurn) return
+    await openPage('flags')
+    if (pageTurn !== turn + 1 || error) return
+    if (!acknowledged || !mailTestRegistration || !flags.some(item => item.key === flag.key && item.value === value)) {
+      showError(new Error('We could not confirm the change. Check the current registration setting.'))
+      return
+    }
+    showNotice(value === 'closed' ? 'Mail test registration is paused.' : 'Mail test registration is by invitation only.')
+  }
+
   async function applyStagedFlag(flag: Flag) {
-    if (!stagedFlag || stagedFlag.key !== flag.key) return
+    if (confirmBusy || !stagedFlag || stagedFlag.key !== flag.key) return
     const value = stagedFlag.value
     confirmBusy = true
-    try { await mutate(`/v1/admin/flags/${flag.key}`, 'PATCH', { value }); await openPage('flags'); showNotice('Feature flag updated live.') } catch (reason) { stagedFlag = null; showError(reason) } finally { confirmBusy = false }
+    try {
+      if (mailTestRegistration && flag.key === 'registration_mode') {
+        await changeMailRegistration(flag, value)
+        return
+      }
+      await mutate(`/v1/admin/flags/${flag.key}`, 'PATCH', { value })
+      await openPage('flags')
+      showNotice('Feature flag updated live.')
+    } catch (reason) {
+      stagedFlag = null
+      showError(reason)
+    } finally {
+      confirmBusy = false
+    }
   }
 
   async function setFlag(flag: Flag, select: HTMLSelectElement) {
@@ -914,14 +955,6 @@
       await mutate(`/v1/admin/users/${selectedUser.id}/owner-release`, 'POST')
       showNotice('This verified beta account is now in the owner update ring.')
     } catch (reason) { showError(reason) }
-  }
-
-
-  async function createSignUpInvite() {
-    busy = true
-    try {
-      signUpInvite = await mutate<{ inviteUrl: string; expiresAt: string }>('/v1/admin/invites', 'POST', { expiresInHours: signUpInviteHours })
-    } catch (reason) { showError(reason) } finally { busy = false }
   }
 
   async function inviteAdmin() {
@@ -1545,21 +1578,40 @@
               {/if}
             {/each}{:else}<p class="empty">No connected devices.</p>{/if}
           </aside>{/if}
-          {#if canEditUsers}<section class="panel invite-user"><h2>Invite someone</h2><div class="toolbar"><select aria-label="Invite link lasts" bind:value={signUpInviteHours}><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option></select><button onclick={createSignUpInvite} disabled={busy}>Create invite link</button></div>{#if signUpInvite}<label>One-time sign-up link<input value={signUpInvite.inviteUrl} readonly onfocus={(event) => event.currentTarget.select()} /></label><p class="invite-note">Works once, until {date(signUpInvite.expiresAt)}. It is not shown again.</p>{/if}</section>{/if}
+          {#if canEditUsers}<SignUpInvites {mailTestInvites} {date} {showError} disabled={busy} />{/if}
         </div>
       {:else if page === 'flags'}
         <section class="panel"><p>Changes apply immediately and appear in the audit log.</p>
           {#each flags as flag (flag.key)}
+            {@const testRegistration = flag.key === 'registration_mode' && mailTestRegistration}
+            {@const label = testRegistration ? 'Mail test registration' : flagCopy(flag.key).label}
+            {@const effect = !testRegistration ? flagCopy(flag.key).effect : flag.value === 'invite'
+              ? 'Pausing stops new sign-ups. Existing accounts keep working.'
+              : 'Monitoring flags this pause until you resume. Existing accounts keep working.'}
             <div class="setting-row">
-              <div><strong>{flagCopy(flag.key).label}</strong>{#if flagCopy(flag.key).effect}<small>{flagCopy(flag.key).effect}</small>{/if}<small>Updated {date(flag.updatedAt)}</small></div>
+              <div><strong>{label}</strong>{#if effect}<small>{effect}</small>{/if}<small>Updated {date(flag.updatedAt)}</small></div>
               {#if flag.key === 'registration_mode'}
-                <select aria-label={`${flagCopy(flag.key).label} setting`} value={stagedFlag?.key === flag.key ? stagedFlag.value : flag.value} onchange={(event) => stageFlag(flag, event.currentTarget)} disabled={!canEditFlags || confirmBusy}>{#each Object.entries(REGISTRATION_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select>
+                {@const current = testRegistration && flag.value !== 'invite' ? 'closed' : flag.value}
+                <select aria-label={`${label} setting`} value={stagedFlag?.key === flag.key ? stagedFlag.value : current} onchange={(event) => stageFlag(flag, current, event.currentTarget)} disabled={!canEditFlags || confirmBusy}>
+                  {#if testRegistration}
+                    <option value="closed">Paused</option>
+                    <option value="invite">Invitation only</option>
+                  {:else}
+                    {#each Object.entries(REGISTRATION_LABELS) as [value, name] (value)}<option {value}>{name}</option>{/each}
+                  {/if}
+                </select>
               {:else}
                 <select aria-label={`${flagCopy(flag.key).label} setting`} value={flag.value} onchange={(event) => setFlag(flag, event.currentTarget)} disabled={!canEditFlags}><option value="false">Off</option><option value="true">On</option></select>
               {/if}
             </div>
             {#if stagedFlag?.key === flag.key}
-              <ConfirmRow tone="change" message={`Change registration from ${REGISTRATION_LABELS[flag.value] ?? flag.value} to ${REGISTRATION_LABELS[stagedFlag.value] ?? stagedFlag.value}? ${registrationEffect(stagedFlag.value)} The change applies at once and is written to the audit log.`} action="Apply change" busy={confirmBusy} onConfirm={() => applyStagedFlag(flag)} onCancel={() => { stagedFlag = null }} />
+              {#if testRegistration}
+                {@const pause = stagedFlag.value === 'closed'}
+                <ConfirmRow tone="change" message={pause ? 'Pause registration on Mail test? All unused invitations will stop working until you resume. They will still expire on schedule.' : 'Resume registration on Mail test? Anyone with a valid invitation can sign up again.'}
+                  action={pause ? 'Pause registration' : 'Resume by invitation'} busy={confirmBusy} onConfirm={() => applyStagedFlag(flag)} onCancel={() => { stagedFlag = null }} />
+              {:else}
+                <ConfirmRow tone="change" message={`Change registration from ${REGISTRATION_LABELS[flag.value] ?? flag.value} to ${REGISTRATION_LABELS[stagedFlag.value] ?? stagedFlag.value}? ${registrationEffect(stagedFlag.value)} The change applies at once and is written to the audit log.`} action="Apply change" busy={confirmBusy} onConfirm={() => applyStagedFlag(flag)} onCancel={() => { stagedFlag = null }} />
+              {/if}
             {/if}
           {/each}
         </section>

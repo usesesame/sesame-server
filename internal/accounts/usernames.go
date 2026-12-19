@@ -33,6 +33,7 @@ type UsernameRegistration struct {
 	RecoveryCodeHash      []byte
 	InviteHash            []byte
 	AllowPublic           bool
+	RequireInviteMode     bool
 	TermsAcceptedAt       time.Time
 	TermsVersion          string
 	PrivacyAcknowledgedAt time.Time
@@ -150,6 +151,12 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 		return User{}, err
 	}
 	defer tx.Rollback()
+	if input.RequireInviteMode {
+		if err := lockInviteMode(ctx, tx); err != nil {
+			return User{}, err
+		}
+		input.AllowPublic = false
+	}
 
 	inviteUsed := false
 	if !input.AllowPublic {
@@ -197,17 +204,17 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 	if err != nil {
 		return User{}, err
 	}
-	if inviteUsed {
-		if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_invites SET uses = uses + 1 WHERE code_hash = $1`, input.InviteHash); err != nil {
-			return User{}, err
-		}
-	}
 	if err := insertSessionTx(ctx, tx, accountID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.Now); err != nil {
 		return User{}, err
 	}
 	user, err := userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return User{}, err
+	}
+	if inviteUsed {
+		if err := consumeInvite(ctx, tx, input.InviteHash); err != nil {
+			return User{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err

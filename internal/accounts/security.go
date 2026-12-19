@@ -63,6 +63,7 @@ type Registration struct {
 	VerificationExpiresAt time.Time
 	InviteHash            []byte
 	AllowPublic           bool
+	RequireInviteMode     bool
 	TermsAcceptedAt       time.Time
 	TermsVersion          string
 	PrivacyAcknowledgedAt time.Time
@@ -115,12 +116,44 @@ type EmailChangeResult struct {
 	PreviousEmail string
 }
 
+var ErrRegistrationClosed = errors.New("registration closed")
+
+func lockInviteMode(ctx context.Context, tx *sql.Tx) error {
+	var mode string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM sesame_feature_flags WHERE key = 'registration_mode' FOR SHARE`).Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && mode != "invite") {
+		return ErrRegistrationClosed
+	}
+	return err
+}
+
+func consumeInvite(ctx context.Context, tx *sql.Tx, hash []byte) error {
+	result, err := tx.ExecContext(ctx, `
+		UPDATE sesame_beta_invites SET uses = uses + 1
+		WHERE code_hash = $1 AND uses < max_uses AND revoked_at IS NULL
+		AND expires_at > clock_timestamp()`, hash)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotEligible
+	}
+	return err
+}
+
 func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, err
 	}
 	defer tx.Rollback()
+	if input.RequireInviteMode {
+		if err := lockInviteMode(ctx, tx); err != nil {
+			return User{}, err
+		}
+		input.AllowPublic = false
+	}
 
 	eligible := input.AllowPublic
 	uniform := false
@@ -200,7 +233,7 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 		return User{}, err
 	}
 	if inviteUsed {
-		if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_invites SET uses = uses + 1 WHERE code_hash = $1`, input.InviteHash); err != nil {
+		if err := consumeInvite(ctx, tx, input.InviteHash); err != nil {
 			return User{}, err
 		}
 	}

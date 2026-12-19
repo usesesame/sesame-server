@@ -1175,6 +1175,24 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   stored and written to the audit log, so the link is shown once. It needs
   step-up and `users:manage`, and any other expiry answers
   `400 invalid_invite_expiry`.
+- Invitation management requires a Mail test origin and a configured Mail
+  test health file. With both configured, creation also returns an opaque
+  `id` and the Admin identity advertises `mailTestInvites: true` to staff
+  with `users:manage`. Only these staff can use the following two routes.
+  `GET /v1/admin/invites?page=1&size=25` returns `{invites,more}` with the
+  newest unused, unexpired single-use links first. Each item has `id`,
+  `createdAt`, `expiresAt` and `bound`. The reference cannot redeem the link.
+  `DELETE /v1/admin/invites/{inviteID}` requires step-up and revokes just
+  that link. It returns 204 after the audit record commits or 404 when the
+  invitation is no longer available.
+- With a Mail test origin, `GET /v1/admin/flags` returns
+  `mailTestRegistration: true` even without a configured health file.
+  To pause or resume registration, send `PATCH /v1/admin/flags/registration_mode`
+  with `value` set to `closed` or `invite` and `mailTestUpdatedAt` copied
+  from that flag's `updatedAt`. Changing it requires `flags:manage` and step-up.
+  A stale or unchanged setting returns `409 registration_changed`. Public
+  registration is unavailable even if a stored setting says otherwise.
+  Both sign-up paths check the pause again inside the database transaction.
 - `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
   `legal_order` or `person_asked`. Any other reason answers

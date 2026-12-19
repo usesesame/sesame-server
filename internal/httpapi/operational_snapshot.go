@@ -45,7 +45,7 @@ func (p operationalSnapshotProvider) Snapshot(ctx context.Context) OperationalSn
 	if p.config.Maintenance != nil {
 		snapshot.Maintenance = p.config.Maintenance.Snapshot()
 	}
-	if p.config.MailTestHealthFile != "" && (p.config.MailOrigin == "https://mail-test.usesesame.app" || p.config.MailOrigin == "https://mail.example.test") {
+	if p.config.mailTestEnabled() {
 		snapshot.Mail = readMailHealth(p.config.MailTestHealthFile, time.Now())
 	}
 	return snapshot
@@ -69,4 +69,12 @@ func operationalArtifactDeliveryStatus(config Config) OperationalStatus {
 		return OperationalNotConfigured
 	}
 	return OperationalReady
+}
+
+func (c Config) mailTestEnabled() bool {
+	return c.MailTestHealthFile != "" && c.mailTestOrigin()
+}
+
+func (c Config) mailTestOrigin() bool {
+	return c.MailOrigin == "https://mail-test.usesesame.app" || c.MailOrigin == "https://mail.example.test"
 }

@@ -121,10 +121,14 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 	user, err := store.RegisterEligible(request.Context(), accounts.Registration{
 		Email: email, PasswordHash: passwordHash,
 		VerificationTokenHash: verificationHash, VerificationExpiresAt: now.Add(emailVerificationTTL),
-		InviteHash: inviteHash, AllowPublic: registrationMode == "public",
+		InviteHash: inviteHash, AllowPublic: registrationMode == "public", RequireInviteMode: a.config.mailTestOrigin(),
 		TermsAcceptedAt: now, TermsVersion: termsVersion,
 		PrivacyAcknowledgedAt: now, PrivacyVersion: privacyVersion,
 	})
+	if errors.Is(err, accounts.ErrRegistrationClosed) {
+		writeError(response, http.StatusForbidden, "registration_closed", "Sesame beta registration is not open.")
+		return
+	}
 	if errors.Is(err, accounts.ErrNotEligible) {
 		writeError(response, http.StatusForbidden, "registration_not_eligible", "This beta invitation is unavailable or does not match that email address.")
 		return

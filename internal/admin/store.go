@@ -762,6 +762,19 @@ func (s *Store) FeatureFlags(ctx context.Context) ([]FeatureFlag, error) {
 	return flags, rows.Err()
 }
 
+func (s *Store) SetMailTestRegistration(ctx context.Context, actor Account, value string, revision time.Time, ipHash string) error {
+	if value != "closed" && value != "invite" {
+		return ErrNotAllowed
+	}
+	return s.mutate(ctx, actor, "flag.update", "flag", "registration_mode", ipHash, map[string]any{"value": value, "environment": "mail-test"}, func(tx *sql.Tx) error {
+		return affected(tx.ExecContext(ctx, `
+			UPDATE sesame_feature_flags SET value = $1, updated_by = $2,
+				updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')
+			WHERE key = 'registration_mode' AND updated_at = $3 AND value <> $1
+		`, value, actor.ID, revision))
+	})
+}
+
 func (s *Store) UpdateFeatureFlag(ctx context.Context, actor Account, key, value, ipHash string) error {
 	return s.mutate(ctx, actor, "flag.update", "flag", key, ipHash, map[string]any{"value": value}, func(tx *sql.Tx) error {
 		return affected(tx.ExecContext(ctx, `UPDATE sesame_feature_flags SET value = $2, updated_by = $3, updated_at = NOW() WHERE key = $1`, key, value, actor.ID))

@@ -41,7 +41,8 @@ type abuseDecisionRequest struct {
 }
 
 type featureFlagRequest struct {
-	Value string `json:"value"`
+	MailTestUpdatedAt *time.Time `json:"mailTestUpdatedAt"`
+	Value             string     `json:"value"`
 }
 
 type inviteAdminRequest struct {
@@ -342,7 +343,11 @@ func (a *api) adminFlags(response http.ResponseWriter, request *http.Request) {
 		adminStoreError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"flags": flags})
+	body := map[string]any{"flags": flags}
+	if a.config.mailTestOrigin() {
+		body["mailTestRegistration"] = true
+	}
+	writeJSON(response, http.StatusOK, body)
 }
 
 func (a *api) adminFlag(response http.ResponseWriter, request *http.Request) {
@@ -352,11 +357,24 @@ func (a *api) adminFlag(response http.ResponseWriter, request *http.Request) {
 	}
 	var input featureFlagRequest
 	key := request.PathValue("key")
-	if !decodeAdminJSON(response, request, &input) || !a.validFeatureFlag(key, input.Value) {
+	if !decodeAdminJSON(response, request, &input) {
+		return
+	}
+	testRegistration := key == "registration_mode" && a.config.mailTestOrigin()
+	if !a.validFeatureFlag(key, input.Value) || testRegistration != (input.MailTestUpdatedAt != nil) {
 		writeError(response, http.StatusBadRequest, "invalid_feature_flag", "That feature flag value is not allowed.")
 		return
 	}
-	err := a.config.Admin.UpdateFeatureFlag(request.Context(), actor, key, input.Value, a.adminIPHash(request))
+	var err error
+	if testRegistration {
+		err = a.config.Admin.SetMailTestRegistration(request.Context(), actor, input.Value, *input.MailTestUpdatedAt, a.adminIPHash(request))
+		if errors.Is(err, adminstore.ErrNotFound) {
+			writeError(response, http.StatusConflict, "registration_changed", "Registration has changed. Check the current setting.")
+			return
+		}
+	} else {
+		err = a.config.Admin.UpdateFeatureFlag(request.Context(), actor, key, input.Value, a.adminIPHash(request))
+	}
 	if key == syncFlagKey {
 		a.syncFlag.forget()
 	}
@@ -394,7 +412,7 @@ func (a *api) visibleFeatureFlags(ctx context.Context) ([]adminstore.FeatureFlag
 func (a *api) validFeatureFlag(key, value string) bool {
 	switch key {
 	case "registration_mode":
-		return value == "closed" || value == "invite" || value == "public"
+		return value == "closed" || value == "invite" || (value == "public" && !a.config.mailTestOrigin())
 	case "cloud_sync_available", "public_download", "desktop_linking_enabled", "downloads_enabled", "updater_enabled", browserExtensionVisibleFlag:
 		if _, hidden := operatorHiddenFeatureFlags[key]; hidden && !a.projectProfile() {
 			return false
@@ -579,7 +597,54 @@ func (a *api) createSignUpInvite(response http.ResponseWriter, request *http.Req
 		return
 	}
 	inviteURL := strings.TrimSuffix(a.config.WebBaseURL, "/") + "/register?invite=" + url.QueryEscape(token)
-	writeJSON(response, http.StatusCreated, map[string]any{"inviteUrl": inviteURL, "expiresAt": expiresAt})
+	body := map[string]any{"inviteUrl": inviteURL, "expiresAt": expiresAt}
+	if a.config.mailTestEnabled() {
+		ref := sha256.Sum256(adminstore.HashToken(token))
+		body["id"] = hex.EncodeToString(ref[:])
+	}
+	writeJSON(response, http.StatusCreated, body)
+}
+
+func (a *api) pendingSignUpInvites(response http.ResponseWriter, request *http.Request) {
+	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionUsersManage); !ok {
+		return
+	}
+	if !a.config.mailTestEnabled() {
+		http.NotFound(response, request)
+		return
+	}
+	page, size := pagination(request)
+	if page > 1000000 {
+		writeError(response, http.StatusBadRequest, "invalid_page", "Choose a valid page.")
+		return
+	}
+	invites, more, err := a.config.Admin.PendingInvites(request.Context(), page, size)
+	if err != nil {
+		adminStoreError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"invites": invites, "more": more})
+}
+
+func (a *api) revokeSignUpInvite(response http.ResponseWriter, request *http.Request) {
+	actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionUsersManage)
+	if !ok {
+		return
+	}
+	if !a.config.mailTestEnabled() {
+		http.NotFound(response, request)
+		return
+	}
+	id := request.PathValue("inviteID")
+	if !sha256Pattern.MatchString(id) {
+		writeError(response, http.StatusBadRequest, "invalid_invite_id", "Choose an invitation from the list.")
+		return
+	}
+	if err := a.config.Admin.RevokeBetaInvite(request.Context(), actor, id, a.adminIPHash(request)); err != nil {
+		adminStoreError(response, err)
+		return
+	}
+	response.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) deleteAdminAccount(response http.ResponseWriter, request *http.Request) {

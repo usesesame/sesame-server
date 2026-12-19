@@ -131,3 +131,72 @@ test('locks a flag while its update is pending and restores it after a failure',
   expect(select.disabled).toBe(false)
   expect(select.value).toBe('false')
 })
+
+async function openMailRegistration(read: () => Flag) {
+  mockApp((path) => path === '/v1/admin/flags' ? { flags: [read()], mailTestRegistration: true } : {})
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Feature flags' }))
+  expect(await screen.findByText('Mail test registration')).toBeTruthy()
+  expect(screen.queryByRole('option', { name: 'Public' })).toBeNull()
+  return screen.getByLabelText('Mail test registration setting') as HTMLSelectElement
+}
+
+test('Mail test confirms the pause with the current revision and allows invitation-only resumption', async () => {
+  const flag = flags()[0]
+  const select = await openMailRegistration(() => flag)
+  await fireEvent.change(select, { target: { value: 'closed' } })
+  expect(screen.getByText(/Pause registration on Mail test/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(select.value).toBe('invite')
+  expect(api.mutate).not.toHaveBeenCalled()
+  api.mutate.mockImplementation(async () => { flag.value = 'closed' })
+  await fireEvent.change(select, { target: { value: 'closed' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause registration' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/flags/registration_mode', 'PATCH', { value: 'closed', mailTestUpdatedAt: flag.updatedAt })
+  expect(await screen.findByText('Mail test registration is paused.')).toBeTruthy()
+  await fireEvent.change(screen.getByLabelText('Mail test registration setting'), { target: { value: 'invite' } })
+  expect(screen.getByText(/Resume registration on Mail test/)).toBeTruthy()
+  api.mutate.mockImplementation(async () => { flag.value = 'invite' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Resume by invitation' }))
+  expect(await screen.findByText('Mail test registration is by invitation only.')).toBeTruthy()
+})
+
+test('Mail test reads back the current setting after a lost response and avoids a false success', async () => {
+  let flag = flags()[0]
+  const select = await openMailRegistration(() => flag)
+  api.mutate.mockImplementation(async () => {
+    flag = { ...flag, value: 'closed' }
+    throw new Error('lost response')
+  })
+  await fireEvent.change(select, { target: { value: 'closed' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause registration' }))
+  expect(await screen.findByText(/could not confirm/)).toBeTruthy()
+  expect((screen.getByLabelText('Mail test registration setting') as HTMLSelectElement).value).toBe('closed')
+  expect(screen.queryByText('Mail test registration is paused.')).toBeNull()
+})
+
+test('Mail test does not report a changed flag if the readback disagrees', async () => {
+  const select = await openMailRegistration(() => flags()[0])
+  api.mutate.mockResolvedValue(undefined)
+  await fireEvent.change(select, { target: { value: 'closed' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Pause registration' }))
+  expect(await screen.findByText(/could not confirm/)).toBeTruthy()
+  expect(screen.queryByText('Mail test registration is paused.')).toBeNull()
+})
+
+test('Mail test explains why a pause triggers a registration alert', async () => {
+  const select = await openMailRegistration(() => ({ ...flags()[0], value: 'closed' }))
+  expect(select.value).toBe('closed')
+  expect(screen.getByText(/Monitoring flags this pause/)).toBeTruthy()
+})
+
+test('returning to Paused clears a staged change when Mail test has a legacy public setting', async () => {
+  const select = await openMailRegistration(() => ({ ...flags()[0], value: 'public' }))
+  expect(select.value).toBe('closed')
+  await fireEvent.change(select, { target: { value: 'invite' } })
+  expect(screen.getByText(/Resume registration on Mail test/)).toBeTruthy()
+  await fireEvent.change(select, { target: { value: 'closed' } })
+  expect(screen.queryByRole('button', { name: 'Pause registration' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Resume by invitation' })).toBeNull()
+  expect(api.mutate).not.toHaveBeenCalled()
+})
