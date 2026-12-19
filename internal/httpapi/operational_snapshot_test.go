@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +111,23 @@ func TestOperationalSnapshotRoute(t *testing.T) {
 		response := operationalSnapshotRequest(t, handler, adminService, actor)
 		if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(`"commit":"abc123"`)) || !bytes.Contains(response.Body.Bytes(), []byte(`"database":{"status":"ready","timedOut":false}`)) || !bytes.Contains(response.Body.Bytes(), []byte(`"schema":{"status":"ready"`)) {
 			t.Fatalf("healthy snapshot = %d: %s", response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("limits Mail status to system readers", func(t *testing.T) {
+		if _, err := accountStore.DB().ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ('support-mail', 'support@example.invalid', 'test', 'support', TRUE)`); err != nil {
+			t.Fatal(err)
+		}
+		sample := strings.Replace("{"+exampleChecks+"}", "1800000000", strconv.FormatInt(time.Now().Unix(), 10), 1)
+		handler := New(Config{Admin: adminService, AdminOrigin: "https://admin.example.invalid", MailOrigin: "https://mail.example.test", MailTestHealthFile: mailSample(t, sample)})
+		response := operationalSnapshotRequest(t, handler, adminService, actor)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":100`) || strings.Contains(response.Body.String(), "private-marker") {
+			t.Fatal("missing or unsafe Mail status")
+		}
+		support := adminstore.Account{ID: "support-mail", Email: "support@example.invalid", Role: adminstore.RoleSupport}
+		denied := operationalSnapshotRequest(t, handler, adminService, support)
+		if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), "mail-test") {
+			t.Fatal("support has system access")
 		}
 	})
 

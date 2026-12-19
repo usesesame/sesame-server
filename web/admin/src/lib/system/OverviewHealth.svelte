@@ -3,18 +3,22 @@
   import { request } from '../api'
   import { sentenceCase } from '../labels'
   import type { OperationalSnapshot } from '../types'
-  import { maintenanceAge, healthIssues, outboxCounts } from './health'
+  import { maintenanceAge, healthIssues, accountEmail, watchMail } from './health'
 
   const { onOpen }: { onOpen: () => void } = $props()
   let snapshot = $state<OperationalSnapshot | null>(null)
   let loading = $state(true)
-  let issues = $state<string[]>([])
+  let now = $state(Date.now())
+  const issues = $derived(snapshot ? healthIssues(snapshot, now).map(check => check.label + ' · ' + sentenceCase(check.status)) : [])
+
+  $effect(() => {
+    if (snapshot?.mail) return watchMail(time => { now = time }, load)
+  })
 
   async function load() {
-    loading = true
+    loading = !snapshot
     try {
       const result = await request<OperationalSnapshot>('/v1/admin/system/health')
-      issues = healthIssues(result).map((check) => check.label + ' · ' + sentenceCase(check.status))
       snapshot = result
     } catch {
       snapshot = null
@@ -41,8 +45,9 @@
     {:else}
       <p class="healthy" role="status">All systems ready</p>
     {/if}
+    {@const outbox = accountEmail(snapshot, now)}
     <div class="health-meta">
-      {#if outboxCounts(snapshot.emailOutbox)}<span>Email · {outboxCounts(snapshot.emailOutbox)}</span>{/if}
+      {#if outbox.counts}<span>Account email · {outbox.counts}</span>{/if}
       {#if snapshot.maintenance.lastRunAt}<span>Maintenance {maintenanceAge(snapshot.maintenance.lastRunAt)}</span>{/if}
     </div>
   {:else}

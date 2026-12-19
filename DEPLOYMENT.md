@@ -288,6 +288,13 @@ turn both on together.
   creating new names until the first value is back.
 - `SESAME_MAIL_INTERNAL_SECRET` is at least 32 characters. The mail engine
   sends the same value on every directory lookup and delivery hook call.
+- Leave `SESAME_MAIL_TEST_HEALTH_FILE` empty outside the Mail test lab.
+  The API only reads it with the Mail directory enabled and the exact origin
+  `https://mail.example.test` or `https://mail-test.usesesame.app`. Use an
+  absolute path to a regular file in a trusted, read-only directory. The
+  separate collector must replace the file atomically with its mail-test
+  JSON report at least every minute. Reports over 16 KiB are rejected.
+  The API needs no host credentials. No directory is mounted by default.
 - `SESAME_MAIL_ORIGIN` is the Mail web client's exact origin, and the API
   answers its browser requests only from there.
 - `SESAME_MAIL_OIDC_CLIENT_ID` names the Mail client in

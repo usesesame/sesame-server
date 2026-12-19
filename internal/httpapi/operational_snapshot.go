@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 type operationalSnapshotProvider struct {
@@ -43,6 +44,9 @@ func (p operationalSnapshotProvider) Snapshot(ctx context.Context) OperationalSn
 	}
 	if p.config.Maintenance != nil {
 		snapshot.Maintenance = p.config.Maintenance.Snapshot()
+	}
+	if p.config.MailTestHealthFile != "" && (p.config.MailOrigin == "https://mail-test.usesesame.app" || p.config.MailOrigin == "https://mail.example.test") {
+		snapshot.Mail = readMailHealth(p.config.MailTestHealthFile, time.Now())
 	}
 	return snapshot
 }

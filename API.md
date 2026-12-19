@@ -1356,6 +1356,16 @@ route decoding.
   pending and failed totals, and the last maintenance result. Dependency waits
 	stop after two seconds and return a safe status rather than config values
   or credentials. Each outbox total is capped at 100.
+  The optional `mail` section reports test Mail service states, queue depth
+  capped at 100, the oldest overdue delivery in seconds, disk usage and
+  the shortest certificate lifetime. It excludes addresses and message data.
+  A stale report keeps its sample time and omits the measurements. The
+  separate `emailOutbox` counts describe account notifications. A fresh
+  `mail.accountOutbox` reports pending and failed notification counts,
+  each capped at 100, even when the sender is off. A delay of 60 seconds
+  or more sets its status to `degraded`. The response omits the delay
+  duration and keeps mailbox health separate.
+  Invalid or incomplete notification measurements are omitted.
 - `GET /v1/admin/system/config` returns the feature-flag document for
   `system:read`.
 - `GET /v1/admin/support?status=overdue` requires `support:read`. It matches

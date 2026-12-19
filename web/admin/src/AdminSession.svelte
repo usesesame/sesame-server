@@ -325,21 +325,27 @@
         system = null
         systemMail = null
         systemFailure = ''
-        try {
-          const [health, mail] = await Promise.all([
-            request<OperationalSnapshot>('/v1/admin/system/health'),
-            request<SystemMailConfig>('/v1/admin/system/config'),
-          ])
-          if (turn !== pageTurn) return
-          system = health
-          systemMail = mail
-        } catch (reason) {
-          if (turn !== pageTurn) return
-          systemFailure = reason instanceof APIError && reason.status === 403 ? 'unauthorized' : 'unavailable'
-        }
+        await loadSystem(turn)
       }
     } catch (reason) { if (turn === pageTurn) showError(reason) } finally {
       if (turn === pageTurn) overviewLoading = false
+    }
+  }
+
+  async function loadSystem(turn: number) {
+    try {
+      const [health, mail] = await Promise.all([
+        request<OperationalSnapshot>('/v1/admin/system/health'),
+        request<SystemMailConfig>('/v1/admin/system/config'),
+      ])
+      if (turn !== pageTurn) return
+      system = health
+      systemMail = mail
+    } catch (reason) {
+      if (turn !== pageTurn) return
+      system = null
+      systemMail = null
+      systemFailure = reason instanceof APIError && reason.status === 403 ? 'unauthorized' : 'unavailable'
     }
   }
 
@@ -1562,7 +1568,7 @@
       {:else if page === 'audit'}
         <section class="panel audit-filters"><div><label>Action<input placeholder="user.suspend" bind:value={auditAction} /></label>{#if canAuditAll}<label>Admin ID<input placeholder="Optional" bind:value={auditAdmin} /></label>{/if}<label>From<input type="datetime-local" bind:value={auditFrom} /></label><label>To<input type="datetime-local" bind:value={auditTo} /></label></div><div class="toolbar"><button class="primary" onclick={loadAudit}>Apply filters</button>{#if canAuditAll}<button onclick={exportAudit}>Export CSV</button>{/if}<span>{plural(audit.length, 'result', 'results')} on this page</span></div></section><section class="table-panel"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th></tr></thead><tbody>{#each audit as entry (entry.id)}<tr><td>{date(entry.createdAt)}</td><td>{auditActor(entry)}</td><td><code>{entry.action}</code></td><td>{entry.targetType} {entry.targetId || ''}</td></tr>{/each}</tbody></table></section>
       {:else if page === 'system'}
-        <SystemWorkspace snapshot={system} mail={systemMail} failure={systemFailure} />
+        <SystemWorkspace onRefresh={() => loadSystem(++pageTurn)} snapshot={system} mail={systemMail} failure={systemFailure} />
       {/if}
     </main>
   </div>
