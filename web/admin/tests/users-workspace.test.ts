@@ -595,7 +595,7 @@ test('support staff create a one-time invite link and choose how long it lasts',
   const link = await screen.findByLabelText('One-time sign-up link') as HTMLInputElement
   expect(link.value).toBe('https://account.example.invalid/register?invite=fictional-invite')
   expect(link.readOnly).toBe(true)
-  expect(screen.getByText(/Works once, until .*It is not shown again\./)).toBeTruthy()
+  expect(screen.getByText(/Works once, until .*Copy it before signing out or reloading\./)).toBeTruthy()
 })
 
 test('an invite defaults to three days', async () => {
@@ -875,4 +875,71 @@ test('an interrupted creation reply outside Mail test shows no empty link', asyn
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(screen.getByRole('alert').textContent).toContain('We could not confirm the new link')
   expect(api.mutate).toHaveBeenCalledTimes(1)
+})
+
+test.each([true, false])('an invitation survives navigation when returning before the reply is %s', async (early) => {
+  let deliver!: (value: unknown) => void
+  const created = new Promise((resolve) => { deliver = resolve })
+  let items: typeof pendingLink[] = []
+  await openMailInvites(() => ({ invites: items, more: false }))
+  await screen.findByText('No unused links.')
+  api.mutate.mockReturnValueOnce(created)
+  const button = () => screen.getByRole('button', { name: 'Create invite link' }) as HTMLButtonElement
+  const visit = async (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  await fireEvent.click(button())
+  await visit('Overview')
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  if (early) {
+    await visit('Users')
+    expect(button().disabled).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('Creating invite link...')).toBeTruthy()
+    await fireEvent.click(button())
+  }
+  items = [pendingLink]
+  deliver({ ...fictionalInvite, id: pendingLink.id })
+  await created
+  if (!early) await visit('Users')
+  expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  await visit('Overview')
+  expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
+  await visit('Users')
+  expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+  expect(api.mutate).toHaveBeenCalledTimes(1)
+})
+
+test('a later page can still contain the issued link after refreshing page one', async () => {
+  let displaced = false
+  await openMailInvites(path => displaced && !path.includes('page=2')
+    ? { invites: [secondLink], more: true }
+    : { invites: [pendingLink], more: false })
+  api.mutate.mockResolvedValueOnce({ ...fictionalInvite, id: pendingLink.id })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  displaced = true
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next links' }))
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  expect((screen.getByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
+})
+
+test('a late empty list from a previous visit cannot clear the current link', async () => {
+  let finish!: (value: unknown) => void
+  const earlier = new Promise((resolve) => { finish = resolve })
+  let delay = false
+  await openMailInvites(() => delay ? earlier : { invites: [pendingLink], more: false })
+  api.mutate.mockResolvedValueOnce({ ...fictionalInvite, id: pendingLink.id })
+  await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
+  await screen.findByLabelText('One-time sign-up link')
+  delay = true
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh links' }))
+  await screen.findByText('Loading links...')
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  delay = false
+  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
+  finish({ invites: [], more: false })
+  await earlier
+  await waitFor(() => expect((screen.getByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl))
 })

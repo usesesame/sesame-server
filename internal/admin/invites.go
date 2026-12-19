@@ -2,10 +2,17 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"time"
 )
+
+func InviteReference(hash []byte) string {
+	ref := sha256.Sum256(hash)
+	return hex.EncodeToString(ref[:])
+}
 
 type PendingInvite struct {
 	ID        string    `json:"id"`

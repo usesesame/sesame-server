@@ -1171,8 +1171,9 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   console cannot list every account.
 - `POST /v1/admin/invites` takes `{expiresInHours}` from 1 to 168 and answers
   `201 {inviteUrl,expiresAt}`. The link opens `/register` on the account portal
-  with a one-use invitation that is bound to no address. Only its hash is
-  stored and written to the audit log, so the link is shown once. It needs
+  with a one-use invitation that is bound to no address. The server stores
+  the hash and returns the link only on creation. New audit entries identify
+  the invitation by an opaque reference derived from that hash. Creation needs
   step-up and `users:manage`, and any other expiry answers
   `400 invalid_invite_expiry`.
 - Invitation management requires a Mail test origin and a configured Mail

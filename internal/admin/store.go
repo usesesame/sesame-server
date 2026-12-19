@@ -638,7 +638,7 @@ func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email strin
 		"expiresAt": expiresAt.UTC().Format(time.RFC3339),
 		"bound":     boundTo != nil,
 	}
-	err = s.mutate(ctx, actor, "user.invite.create", "invite", fmt.Sprintf("%x", tokenHash), ipHash, detail, func(tx *sql.Tx) error {
+	err = s.mutate(ctx, actor, "user.invite.create", "invite", InviteReference(tokenHash), ipHash, detail, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO sesame_beta_invites (code_hash, email, max_uses, expires_at)
 			VALUES ($1, $2, 1, $3)

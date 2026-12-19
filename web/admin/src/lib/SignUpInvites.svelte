@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import type { Writable } from 'svelte/store'
+  import type { InviteCreation, SignUpLink } from './types'
   import { SvelteURL } from 'svelte/reactivity'
   import { APIError, mutate, request } from './api'
   import ConfirmRow from './ConfirmRow.svelte'
 
   type Invite = { id: string; createdAt: string; expiresAt: string; bound: boolean }
   type Page = { invites: Invite[]; more: boolean }
-  type Created = { id?: string; inviteUrl: string; expiresAt: string }
 
+  export let inviteCreation: Writable<InviteCreation>
   export let mailTestInvites: boolean
   export let disabled: boolean
   export let date: (value: string) => string
@@ -15,7 +17,7 @@
 
   const route = '/v1/admin/invites'
   let hours = 72
-  let created: Created | null = null
+  let mounted = false
   let page = 1
   let result: Page | null = null
   let pending = ''
@@ -24,10 +26,14 @@
   let notice = ''
   let failure = ''
   let refresh: HTMLButtonElement
-  $: locked = disabled || busy || loading
+  $: created = $inviteCreation.link
+  $: creating = $inviteCreation.pending
+  $: locked = disabled || busy || loading || creating
+  $: if (mounted && mailTestInvites && !creating) void load(1)
 
   onMount(() => {
-    if (mailTestInvites) void load(1)
+    mounted = true
+    return () => { mounted = false }
   })
 
   function validID(id: unknown) {
@@ -43,7 +49,7 @@
       && validDate(invite.createdAt) && validDate(invite.expiresAt)
   }
 
-  function validCreation(link: Created) {
+  function validCreation(link: SignUpLink) {
     if (!validDate(link.expiresAt) || typeof link.inviteUrl !== 'string') return false
     if ((mailTestInvites || link.id !== undefined) && !validID(link.id)) return false
     const url = new SvelteURL(link.inviteUrl)
@@ -51,14 +57,20 @@
       && url.pathname === '/register' && !!url.searchParams.get('invite')?.trim()
   }
 
+  function forgetLink(id: string) {
+    inviteCreation.update(value => value.link?.id === id ? { pending: false } : value)
+  }
+
   async function load(next: number) {
+    if (!mounted) return
+    const displayed = created?.id
     pending = ''
     loading = true
     result = null
     try {
       const data = await request<Page>(route + '?page=' + next + '&size=10')
-      if (!Array.isArray(data.invites) || !data.invites.every(valid) || typeof data.more !== 'boolean') return
-      if (next === 1 && created?.id && !data.invites.some(link => link.id === created?.id)) created = null
+      if (!mounted || !Array.isArray(data.invites) || !data.invites.every(valid) || typeof data.more !== 'boolean') return
+      if (next === 1 && !data.more && displayed && !data.invites.some(link => link.id === displayed)) forgetLink(displayed)
       page = next
       result = data
     } catch {
@@ -68,25 +80,32 @@
     }
   }
 
+  function clearFeedback() {
+    notice = failure = ''
+    $inviteCreation.failure = ''
+  }
+
   async function create() {
     if (locked) return
-    busy = true
-    created = null
+    inviteCreation.set({ pending: true })
     notice = failure = ''
     try {
-      const link = await mutate<Created>(route, 'POST', { expiresInHours: hours })
+      const link = await mutate<SignUpLink>(route, 'POST', { expiresInHours: hours })
       if (!validCreation(link)) throw new Error()
-      created = link
+      inviteCreation.set({ pending: false, link })
     } catch (reason) {
-      if (reason instanceof APIError && reason.code === 'session_changed') return
-      if (reason instanceof APIError && reason.status >= 400 && reason.status < 500) return showError(reason)
-      failure = mailTestInvites
-        ? 'We could not confirm the new link. Check unused links before creating another.'
-        : 'We could not confirm the new link. It may have been created.'
-    } finally {
-      busy = false
+      if (reason instanceof APIError && (reason.code === 'session_changed' || (reason.status >= 400 && reason.status < 500))) {
+        inviteCreation.set({ pending: false })
+        if (reason.code !== 'session_changed') showError(reason)
+        return
+      }
+      inviteCreation.set({
+        pending: false,
+        failure: mailTestInvites
+          ? 'We could not confirm the new link. Check unused links before creating another.'
+          : 'We could not confirm the new link. It may have been created.',
+      })
     }
-    if (mailTestInvites) await load(1)
   }
 
   function focusConfirmation(node: HTMLElement) {
@@ -115,7 +134,8 @@
       busy = false
       pending = ''
     }
-    if (created?.id === id) created = null
+    forgetLink(id)
+    if (!mounted) return
     await load(result?.invites.length === 1 && page > 1 ? page - 1 : page)
     await tick()
     refresh?.focus()
@@ -132,18 +152,20 @@
     </select>
     <button onclick={create} disabled={locked || !!pending}>Create invite link</button>
   </div>
-  {#if failure}<p class="message error" role="alert">{failure}</p>{/if}
+  {#if failure || $inviteCreation.failure}<p class="message error" role="alert">{failure || $inviteCreation.failure}</p>{/if}
   {#if created}
     <label>One-time sign-up link<input value={created.inviteUrl} readonly onfocus={(event) => event.currentTarget.select()} /></label>
-    <p class="invite-note">{created.id ? 'Link ' + created.id.slice(0, 12) + ' works' : 'Works'} once, until {date(created.expiresAt)}. It is not shown again.</p>
+    <p class="invite-note">{created.id ? 'Link ' + created.id.slice(0, 12) + ' works' : 'Works'} once, until {date(created.expiresAt)}. Copy it before signing out or reloading.</p>
   {/if}
   {#if mailTestInvites}
     <div class="links-heading">
       <h3>Unused links on Mail test</h3>
-      <button class="quiet-button" bind:this={refresh} disabled={locked} onclick={() => { notice = failure = ''; void load(1) }}>Refresh links</button>
+      <button class="quiet-button" bind:this={refresh} disabled={locked} onclick={() => { clearFeedback(); void load(1) }}>Refresh links</button>
     </div>
     {#if notice}<p class="message" role="status">{notice}</p>{/if}
-    {#if loading}
+    {#if creating && !result}
+      <p role="status">Creating invite link...</p>
+    {:else if loading}
       <p role="status">Loading links...</p>
     {:else if !result}
       <p class="message error" role="alert">The list could not load. Refresh links to try again.</p>
@@ -158,7 +180,7 @@
             <small>Expires {date(link.expiresAt)}</small>
           </div>
           {#if pending !== link.id}
-            <button class="danger" id={'revoke-' + link.id} aria-label={'Revoke link ' + ref} disabled={locked || !!pending} onclick={() => { notice = failure = ''; pending = link.id }}>Revoke</button>
+            <button class="danger" id={'revoke-' + link.id} aria-label={'Revoke link ' + ref} disabled={locked || !!pending} onclick={() => { clearFeedback(); pending = link.id }}>Revoke</button>
           {/if}
         </div>
         {#if pending === link.id}

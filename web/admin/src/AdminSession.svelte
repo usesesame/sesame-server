@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { writable } from 'svelte/store'
   import { SvelteURLSearchParams } from 'svelte/reactivity'
   import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
@@ -15,7 +16,7 @@
   import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
-  import type { AdminAccount, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
+  import type { AdminAccount, InviteCreation, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
 
   export let restore: boolean
   export let onSignedOut: () => void
@@ -95,6 +96,7 @@
   let inviteRole: Role = 'support'
   let inviteURL = ''
   let mailTestInvites = false
+  const inviteCreation = writable<InviteCreation>({ pending: false })
   let busy = false
   let tickets: TicketSummary[] = []
   let ticketTotal = 0
@@ -1578,7 +1580,7 @@
               {/if}
             {/each}{:else}<p class="empty">No connected devices.</p>{/if}
           </aside>{/if}
-          {#if canEditUsers}<SignUpInvites {mailTestInvites} {date} {showError} disabled={busy} />{/if}
+          {#if canEditUsers}<SignUpInvites {inviteCreation} {mailTestInvites} {date} {showError} disabled={busy} />{/if}
         </div>
       {:else if page === 'flags'}
         <section class="panel"><p>Changes apply immediately and appear in the audit log.</p>

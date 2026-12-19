@@ -2,13 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
-	"usesesame.app/backend/internal/accounts"
 
+	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
 )
 
@@ -115,7 +116,7 @@ func TestMailRegistrationWaitingForPolicy(t *testing.T) {
 		c.Names = openTestNames(t, c.Accounts.(*accounts.PostgresStore).DB())
 	})
 	seedStepUpFlag(t, env)
-	for _, path := range []string{"username", "email"} {
+	for _, path := range []string{"username", "email", "existing-email"} {
 		for _, mode := range []string{"closed", "invite"} {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -133,9 +134,14 @@ func TestMailRegistrationWaitingForPolicy(t *testing.T) {
 					_, _ = env.db.ExecContext(context.Background(), "UPDATE sesame_feature_flags SET value='invite' WHERE key='registration_mode'")
 				})
 				body := usernameSignUpBody(username, map[string]any{"inviteCode": code})
-				if path == "email" {
+				if path != "username" {
 					delete(body, "username")
 					body["email"] = email
+				}
+				wantAccounts := 0
+				if path == "existing-email" {
+					env.seedAccount(t, username, email)
+					wantAccounts = 1
 				}
 				tx, err := env.db.BeginTx(ctx, nil)
 				if err != nil {
@@ -147,24 +153,7 @@ func TestMailRegistrationWaitingForPolicy(t *testing.T) {
 				}
 				result := make(chan *httptest.ResponseRecorder, 1)
 				go func() { result <- env.request("POST", "/v1/auth/register", body, supportWebMutation()) }()
-				for {
-					select {
-					case res := <-result:
-						t.Fatalf("registration did not wait for policy: %d", res.Code)
-					default:
-					}
-					var blocked bool
-					if _, err := tx.ExecContext(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
-						t.Fatal(err)
-					}
-					if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
-						t.Fatal(err)
-					}
-					if blocked {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
+				waitForRegistrationLock(t, ctx, tx, result)
 				want := "registration_closed"
 				if mode == "invite" {
 					want = "registration_not_eligible"
@@ -180,10 +169,81 @@ func TestMailRegistrationWaitingForPolicy(t *testing.T) {
 					t.Errorf("status %d, want refusal %s", res.Code, want)
 				}
 				var uses, count int
-				if err := env.db.QueryRowContext(ctx, `SELECT uses, (SELECT count(*) FROM sesame_accounts WHERE username=$2 OR email=$3) FROM sesame_beta_invites WHERE code_hash=$1`, hash, username, email).Scan(&uses, &count); err != nil || count != 0 || uses != 0 {
+				if err := env.db.QueryRowContext(ctx, `SELECT uses, (SELECT count(*) FROM sesame_accounts WHERE username=$2 OR email=$3) FROM sesame_beta_invites WHERE code_hash=$1`, hash, username, email).Scan(&uses, &count); err != nil || count != wantAccounts || uses != 0 {
 					t.Errorf("after refusal: accounts %d, uses %d, error %v", count, uses, err)
 				}
 			})
 		}
+	}
+}
+
+func waitForRegistrationLock(t *testing.T, ctx context.Context, tx *sql.Tx, result <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	for {
+		select {
+		case res := <-result:
+			t.Fatalf("registration did not wait for lock: %d", res.Code)
+		default:
+		}
+		var blocked bool
+		if _, err := tx.ExecContext(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+}
+
+func TestMailRegistrationExpiresDuringInsert(t *testing.T) {
+	env := newSupportTestEnv(t, func(c *Config) {
+		c.MailOrigin = "https://mail.example.test"
+		c.RegisterWorkBits = WorkProofOff
+	})
+	seedStepUpFlag(t, env)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	name := uniqueUsername("late")
+	email := name + "@example.invalid"
+	code := "fixture-" + name
+	hash := accounts.HashSessionToken(code)
+	body := usernameSignUpBody(name, map[string]any{"inviteCode": code})
+	delete(body, "username")
+	body["email"] = email
+	if _, err := env.db.ExecContext(ctx, `INSERT INTO sesame_beta_invites(code_hash,expires_at) VALUES($1,clock_timestamp()+interval '2 seconds')`, hash); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = env.db.ExecContext(context.Background(), "DELETE FROM sesame_beta_invites WHERE code_hash=$1", hash)
+		_, _ = env.db.ExecContext(context.Background(), "DELETE FROM sesame_accounts WHERE email=$1", email)
+	})
+	tx, err := env.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE sesame_accounts IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- env.request("POST", "/v1/auth/register", body, supportWebMutation()) }()
+	waitForRegistrationLock(t, ctx, tx, result)
+	if _, err := tx.ExecContext(ctx, `SELECT pg_sleep_until(expires_at + interval '10 milliseconds') FROM sesame_beta_invites WHERE code_hash=$1`, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-result; res.Code != http.StatusAccepted || res.Body.Len() != 0 {
+		t.Errorf("status %d, want uniform empty response", res.Code)
+	}
+	var unchanged bool
+	if err := env.db.QueryRowContext(ctx, `SELECT uses=0 AND NOT EXISTS(SELECT 1 FROM sesame_accounts WHERE email=$2) FROM sesame_beta_invites WHERE code_hash=$1`, hash, email).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("late expiry did not roll back")
 	}
 }

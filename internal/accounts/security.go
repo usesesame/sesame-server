@@ -127,6 +127,29 @@ func lockInviteMode(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func lockRegistrationInvite(ctx context.Context, tx *sql.Tx, hash []byte, email string) (bool, error) {
+	var bound sql.NullString
+	var available, valid bool
+	err := tx.QueryRowContext(ctx, `
+		WITH locked AS MATERIALIZED (
+			SELECT email, uses, max_uses, expires_at, revoked_at
+			FROM sesame_beta_invites WHERE code_hash = $1 FOR UPDATE
+		)
+		SELECT email, uses < max_uses, revoked_at IS NULL AND expires_at > clock_timestamp()
+		FROM locked
+	`, hash).Scan(&bound, &available, &valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotEligible
+	}
+	if err != nil {
+		return false, err
+	}
+	if !valid || (bound.Valid && (email == "" || bound.String != email)) {
+		return false, ErrNotEligible
+	}
+	return available, nil
+}
+
 func consumeInvite(ctx context.Context, tx *sql.Tx, hash []byte) error {
 	result, err := tx.ExecContext(ctx, `
 		UPDATE sesame_beta_invites SET uses = uses + 1
@@ -159,25 +182,9 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	uniform := false
 	inviteUsable := false
 	if !eligible && len(input.InviteHash) > 0 {
-		var inviteEmail sql.NullString
-		var exhausted, expired, revoked bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT email, uses >= max_uses, expires_at <= NOW(), revoked_at IS NOT NULL
-			FROM sesame_beta_invites
-			WHERE code_hash = $1
-			FOR UPDATE
-		`, input.InviteHash).Scan(&inviteEmail, &exhausted, &expired, &revoked)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return User{}, ErrNotEligible
-		case err != nil:
+		inviteUsable, err = lockRegistrationInvite(ctx, tx, input.InviteHash, input.Email)
+		if err != nil {
 			return User{}, err
-		case expired || revoked:
-			return User{}, ErrNotEligible
-		case inviteEmail.Valid && inviteEmail.String != input.Email:
-			return User{}, ErrNotEligible
-		default:
-			inviteUsable = !exhausted
 		}
 	}
 	if !eligible {
@@ -234,6 +241,9 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	}
 	if inviteUsed {
 		if err := consumeInvite(ctx, tx, input.InviteHash); err != nil {
+			if errors.Is(err, ErrNotEligible) {
+				return User{}, ErrRegistrationNotCreated
+			}
 			return User{}, err
 		}
 	}

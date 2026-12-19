@@ -163,20 +163,11 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 		if len(input.InviteHash) == 0 {
 			return User{}, ErrNotEligible
 		}
-		var inviteEmail sql.NullString
-		var exhausted, expired, revoked bool
-		err := tx.QueryRowContext(ctx, `
-			SELECT email, uses >= max_uses, expires_at <= NOW(), revoked_at IS NOT NULL
-			FROM sesame_beta_invites
-			WHERE code_hash = $1
-			FOR UPDATE
-		`, input.InviteHash).Scan(&inviteEmail, &exhausted, &expired, &revoked)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return User{}, ErrNotEligible
-		case err != nil:
+		available, err := lockRegistrationInvite(ctx, tx, input.InviteHash, "")
+		if err != nil {
 			return User{}, err
-		case inviteEmail.Valid || exhausted || expired || revoked:
+		}
+		if !available {
 			return User{}, ErrNotEligible
 		}
 		inviteUsed = true

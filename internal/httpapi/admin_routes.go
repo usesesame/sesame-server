@@ -599,8 +599,7 @@ func (a *api) createSignUpInvite(response http.ResponseWriter, request *http.Req
 	inviteURL := strings.TrimSuffix(a.config.WebBaseURL, "/") + "/register?invite=" + url.QueryEscape(token)
 	body := map[string]any{"inviteUrl": inviteURL, "expiresAt": expiresAt}
 	if a.config.mailTestEnabled() {
-		ref := sha256.Sum256(adminstore.HashToken(token))
-		body["id"] = hex.EncodeToString(ref[:])
+		body["id"] = adminstore.InviteReference(adminstore.HashToken(token))
 	}
 	writeJSON(response, http.StatusCreated, body)
 }

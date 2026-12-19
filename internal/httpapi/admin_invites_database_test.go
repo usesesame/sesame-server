@@ -111,7 +111,7 @@ func TestAnInviteExpiryMustBeOneToOneHundredSixtyEightHours(t *testing.T) {
 	}
 }
 
-func TestAnInviteHasNoAddressOneUseAndOnlyItsHashInTheAudit(t *testing.T) {
+func TestAnInviteHasNoAddressOneUseAndOnlyItsReferenceInTheAudit(t *testing.T) {
 	env := newAdminStepUpEnv(t)
 	support := seedStepUpAdmin(t, env, "admin-invite-create", "invite-create@example.invalid", adminstore.RoleSupport)
 	for _, hours := range []int{1, 168} {
@@ -159,11 +159,8 @@ func TestAnInviteHasNoAddressOneUseAndOnlyItsHashInTheAudit(t *testing.T) {
 		`, support.ID).Scan(&target, &detail); err != nil {
 			t.Fatalf("read audit: %v", err)
 		}
-		if target != hex.EncodeToString(hash) {
-			t.Fatalf("audit target = %q, want the invite hash", target)
-		}
-		if strings.Contains(detail, token) || strings.Contains(target, token) {
-			t.Fatalf("audit holds the invite code: %s %s", target, detail)
+		if target != fmt.Sprintf("%x", sha256.Sum256(hash)) || strings.Contains(detail, hex.EncodeToString(hash)) || strings.Contains(detail, token) {
+			t.Fatal("expected only the opaque invitation reference in the audit")
 		}
 		t.Cleanup(func() {
 			if _, err := env.db.ExecContext(context.Background(), `DELETE FROM sesame_beta_invites WHERE code_hash = $1`, hash); err != nil {
@@ -287,6 +284,9 @@ func TestMailInviteManagement(t *testing.T) {
 	var count int
 	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_admin_audit_log WHERE admin_id=$1 AND action='user.invite.revoke' AND target_id=$2 AND detail::text NOT LIKE '%@%' AND strpos(detail::text,$3)=0`, actor.ID, link.ID, token).Scan(&count); err != nil || count != 1 {
 		t.Fatal("expected one private audit record")
+	}
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_admin_audit_log WHERE admin_id=$1 AND action='user.invite.create' AND target_id=$2`, actor.ID, link.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("creation and revocation must refer to the same invitation")
 	}
 }
 
