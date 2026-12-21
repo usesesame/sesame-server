@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"os"
@@ -8,18 +9,40 @@ import (
 	"time"
 )
 
+type MailStorage struct {
+	UsedBytes  *uint64 `json:"usedBytes"`
+	QuotaBytes *uint64 `json:"quotaBytes,omitempty"`
+}
+
+func accountStorage(raw jsontext.Value) *MailStorage {
+	const maxSafeInteger = 1<<53 - 1
+	var storage MailStorage
+	if len(raw) == 0 || json.Unmarshal(raw, &storage) != nil || storage.UsedBytes == nil || *storage.UsedBytes > maxSafeInteger {
+		return nil
+	}
+	if quota := storage.QuotaBytes; quota != nil && (*quota == 0 || *quota > maxSafeInteger) {
+		return nil
+	}
+	return &storage
+}
+
 type OperationalMail struct {
-	AccountOutbox   *OperationalEmailOutbox      `json:"accountOutbox,omitempty"`
-	Environment     string                       `json:"environment"`
-	Status          OperationalStatus            `json:"status"`
-	SampledAt       *time.Time                   `json:"sampledAt,omitempty"`
-	FreshForMS      int64                        `json:"freshForMs,omitempty"`
-	Stale           bool                         `json:"stale"`
-	Checks          map[string]OperationalStatus `json:"checks,omitempty"`
-	Queued          *int                         `json:"queued,omitempty"`
-	OverdueSeconds  *int                         `json:"overdueSeconds,omitempty"`
-	UsedPercent     *int                         `json:"usedPercent,omitempty"`
-	CertificateDays *int                         `json:"certificateDays,omitempty"`
+	RetryAvailable   bool                         `json:"retryAvailable,omitempty"`
+	BackupAgeSeconds *int64                       `json:"backupAgeSeconds,omitempty"`
+	Restore          *MailRestore                 `json:"restore,omitempty"`
+	Domains          *MailDomains                 `json:"domains,omitempty"`
+	AccountStorage   *MailStorage                 `json:"accountStorage,omitempty"`
+	AccountOutbox    *OperationalEmailOutbox      `json:"accountOutbox,omitempty"`
+	Environment      string                       `json:"environment"`
+	Status           OperationalStatus            `json:"status"`
+	SampledAt        *time.Time                   `json:"sampledAt,omitempty"`
+	FreshForMS       int64                        `json:"freshForMs,omitempty"`
+	Stale            bool                         `json:"stale"`
+	Checks           map[string]OperationalStatus `json:"checks,omitempty"`
+	Queued           *int                         `json:"queued,omitempty"`
+	OverdueSeconds   *int                         `json:"overdueSeconds,omitempty"`
+	UsedPercent      *int                         `json:"usedPercent,omitempty"`
+	CertificateDays  *int                         `json:"certificateDays,omitempty"`
 }
 
 type mailCheck struct {
@@ -99,7 +122,8 @@ func (m *OperationalMail) certificates(checks map[string]mailCheck) OperationalS
 	return status
 }
 
-func readMailHealth(path string, now time.Time) *OperationalMail {
+func (c Config) readMailHealth(now time.Time) *OperationalMail {
+	path := c.MailTestHealthFile
 	result := &OperationalMail{Environment: "mail-test", Status: OperationalUnavailable}
 	const limit = 16384
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -116,9 +140,13 @@ func readMailHealth(path string, now time.Time) *OperationalMail {
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	var report struct {
-		Environment string               `json:"environment"`
-		Sample      int64                `json:"sampleUnixSeconds"`
-		Checks      map[string]mailCheck `json:"checks"`
+		Backup         jsontext.Value       `json:"backup"`
+		Restore        jsontext.Value       `json:"restore"`
+		DomainCheck    jsontext.Value       `json:"domainCheck"`
+		AccountStorage jsontext.Value       `json:"accountStorage"`
+		Environment    string               `json:"environment"`
+		Sample         int64                `json:"sampleUnixSeconds"`
+		Checks         map[string]mailCheck `json:"checks"`
 	}
 	if err != nil || len(data) > limit || json.Unmarshal(data, &report) != nil || report.Environment != "mail-test" || report.Sample <= 0 || report.Sample > now.Unix() || len(report.Checks) == 0 {
 		return result
@@ -131,8 +159,16 @@ func readMailHealth(path string, now time.Time) *OperationalMail {
 		return result
 	}
 	result.FreshForMS = (remaining + time.Millisecond - 1).Milliseconds()
+	result.AccountStorage = accountStorage(report.AccountStorage)
 	result.AccountOutbox = report.Checks["accountOutbox"].notifications()
 	result.Checks = make(map[string]OperationalStatus)
+	if len(report.Backup) != 0 || len(report.Restore) != 0 {
+		result.Checks["backup"] = result.backupStatus(report.Backup, now)
+		result.Checks["restore"] = result.restoreStatus(report.Restore, now)
+	}
+	if len(report.DomainCheck) != 0 {
+		result.Domains, result.Checks["domains"] = c.mailDomains(report.DomainCheck)
+	}
 	for _, name := range []string{"accounts", "accounts-db", "discovery", "mail-engine", "postgres", "edge", "mail", "portal", "jmapGate", "inviteOnly", "mail-log-retention"} {
 		result.Checks[name] = report.Checks[name].status()
 	}

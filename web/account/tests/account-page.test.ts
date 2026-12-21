@@ -16,6 +16,7 @@ const auth = vi.hoisted(() => ({
   deleteAccount: vi.fn(),
   deleteSyncVault: vi.fn(),
   getAccountBootstrap: vi.fn(),
+  getRegistrationStatus: vi.fn(),
   getAccountActivity: vi.fn(),
   getNotificationPreferences: vi.fn(),
   updateNotificationPreferences: vi.fn(),
@@ -91,6 +92,7 @@ function mockCapabilities() {
 }
 
 beforeEach(() => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: true })
   auth.listNotices.mockResolvedValue([])
   auth.checkUsername.mockResolvedValue(true)
   vi.stubGlobal('ResizeObserver', class {
@@ -1166,7 +1168,7 @@ test('a username account adds a recovery email after a confirmation and confirms
   render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), onAccountChanged, tab: 'security' })
   expect(await screen.findByText('ada')).toBeTruthy()
   expect(screen.queryByText('Email address')).toBeNull()
-  expect(screen.getByText('None')).toBeTruthy()
+  expect(await screen.findByText('None')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Add' }))
   const form = document.getElementById('recovery-email-form') as HTMLFormElement
   await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
@@ -1278,4 +1280,38 @@ test('notices list the subject and date, and open to their body as plain text', 
   const body = screen.getByText('Facts: <img src=x onerror=alert(1)> sent 400 messages.')
   expect(body.querySelector('img')).toBeNull()
   expect(body.closest('details')).toBeTruthy()
+})
+
+test('security keeps recovery codes available without offering an email it cannot send', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: false })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+  expect(screen.getByText('Recovery code')).toBeTruthy()
+})
+
+test('an interrupted delivery check preserves a saved address and removal without offering a change', async () => {
+  const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
+  mockAccess(bootstrap({ account: withEmail }))
+  auth.getRegistrationStatus.mockRejectedValue(new Error('offline'))
+  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), tab: 'security' })
+  await screen.findByText('Email recovery is unavailable. Keep your recovery code.')
+  const row = screen.getByText('Recovery email').closest('.settings-row') as HTMLElement
+  expect(within(row).getByText(withEmail.email)).toBeTruthy()
+  expect(within(row).queryByRole('button', { name: 'Change' })).toBeNull()
+  expect(within(row).getByRole('button', { name: 'Remove' })).toBeTruthy()
+})
+
+test('security stops requesting a password if delivery stops while adding an address', async () => {
+  mockAccess(bootstrap({ account: named }))
+  auth.requestRecoveryEmail.mockRejectedValue(new ApiError('Email is not configured.', { status: 503, code: 'email_unavailable' }))
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
+  const form = document.getElementById('recovery-email-form') as HTMLFormElement
+  await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional account password' } })
+  await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
+  expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
+  expect(document.getElementById('recovery-email-form')).toBeNull()
 })

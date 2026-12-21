@@ -516,3 +516,39 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
+	store := freshMigrationStore(t)
+	ctx := t.Context()
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(migrations, func(m migration) bool { return m.version == "0081_contact_delivery" })
+	if index <= 0 {
+		t.Fatal("contact delivery migration missing")
+	}
+	if err := store.runMigrations(ctx, migrations[:index]); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.db.ExecContext(ctx, `
+  INSERT INTO sesame_email_outbox(kind,to_email,action_url,expires_at,status,body)
+  SELECT 'contact-code','fixture@example.invalid','',now()+interval '1 hour',state,'fictional confirmation'
+  FROM unnest(ARRAY['delivered','failed','pending','processing']) AS state`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var cleared, retired, delivered int
+	err = store.db.QueryRowContext(ctx, `
+ SELECT count(*) FILTER(WHERE body='' AND action_url=''),
+ count(*) FILTER(WHERE status='failed' AND error_message='contact_code_upgrade'),
+ count(*) FILTER(WHERE status='delivered') FROM sesame_email_outbox WHERE kind='contact-code'`).Scan(&cleared, &retired, &delivered)
+	if err != nil || cleared != 4 || retired != 2 || delivered != 1 {
+		t.Fatal("upgrade did not retire pending confirmations and clear all old bodies")
+	}
+}

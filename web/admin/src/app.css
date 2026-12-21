@@ -524,4 +524,5 @@ code, dd, td small { overflow-wrap: anywhere; }
 .project-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
 .invite-note { margin: 8px 0 0; color: var(--portal-muted); font-size: var(--type-2); }
 .mail-health .section-head { flex-wrap: wrap; margin-bottom: var(--space-3); }
+.system-row .domain-issue { grid-column: 1 / -1; margin: 0; color: var(--portal-ink); }
 .mail-health time, .mail-unmeasured { color: var(--portal-muted); font-size: var(--type-2); }

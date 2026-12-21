@@ -1,11 +1,14 @@
 import { request } from '../api'
-import type { MailHealth, OperationalSnapshot, OperationalStatus } from '../types'
+import type { MailDomains, MailHealth, OperationalSnapshot, OperationalStatus } from '../types'
 
 type State = { label: string; status: OperationalStatus; detail: string; action: string }
 
 export function maintenanceAge(value?: string) {
   if (!value) return 'Never run'
-  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000))
+  return minutesAgo(Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000)))
+}
+
+function minutesAgo(elapsedMinutes: number) {
   if (elapsedMinutes < 60) return `${elapsedMinutes} minute${elapsedMinutes === 1 ? '' : 's'} ago`
   const elapsedHours = Math.floor(elapsedMinutes / 60)
   if (elapsedHours < 48) return `${elapsedHours} hour${elapsedHours === 1 ? '' : 's'} ago`
@@ -83,6 +86,75 @@ const serviceNames: Record<string, string> = {
   portal: 'Account portal', edge: 'Gateway', mail: 'Web client', jmapGate: 'JMAP endpoint',
 }
 
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return bytes + (bytes === 1 ? ' byte' : ' bytes')
+  const units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  let value = bytes / 1024
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index++
+  }
+  return Number(value.toFixed(1)) + ' ' + units[index]
+}
+
+export function storageSummary(storage: MailHealth['accountStorage']) {
+  if (!storage || !Number.isSafeInteger(storage.usedBytes) || storage.usedBytes < 0) return 'Usage and quota are unavailable.'
+  const limit = storage.quotaBytes
+  const quota = limit !== undefined && Number.isSafeInteger(limit) && limit > 0 ? formatBytes(limit) : 'unavailable'
+  return `Accounts use ${formatBytes(storage.usedBytes)}. Total quota is ${quota}.`
+}
+
+export function domainIssues(domains: MailDomains) {
+  const issues = []
+  if (domains.allowed === 'mismatch') issues.push('Domain list mismatch')
+  if (domains.allowed === 'unknown') issues.push('Domain list unavailable')
+
+  const records = Object.entries(domains.records ?? {})
+  if (records.every(([, state]) => state === 'unknown')) return [...issues, 'DNS unavailable']
+
+  const labels = { missing: 'missing', mismatch: 'mismatch', unknown: 'unverified' }
+  for (const [key, state] of records) {
+    if (state === 'match') continue
+    const [host, kind] = key === 'DMARC' ? ['web', 'DMARC'] : key.split('.')
+    const prefix = host === 'web' ? '' : host + ' · '
+    issues.push(`${prefix}${kind} ${labels[state]}`)
+  }
+  return issues
+}
+
+function validSeconds(value?: number): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0
+}
+
+function age(seconds: number) {
+  return seconds < 60 ? 'Just now' : minutesAgo(Math.floor(seconds / 60))
+}
+
+export function recoveryRows(report: MailHealth) {
+  const backup = report.backupAgeSeconds
+  const restore = report.restore
+  const rows: { label: string; detail: string; result: string; status: OperationalStatus }[] = [
+    { label: 'Offsite backup', detail: '', result: 'Unavailable', status: 'unavailable' },
+    { label: 'Restore test', detail: '', result: 'Unavailable', status: 'unavailable' },
+  ]
+  if (validSeconds(backup) && (report.checks?.backup === 'ready' || report.checks?.backup === 'degraded')) {
+    const overdue = backup > 26 * 3600
+    rows[0].detail = age(backup)
+    rows[0].status = overdue ? 'degraded' : report.checks.backup
+    rows[0].result = overdue ? 'Overdue' : rows[0].status === 'ready' ? 'Verified' : 'Failed'
+  }
+  if (report.checks?.restore === 'ready' && restore && validSeconds(restore.ageSeconds)
+    && validSeconds(restore.durationSeconds) && restore.ageSeconds + restore.durationSeconds < 90 * 86400) {
+    const seconds = restore.durationSeconds
+    const duration = seconds === 0 ? 'Under a second' : seconds === 1 ? '1 second' : seconds + ' seconds'
+    rows[1].detail = age(restore.ageSeconds) + ' · ' + duration
+    rows[1].status = 'ready'
+    rows[1].result = 'Passed'
+  }
+  return rows
+}
+
 export function mailRows(report: MailHealth): State[] {
   const row = (label: string, keys: string[], detail: string, action: string): State => {
     const values = keys.map(key => report.checks?.[key] ?? 'unavailable')
@@ -102,7 +174,7 @@ export function mailRows(report: MailHealth): State[] {
     row('Sign-in services', ['accounts', 'accounts-db', 'discovery', 'portal'], 'Account portal and OpenID discovery', 'Check the account service and sign-in configuration.'),
     row('Mailbox gateway', ['edge', 'mail', 'jmapGate'], 'Web client and JMAP gateway', 'Check the gateway and JMAP session endpoint.'),
     row('Registration', ['inviteOnly'], report.checks?.inviteOnly === 'ready' ? 'Invite only' : '', 'Check the invitation requirement before inviting testers.'),
-    row('Disk space', ['disk'], report.usedPercent === undefined ? '' : report.usedPercent + '% used', 'Check free space on the test host.'),
+    row('Host disk', ['disk'], report.usedPercent === undefined ? '' : report.usedPercent + '% used', 'Check free space on the test host.'),
     row('Certificates', ['certificates'], expiry, 'Check certificate renewal on the gateway and engine.'),
   ]
 }

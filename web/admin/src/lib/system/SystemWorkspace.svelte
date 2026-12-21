@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { OperationalSnapshot, OperationalStatus, SystemMailConfig } from '../types'
-  import { maintenanceAge, healthIssues, accountEmail, states, mailRows, staleMail, watchMail } from './health'
+  import { maintenanceAge, healthIssues, accountEmail, states, mailRows, recoveryRows, domainIssues, storageSummary, staleMail, watchMail } from './health'
+  import MailRetry from './MailRetry.svelte'
   import { sentenceCase } from '../labels'
 
   type Failure = '' | 'unavailable' | 'unauthorized'
@@ -107,8 +108,33 @@
             <span class="system-status">{statusText(row.status)}</span>
             {#if row.status !== 'ready'}<p>{row.action}</p>{/if}
           </div>
+          {#if row.label === 'Mailbox delivery' && report.retryAvailable && report.queued === 1 && row.status === 'ready'}
+            <MailRetry sampledAt={report.sampledAt} />
+          {/if}
         {/each}
-        <p class="mail-unmeasured">The directory hook, offsite backups and host restores are still unmeasured.</p>
+        {#each recoveryRows(report) as row (row.label)}
+          <div class="system-row" data-health={row.status}>
+            <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
+            <span class="system-status">{row.result}</span>
+          </div>
+        {/each}
+        {#if report.domains}
+          {@const status = report.checks.domains ?? 'unavailable'}
+          <div class="system-row" data-health={status}>
+            <div>
+              <strong>{report.domains.name}</strong>
+              <small>{report.domains.relay === 'disabled' ? 'External delivery off' : report.domains.relay === 'unexpected' ? 'Unexpected external relay' : 'External delivery unknown'}</small>
+            </div>
+            <span class="system-status">{statusText(status)}</span>
+            {#each domainIssues(report.domains) as issue (issue)}
+              <small class="domain-issue">{issue}</small>
+            {/each}
+          </div>
+        {/if}
+        <div class="system-row">
+          <div><strong>Account storage</strong><small>{storageSummary(report.accountStorage)}</small></div>
+        </div>
+        <p class="mail-unmeasured">The directory hook is unmeasured.</p>
       {/if}
     </section>
   {/if}

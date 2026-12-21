@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { emailDeliveryAvailable } from '../lib/email-delivery'
+  import { onMount, tick } from 'svelte'
   import PasswordField from '../lib/PasswordField.svelte'
   import Icon from '../lib/Icon.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
@@ -9,6 +10,12 @@
   import { normalizeUsername, usernameProblem } from '../lib/usernames'
 
   export let onAuthenticated: (account: Account) => void
+
+  let canSendEmail = false
+
+  onMount(() => {
+    void emailDeliveryAvailable().then(available => { canSendEmail = available })
+  })
 
   let username = ''
   let code = ''
@@ -86,7 +93,7 @@
         <button class="button auth-submit" type="submit" disabled={submitting}>{submitting ? 'Working…' : 'Set password'}</button>
       </form>
       </div>
-      <p class="auth-switch">No code? <a href="/forgot-password">Reset by email</a></p>
+      {#if canSendEmail}<p class="auth-switch">No code? <a href="/forgot-password">Reset by email</a></p>{/if}
     {/if}
   </div>
 </section>

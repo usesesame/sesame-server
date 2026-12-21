@@ -172,7 +172,7 @@ func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string
 		INSERT INTO sesame_contact_codes (account_id, email, code_hash, security_generation, attempts, expires_at)
 		VALUES ($1, $2, $3, $4, 0, $5)
 		ON CONFLICT (account_id) DO UPDATE
-		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash,
+		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash, delivery_id = EXCLUDED.delivery_id,
 			security_generation = EXCLUDED.security_generation, attempts = 0, expires_at = EXCLUDED.expires_at
 	`, accountID, email, codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
 		return err

@@ -97,6 +97,7 @@ type Config struct {
 	MailInternalSecret   string
 	MailOrigin           string
 	MailTestHealthFile   string
+	MailRetrySocket      string
 	Names                *names.Claims
 	RegisterWorkBits     int
 	AbuseReportWorkBits  int
@@ -202,6 +203,7 @@ func (s *MaintenanceState) Snapshot() OperationalMaintenance {
 }
 
 type api struct {
+	mailRetry        mailRetryState
 	config           Config
 	limits           *authLimiter
 	routes           *routeRegistry

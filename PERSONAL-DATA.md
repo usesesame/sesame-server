@@ -15,7 +15,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
 | `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to | 180 days, and a statement of reasons stays while the account is suspended | Yes |
-| `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
+| `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, a random delivery ID, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
@@ -96,7 +96,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
 | `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
-| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
+| `sesame_email_outbox` | Queued emails with the address, subject and body. The outbox encrypts confirmation bodies and action links. | Superseded recovery messages are discarded at dispatch. Other rows stay for 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
 
 ## Administration
 

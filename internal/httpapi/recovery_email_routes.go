@@ -61,7 +61,7 @@ func (a *api) sendRecoveryEmailCode(request *http.Request, store accounts.Contac
 	expiresAt := time.Now().UTC().Add(contactCodeTTL)
 	ctx := request.Context()
 	message := AccountEmail{
-		Kind: "contact-code", To: email, ExpiresAt: expiresAt,
+		Kind: "contact-code", AccountID: user.ID, To: email, ExpiresAt: expiresAt,
 		Subject: "Your Sesame confirmation code",
 		Body:    "Enter " + code + " in Sesame to use this address for account recovery. The code expires in 30 minutes. If you didn't ask for it, ignore this email.",
 	}

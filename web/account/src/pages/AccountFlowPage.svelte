@@ -11,6 +11,7 @@
     requestPasswordRecovery,
     type Account,
   } from '../lib/auth'
+  import { emailDeliveryAvailable } from '../lib/email-delivery'
   import { signInName } from '../lib/usernames'
 
   export let mode: 'forgot-password' | 'reset-password' | 'verify-email' | 'confirm-email-change'
@@ -28,9 +29,11 @@
   let error = ''
   let errorElement: HTMLElement | undefined
 
+  let canSendEmail: boolean | undefined
   let token = ''
 
   onMount(() => {
+    if (mode === 'forgot-password') void emailDeliveryAvailable().then(available => { canSendEmail = available })
     const url = new SvelteURL(window.location.href)
     token = new URLSearchParams(url.hash.slice(1)).get('token') || ''
     const hadTokenQuery = url.searchParams.has('token')
@@ -105,7 +108,7 @@
   <div class="auth-column">
     <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
     <h1>{title}</h1>
-    {#if !complete && mode === 'forgot-password'}
+    {#if !complete && mode === 'forgot-password' && canSendEmail}
       <p class="auth-lede">We'll email you a link to choose a new one.</p>
     {/if}
     <div class="auth-form">
@@ -120,6 +123,11 @@
           <p>{mode === 'reset-password' || mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
           <a class="button" href="/account">Open account</a>
         {/if}
+      {:else if mode === 'forgot-password' && canSendEmail === undefined}
+        <p role="status">Checking recovery options…</p>
+      {:else if mode === 'forgot-password' && !canSendEmail}
+        <p role="status">Email recovery is unavailable.</p>
+        <a class="button" href="/recover">Use your recovery code</a>
       {:else}
         <form class="account-form" on:submit|preventDefault={() => submit()}>
           {#if mode === 'forgot-password'}
@@ -147,7 +155,7 @@
         </form>
       {/if}
     </div>
-    {#if mode === 'forgot-password'}<p class="auth-switch">Have your recovery code? <a href="/recover">Use it instead</a></p>{/if}
+    {#if mode === 'forgot-password' && canSendEmail}<p class="auth-switch">Have your recovery code? <a href="/recover">Use it instead</a></p>{/if}
     {#if !complete && mode === 'forgot-password'}<p class="auth-switch">Remembered it? <a href="/login">Sign in</a></p>{/if}
   </div>
 </section>

@@ -54,6 +54,7 @@
   import UsernameField from '../lib/UsernameField.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
   import ContactCodeForm from '../lib/ContactCodeForm.svelte'
+  import { emailDeliveryAvailable, emailDisabled } from '../lib/email-delivery'
   import { ApiError } from '../lib/api'
   import { normalizeUsername, usernameProblem } from '../lib/usernames'
 
@@ -94,6 +95,7 @@
   let usernameInput: HTMLInputElement | undefined
   let newCode: { code: string; username: string } | null = null
 
+  let canSendEmail: boolean | undefined
   let recoveryEmailForm: '' | 'set' | 'remove' = ''
   let recoveryEmailDraft = ''
   let recoveryEmailPassword = ''
@@ -228,6 +230,7 @@
     }, 5000)
     supportReplyNoticeVisible = supportReplyNoticeUnseen()
     void loadAccess()
+    void emailDeliveryAvailable().then(available => { canSendEmail = available })
   })
 
   onDestroy(() => {
@@ -388,8 +391,16 @@
       recoveryEmailDraft = ''
       recoveryEmailForm = ''
       recoveryEmailPending = address
-    } catch (reason) { recoveryEmailError = failureMessage(reason, 'The code could not be sent.') }
-    finally { recoveryEmailBusy = false }
+    } catch (reason) {
+      if (emailDisabled(reason)) {
+        canSendEmail = false
+        recoveryEmailPassword = ''
+        recoveryEmailDraft = ''
+        recoveryEmailForm = ''
+      } else {
+        recoveryEmailError = failureMessage(reason, 'The code could not be sent.')
+      }
+    } finally { recoveryEmailBusy = false }
   }
 
   async function dropRecoveryEmail() {
@@ -852,9 +863,14 @@
             <div class="row-text"><h3 class="row-title">Username</h3><p class="row-meta">{account.username}</p></div>
           </div>
           <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3><p class="row-meta">{account.email ?? 'None'}</p></div>
+            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3>
+              {#if account.email || canSendEmail}<p class="row-meta">{account.email ?? 'None'}</p>{/if}
+              {#if canSendEmail === false}<p class="row-meta" role="status">Email recovery is unavailable. Keep your recovery code.</p>{/if}
+            </div>
             <div class="row-actions">
-              <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
+              {#if canSendEmail}
+                <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
+              {/if}
               {#if account.email}<button class="button button-danger-text button-sm" type="button" aria-expanded={recoveryEmailForm === 'remove'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'remove' ? '' : 'remove'; recoveryEmailError = '' }}>Remove</button>{/if}
             </div>
             {#if recoveryEmailForm}

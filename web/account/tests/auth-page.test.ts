@@ -30,7 +30,7 @@ import { ApiError } from '../src/lib/api'
 const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 const newAccount = { id: 'account-new', username: 'ada', emailVerified: false, ready: true, betaAccess: false }
 const recoveryCode = 'ABCDE-FGHJK-MNPQR-STVWX-YZ012'
-const open = { mode: 'invite', enabled: true, requiresInvite: true }
+const open = { mode: 'invite', enabled: true, requiresInvite: true, emailDeliveryAvailable: true }
 
 let assign: ReturnType<typeof vi.fn>
 
@@ -647,4 +647,36 @@ test('a blank first invitation still removes every invitation from history', asy
   await screen.findByLabelText('Invitation code')
   expect(replaceState).toHaveBeenCalledWith(null, '', '/register')
   expect(screen.queryByText('Invitation applied')).toBeNull()
+})
+
+test.each([false, undefined, 'true'])('registration skips recovery email when delivery is %s', async (emailDeliveryAvailable) => {
+  auth.getRegistrationStatus.mockResolvedValue({ ...open, emailDeliveryAvailable })
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await screen.findByLabelText('Invitation code')
+  expect(screen.queryByLabelText(/Recovery email/)).toBeNull()
+  await registerAda(user)
+  expect(auth.register.mock.calls[0][0].recoveryEmail).toBeUndefined()
+  await user.click(await screen.findByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledWith('/account')
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+})
+
+test('a sender switched off during signup ends password retries but allows continuing', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  auth.requestRecoveryEmail.mockRejectedValue(new ApiError('Email is not configured.', { status: 503, code: 'email_unavailable' }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  await user.click(await screen.findByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await user.type(screen.getByLabelText('Password'), 'fictional account password')
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
+  expect(screen.queryByLabelText('Password')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledWith('/account')
 })

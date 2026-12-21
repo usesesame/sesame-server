@@ -169,17 +169,17 @@ func TestPollReturnsOnlyDueMessagesAndMarksDelivery(t *testing.T) {
 		t.Fatalf("claimed row = %+v, want processing with a future lease", claimed)
 	}
 
-	if err := outbox.MarkDelivered(ctx, due); err != nil {
+	if err := outbox.MarkDelivered(ctx, item); err != nil {
 		t.Fatalf("mark delivered: %v", err)
 	}
 	delivered := readOutboxRow(t, db, due)
 	if delivered.status != "delivered" || delivered.attempts != 1 || delivered.errorMessage.Valid || delivered.leaseUntil.Valid {
 		t.Fatalf("delivered row = %+v", delivered)
 	}
-	if err := outbox.MarkDelivered(ctx, due); err == nil {
+	if err := outbox.MarkDelivered(ctx, item); err == nil {
 		t.Fatal("a delivered message was marked delivered twice")
 	}
-	if err := outbox.MarkFailed(ctx, due, errors.New("late failure")); err == nil {
+	if err := outbox.MarkFailed(ctx, item, errors.New("late failure")); err == nil {
 		t.Fatal("a delivered message was marked failed")
 	}
 
@@ -260,7 +260,7 @@ func TestMarkFailedBacksOffRetriesAndCapsTheInterval(t *testing.T) {
 		if len(items) != 1 || items[0].ID != id {
 			t.Fatalf("poll = %+v, want message %s", items, id)
 		}
-		if err := outbox.MarkFailed(ctx, id, errors.New(message)); err != nil {
+		if err := outbox.MarkFailed(ctx, items[0], errors.New(message)); err != nil {
 			t.Fatalf("mark failed: %v", err)
 		}
 		return readOutboxRow(t, db, id)
@@ -323,7 +323,7 @@ func TestMarkFailedStopsAtTheAttemptCutoff(t *testing.T) {
 		if len(items) != 1 || items[0].ID != id || items[0].Attempts != attempt-1 {
 			t.Fatalf("poll attempt %d = %+v, want message %s with %d attempts", attempt, items, id, attempt-1)
 		}
-		if err := outbox.MarkFailed(ctx, id, errors.New("smtp refused")); err != nil {
+		if err := outbox.MarkFailed(ctx, items[0], errors.New("smtp refused")); err != nil {
 			t.Fatalf("mark failed attempt %d: %v", attempt, err)
 		}
 		state := readOutboxRow(t, db, id)
@@ -338,7 +338,7 @@ func TestMarkFailedStopsAtTheAttemptCutoff(t *testing.T) {
 	if items, err := outbox.Poll(ctx, 10); err != nil || len(items) != 0 {
 		t.Fatalf("poll after cutoff = %+v, %v; want no messages", items, err)
 	}
-	if err := outbox.MarkFailed(ctx, id, errors.New("after the cutoff")); err == nil {
+	if err := outbox.MarkFailed(ctx, OutboxItem{ID: id}, errors.New("after the cutoff")); err == nil {
 		t.Fatal("a terminally failed message was marked failed again")
 	}
 }

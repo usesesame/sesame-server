@@ -293,6 +293,9 @@ func main() {
 		config.MailInternalSecret = mailInternalSecret
 		config.MailOrigin = mailOrigin
 		config.MailTestHealthFile = os.Getenv("SESAME_MAIL_TEST_HEALTH_FILE")
+		if os.Getenv("SESAME_MAIL_RETRY") == "mail-test" {
+			config.MailRetrySocket = "/run/sesame-mail-retry/engine.sock"
+		}
 		config.MailUnsubscribe = unsubscribe.NewSender()
 		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
 	}
