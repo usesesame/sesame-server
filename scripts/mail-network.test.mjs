@@ -444,3 +444,29 @@ test('Mail accepts only named recipient limits from an installation record', asy
     if (pair !== '') assert.throws(() => recipientLimits({}, bad), error)
   }
 })
+
+test('a failed settings write leaves Mail ready for another initialization', async t => {
+  const { mkdtempSync, readdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { spawnSync } = await import('node:child_process')
+  const dir = mkdtempSync(join(tmpdir(), 'mail-init-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  for (const file of ['plan.json', 'compose.mail.yaml', 'compose.mail-accounts.yaml']) writeFileSync(join(dir, file), 'fixture')
+  const fault = join(dir, 'fault.mjs')
+  writeFileSync(fault, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { basename } from 'node:path'
+const rename = fs.renameSync
+fs.renameSync = (src, dst) => {
+  if (basename(dst) === 'database') throw new Error('simulated interruption')
+  return rename(src, dst)
+}
+syncBuiltinESMExports()`)
+  const before = readdirSync(dir)
+  const init = ['scripts/init-mail.mjs', dir]
+  assert.equal(spawnSync(process.execPath, ['--import', fault, ...init]).status, 1)
+  assert.deepEqual(readdirSync(dir), before)
+  assert.equal(spawnSync(process.execPath, init).status, 0)
+  assert.equal(spawnSync(process.execPath, init).status, 1)
+})

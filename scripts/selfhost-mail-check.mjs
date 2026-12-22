@@ -126,6 +126,15 @@ async function checkIssuer(ca, connected = false) {
   const preflight = await account(bootstrap, 'OPTIONS')
   assert.equal(preflight.status, 204)
   assert.equal(preflight.headers['access-control-allow-origin'], accountOrigin)
+  for (const route of ['reauthenticate', 'reauthenticate/passkey/begin', 'reauthenticate/passkey/finish', 'password', 'password/setup', 'recovery-code']) {
+    const path = '/v1/account/' + route
+    const options = await account(path, 'OPTIONS')
+    assert.equal(options.status, 204, path)
+    assert.equal(options.headers['access-control-allow-origin'], accountOrigin)
+    assert.equal((await account(path, 'POST')).status, 403, path)
+    assert.equal((await account(path, 'GET')).status, 404, path)
+    assert.equal((await account(path + '/extra', 'POST')).status, 404, path)
+  }
   const denied = await api(bootstrap)
   assert.equal(denied.status, 403)
   assert.equal(denied.headers['access-control-allow-origin'], undefined)

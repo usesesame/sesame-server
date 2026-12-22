@@ -10,13 +10,12 @@
 
   let now = $state(performance.now())
   let lastSample = $state<string>()
+  const report = $derived(props.failure ? undefined : props.snapshot?.mail)
+  const checked = $derived(report?.sampledAt ?? lastSample)
 
   $effect(() => {
-    const report = props.snapshot?.mail
-    if (!report || props.failure) {
-      lastSample = undefined
-      return
-    }
+    if (props.failure === 'unauthorized') lastSample = undefined
+    if (!report) return
     if (report.sampledAt) lastSample = report.sampledAt
     return watchMail(report, time => { now = time }, props.onRefresh)
   })
@@ -86,59 +85,58 @@
       {#if props.snapshot.maintenance.status !== 'ready'}<p class="system-action">Check the latest maintenance job result.</p>{/if}
     </section>
   </div>
+{/if}
 
-  {#if props.snapshot.mail}
-    {@const report = props.snapshot.mail}
-    {@const checked = report.sampledAt ?? lastSample}
-    <section class="panel system-panel mail-health" aria-labelledby="mail-title">
-      <div class="section-head">
-        <h2 id="mail-title">Sesame Mail · Test</h2>
-        {#if checked}
-          <time datetime={checked}>Checked {new Date(checked).toLocaleString()}</time>
-        {/if}
-      </div>
-      {#if staleMail(report, now) || (!report.sampledAt && lastSample)}
-        <p class="system-action">Mail status is stale. Check the monitor on the test host.</p>
-      {:else if !report.checks || !report.sampledAt}
-        <p class="system-action">Mail status is unavailable.</p>
-      {:else}
-        {#each mailRows(report) as row (row.label)}
-          <div class="system-row" data-health={row.status}>
-            <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
-            <span class="system-status">{statusText(row.status)}</span>
-            {#if row.status !== 'ready'}<p>{row.action}</p>{/if}
-          </div>
-          {#if row.label === 'Mailbox delivery' && report.retryAvailable && report.queued === 1 && row.status === 'ready'}
-            <MailRetry sampledAt={report.sampledAt} />
-          {/if}
-        {/each}
-        {#each recoveryRows(report) as row (row.label)}
-          <div class="system-row" data-health={row.status}>
-            <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
-            <span class="system-status">{row.result}</span>
-          </div>
-        {/each}
-        {#if report.domains}
-          {@const status = report.checks.domains ?? 'unavailable'}
-          <div class="system-row" data-health={status}>
-            <div>
-              <strong>{report.domains.name}</strong>
-              <small>{report.domains.relay === 'disabled' ? 'External delivery off' : report.domains.relay === 'unexpected' ? 'Unexpected external relay' : 'External delivery unknown'}</small>
-            </div>
-            <span class="system-status">{statusText(status)}</span>
-            {#each domainIssues(report.domains) as issue (issue)}
-              <small class="domain-issue">{issue}</small>
-            {/each}
-          </div>
-        {/if}
-        <div class="system-row">
-          <div><strong>Account storage</strong><small>{storageSummary(report.accountStorage)}</small></div>
-        </div>
-        <p class="mail-unmeasured">The directory hook is unmeasured.</p>
+{#if props.failure !== 'unauthorized' && (report || lastSample)}
+  <section class="panel system-panel mail-health" aria-labelledby="mail-title">
+    <div class="section-head">
+      <h2 id="mail-title">Sesame Mail · Test</h2>
+      {#if checked}
+        <time datetime={checked}>Checked {new Date(checked).toLocaleString()}</time>
       {/if}
-    </section>
-  {/if}
+    </div>
+    <MailRetry sampledAt={checked ?? ''} validUntil={report?.expiresAt ?? 0} available={!!report?.sampledAt && !staleMail(report, now)
+      && report.retryAvailable === true && report.queued === 1 && report.checks?.mailboxDelivery === 'ready'} />
+    {#if !report || staleMail(report, now) || (!report.sampledAt && lastSample)}
+      <p class="system-action">Mail status is stale. Check the monitor on the test host.</p>
+    {:else if !report.checks || !report.sampledAt}
+      <p class="system-action">Mail status is unavailable.</p>
+    {:else}
+      {#each mailRows(report) as row (row.label)}
+        <div class="system-row" data-health={row.status}>
+          <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
+          <span class="system-status">{statusText(row.status)}</span>
+          {#if row.status !== 'ready'}<p>{row.action}</p>{/if}
+        </div>
+      {/each}
+      {#each recoveryRows(report) as row (row.label)}
+        <div class="system-row" data-health={row.status}>
+          <div><strong>{row.label}</strong>{#if row.detail}<small>{row.detail}</small>{/if}</div>
+          <span class="system-status">{row.result}</span>
+        </div>
+      {/each}
+      {#if report.domains}
+        {@const status = report.checks.domains ?? 'unavailable'}
+        <div class="system-row" data-health={status}>
+          <div>
+            <strong>{report.domains.name}</strong>
+            <small>{report.domains.relay === 'disabled' ? 'External delivery off' : report.domains.relay === 'unexpected' ? 'Unexpected external relay' : 'External delivery unknown'}</small>
+          </div>
+          <span class="system-status">{statusText(status)}</span>
+          {#each domainIssues(report.domains) as issue (issue)}
+            <small class="domain-issue">{issue}</small>
+          {/each}
+        </div>
+      {/if}
+      <div class="system-row">
+        <div><strong>Account storage</strong><small>{storageSummary(report.accountStorage)}</small></div>
+      </div>
+      <p class="mail-unmeasured">The directory hook is unmeasured.</p>
+    {/if}
+  </section>
+{/if}
 
+{#if !props.failure && props.snapshot}
   <section class="panel system-panel">
     <h2>Dependencies</h2>
     {#each states(props.snapshot) as state (state.label)}

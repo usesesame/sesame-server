@@ -1,3 +1,4 @@
+import { deferred } from './deferred'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { mutate } from '../src/lib/api'
@@ -260,7 +261,10 @@ test('shows retry review only for a fresh authorized single delivery', async () 
   expect(screen.queryByText('Review retry')).toBeNull()
 })
 
-vi.mock('../src/lib/api', () => ({ mutate: vi.fn() }))
+vi.mock('../src/lib/api', () => ({
+  mutate: vi.fn(),
+  bindSessionCleanup: (path: string) => (body: unknown) => mutate(path, 'POST', body),
+}))
 
 test('a later report allows a new review after a busy retry without repeating confirmation', async () => {
   const submit = vi.mocked(mutate)
@@ -290,5 +294,88 @@ test('a later report allows a new review after a busy retry without repeating co
   await fireEvent.click(screen.getByText('Review retry'))
   await screen.findByText('Retry now')
   expect(submit).toHaveBeenCalledTimes(3)
-  expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', { action: 'preview', environment: 'mail-test' })
+  expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', { action: 'preview', environment: 'mail-test' }, expect.any(Object))
+})
+
+test.each([0, 6000])('stale health allows only cancellation with %i ms response time', async delay => {
+  vi.useFakeTimers()
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  submit.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({
+    environment: 'mail-test', count: 1, confirmation: 'fictional',
+  }), delay))).mockResolvedValueOnce(undefined)
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 5000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1, retryAvailable: true,
+  } }), failure: '' })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Boolean(screen.queryByText('Cancel'))).toBe(delay === 0)
+  await vi.advanceTimersByTimeAsync(6000)
+  expect((screen.getByText('Retry now') as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.click(screen.getByText('Cancel'))
+  expect(screen.queryByText('Review retry')).toBeNull()
+  expect(submit).toHaveBeenCalledTimes(2)
+  expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+    action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+  }, expect.any(Object))
+})
+
+test('a refresh during confirmation keeps the unknown result visible', async () => {
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  const pending = deferred<{ result: string }>()
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+    .mockReturnValueOnce(pending.promise)
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 60000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1,
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail: { ...mail, retryAvailable: true } }), failure: '' })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await fireEvent.click(await screen.findByText('Retry now'))
+  await view.rerender({ snapshot: snapshot({ mail }), failure: '' })
+  pending.resolve({ result: 'unknown' })
+  await screen.findByText(/outcome is unknown/)
+  expect(screen.queryByText('Review retry')).toBeNull()
+  expect(submit).toHaveBeenCalledTimes(2)
+})
+
+test.each(['preview', 'confirm'])('a failed refresh during %s keeps the review bound to the original sample', async phase => {
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  const pending = deferred<{ result: string }>()
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+    .mockReturnValueOnce(pending.promise)
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 60000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1, retryAvailable: true,
+  } as const
+  const original = { snapshot: snapshot({ mail }), failure: '' as const }
+  const view = render(SystemWorkspace, original)
+  await fireEvent.click(screen.getByText('Review retry'))
+  const confirm = await screen.findByText('Retry now')
+  if (phase === 'confirm') await fireEvent.click(confirm)
+  await view.rerender({ snapshot: null, failure: 'unavailable' })
+  expect(screen.getByRole('alert').textContent).toContain('System status is unavailable')
+  if (phase === 'preview') {
+    expect((screen.getByText('Retry now') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('Cancel') as HTMLButtonElement).disabled).toBe(false)
+  }
+  pending.resolve({ result: 'unknown' })
+  await view.rerender({ snapshot: null, failure: '' })
+  await view.rerender({ snapshot: snapshot(), failure: '' })
+  await view.rerender(original)
+  expect(screen.queryByText('Review retry')).toBeNull()
+  if (phase === 'confirm') {
+    expect(screen.getByText(/outcome is unknown/)).toBeTruthy()
+    await view.rerender({ snapshot: snapshot({ mail: { ...mail, sampledAt: new Date(Date.now() + 1000).toISOString() } }), failure: '' })
+    expect(screen.getByText('Review retry')).toBeTruthy()
+  } else {
+    await fireEvent.click(screen.getByText('Cancel'))
+    expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+      action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+    }, expect.any(Object))
+  }
+  expect(submit).toHaveBeenCalledTimes(2)
 })

@@ -538,6 +538,17 @@ func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.runMigrations(ctx, migrations[:index+1]); err != nil {
+		t.Fatal(err)
+	}
+	const insert = `INSERT INTO sesame_email_outbox(kind,to_email,action_url,expires_at,body)
+	VALUES ('contact-code','fixture@example.invalid',$1,now()+interval '1 hour',$2)`
+	if _, err := store.db.ExecContext(ctx, insert, "", "late legacy message"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, insert, "sealed-fixture", ""); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatal(err)
@@ -548,7 +559,16 @@ func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
  SELECT count(*) FILTER(WHERE body='' AND action_url=''),
  count(*) FILTER(WHERE status='failed' AND error_message='contact_code_upgrade'),
  count(*) FILTER(WHERE status='delivered') FROM sesame_email_outbox WHERE kind='contact-code'`).Scan(&cleared, &retired, &delivered)
-	if err != nil || cleared != 4 || retired != 2 || delivered != 1 {
+	_, writeErr := store.db.ExecContext(ctx, insert, "", "another legacy message")
+	var violation *pgconn.PgError
+	if !errors.As(writeErr, &violation) || violation.ConstraintName != "sesame_contact_body_empty" {
+		t.Error("expected the contact body constraint to reject a legacy write")
+	}
+	var protected int
+	if readErr := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_email_outbox WHERE kind='contact-code' AND status='pending' AND action_url='sealed-fixture' AND body=''`).Scan(&protected); readErr != nil || protected != 1 {
+		t.Fatal("sealed message lost", readErr)
+	}
+	if err != nil || cleared != 5 || retired != 3 || delivered != 1 {
 		t.Fatal("upgrade did not retire pending confirmations and clear all old bodies")
 	}
 }

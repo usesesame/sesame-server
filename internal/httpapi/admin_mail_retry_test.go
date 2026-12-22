@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,11 +30,22 @@ func TestAdminMailRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	sample := retrySample(t, time.Now().Unix())
+	refresh := func(stamp int64) {
+		t.Helper()
+		data, err := os.ReadFile(retrySample(t, stamp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sample, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	env := newSupportTestEnv(t, func(c *Config) {
 		c.DeploymentProfile = DeploymentProfileProject
 		c.MailOrigin = "https://mail.example.test"
 		c.MailDir = testMailDirectory(t, "mail.example.test")
-		c.MailTestHealthFile = retrySample(t, time.Now().Unix())
+		c.MailTestHealthFile = sample
 		c.MailRetrySocket = listener.Addr().String()
 	})
 	actor := seedStepUpAdmin(t, env, "retry-super", "retry@example.invalid", adminstore.RoleSuper)
@@ -63,6 +75,18 @@ func TestAdminMailRetry(t *testing.T) {
 			t.Fatal("origin or CSRF")
 		}
 	}
+	available := func() bool {
+		t.Helper()
+		resp := adminSessionRequest(t, env, token, http.MethodGet, "/v1/admin/system/health", nil)
+		var status OperationalSnapshot
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &status) != nil || status.Mail == nil {
+			t.Fatal("missing mail health", resp.Code)
+		}
+		return status.Mail.RetryAvailable
+	}
+	if !available() {
+		t.Fatal("missing initial retry")
+	}
 	for _, outcome := range []string{"cancel", "scheduled", "refused", "busy", ""} {
 		delivered := make(chan bool, 1)
 		go func() {
@@ -91,10 +115,18 @@ func TestAdminMailRetry(t *testing.T) {
 			t.Fatal("cross session")
 		}
 		if outcome == "cancel" {
-			confirm["action"] = "cancel"
-			if post(token, confirm).Code != http.StatusNoContent || <-delivered {
-				t.Fatal("cancellation submitted delivery")
+			refresh(time.Now().Unix() - 90)
+			if post(token, confirm).Code != 409 {
+				t.Fatal("stale confirmation allowed")
 			}
+			confirm["action"] = "cancel"
+			if post(other, confirm).Code != 409 {
+				t.Fatal("cross session cancellation")
+			}
+			if post(token, confirm).Code != http.StatusNoContent || <-delivered {
+				t.Fatal("stale cancellation failed or submitted delivery")
+			}
+			refresh(time.Now().Unix())
 			continue
 		}
 		response := post(token, confirm)
@@ -116,6 +148,15 @@ func TestAdminMailRetry(t *testing.T) {
 
 	if post(token, preview).Code != 409 {
 		t.Fatal("unreconciled retry")
+	}
+	if available() {
+		t.Fatal("unreconciled retry offered in System")
+	}
+	next := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(next))
+	refresh(next.Unix())
+	if !available() {
+		t.Fatal("newer sample did not restore retry")
 	}
 }
 

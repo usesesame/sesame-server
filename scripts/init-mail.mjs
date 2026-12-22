@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { lstatSync, mkdirSync } from 'node:fs'
+import { lstatSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { writeEnvFileAtomic } from './setup-lib.mjs'
 
 const secret = () => randomBytes(32).toString('base64url')
@@ -12,24 +13,35 @@ function initialize(directory) {
   for (const file of ['plan.json', 'compose.mail.yaml', 'compose.mail-accounts.yaml']) {
     if (!lstatSync(file).isFile()) throw new Error()
   }
-  mkdirSync('.env.mail', { mode: 0o700 })
-  process.chdir('.env.mail')
+  if (lstatSync('.env.mail', { throwIfNoEntry: false })) throw Object.assign(new Error(), { code: 'EEXIST' })
+  const staging = mkdtempSync('.env.mail-')
+  try {
+    writeSettings(staging)
+    renameSync(staging, '.env.mail')
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function writeSettings(staging) {
+  const write = (name, body) => writeEnvFileAtomic(join(staging, name), body)
   const owner = secret()
   const app = secret()
   const directorySecret = secret()
   const enginePassword = secret()
-  writeEnvFileAtomic('engine-db', `POSTGRES_PASSWORD=${enginePassword}\n`)
-  writeEnvFileAtomic('engine', `SESAME_MAIL_DB_PASSWORD=${enginePassword}\n`)
-  writeEnvFileAtomic('provision', `SESAME_MAIL_INTERNAL_SECRET=${directorySecret}\n`)
-  writeEnvFileAtomic('database', [
+  write('engine-db', `POSTGRES_PASSWORD=${enginePassword}\n`)
+  write('engine', `SESAME_MAIL_DB_PASSWORD=${enginePassword}\n`)
+  write('provision', `SESAME_MAIL_INTERNAL_SECRET=${directorySecret}\n`)
+  write('database', [
     `POSTGRES_PASSWORD=${secret()}`,
     `SESAME_DATABASE_OWNER_PASSWORD=${owner}`,
     `SESAME_DATABASE_APP_PASSWORD=${app}`,
     `SESAME_DATABASE_BACKUP_PASSWORD=${secret()}`,
     '',
   ].join('\n'))
-  writeEnvFileAtomic('migrate', `DATABASE_URL=postgres://sesame_owner:${owner}@mail-db:5432/sesame?sslmode=disable\n`)
-  writeEnvFileAtomic('api', [
+  write('migrate', `DATABASE_URL=postgres://sesame_owner:${owner}@mail-db:5432/sesame?sslmode=disable\n`)
+  write('api', [
     `DATABASE_URL=postgres://sesame_app:${app}@mail-db:5432/sesame?sslmode=disable`,
     `SESAME_CAPABILITY_SIGNING_KEY=${secret()}`,
     `SESAME_ADMIN_IP_PEPPER=${secret()}`,

@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { writable } from 'svelte/store'
   import { SvelteURLSearchParams } from 'svelte/reactivity'
-  import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
+  import { type MutationGuard, APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import { loadHealth } from './lib/system/health'
@@ -67,7 +67,8 @@
   let stepUpCode = ''
   let stepUpError = ''
   let stepUpBusy = false
-  let stepUpResolvers: ((renewed: boolean) => void)[] = []
+  type StepUpWaiter = { active: () => boolean; finish: (renewed: boolean) => void }
+  let stepUpWaiters = new Set<StepUpWaiter>()
   let overview: Overview | null = null
   let projectNumbers: ProjectNumbers | null = null
   let projectNumbersUnavailable = false
@@ -251,22 +252,39 @@
     }
   }
 
-  function requestStepUp(): Promise<boolean> {
-    if (stepUpResolvers.length === 0) {
+  function requestStepUp(guard?: MutationGuard): Promise<boolean> {
+    if (stepUpWaiters.size === 0) {
       stepUpPassword = ''
       stepUpCode = ''
       stepUpError = ''
       stepUpBusy = false
       stepUpOpen = true
     }
-    return new Promise((resolve) => { stepUpResolvers.push(resolve) })
+    return new Promise((resolve) => {
+      const waiter = {
+        active: () => !guard || (guard.active() && Date.now() < guard.deadline),
+        finish(renewed: boolean) {
+          guard?.signal?.removeEventListener('abort', cancel)
+          resolve(renewed)
+        },
+      }
+      function cancel() {
+        stepUpWaiters.delete(waiter)
+        waiter.finish(false)
+        if (!stepUpWaiters.size) finishStepUp(false)
+      }
+      stepUpWaiters.add(waiter)
+      guard?.signal?.addEventListener('abort', cancel, { once: true })
+    })
   }
 
   function finishStepUp(renewed: boolean) {
     stepUpOpen = false
-    const resolvers = stepUpResolvers
-    stepUpResolvers = []
-    for (const resolve of resolvers) resolve(renewed)
+    stepUpPassword = ''
+    stepUpCode = ''
+    const waiters = stepUpWaiters
+    stepUpWaiters = new Set()
+    for (const waiter of waiters) waiter.finish(renewed)
   }
 
   function focusField(node: HTMLElement) {
@@ -275,17 +293,22 @@
 
   async function submitStepUp(event?: SubmitEvent) {
     event?.preventDefault()
-    if (stepUpBusy || !stepUpReady) return
+    if (!stepUpOpen || stepUpBusy || !stepUpReady) return
+    const waiters = stepUpWaiters
+    const active = () => waiters === stepUpWaiters && Array.from(waiters).some(waiter => waiter.active())
+    if (!active()) return finishStepUp(false)
     const body = { password: stepUpPassword, code: stepUpCode }
     stepUpBusy = true
     stepUpError = ''
     try {
-      await mutate('/v1/admin/auth/step-up', 'POST', body)
-      finishStepUp(true)
+      await mutate('/v1/admin/auth/step-up', 'POST', body, { active, deadline: Infinity })
+      if (waiters === stepUpWaiters) finishStepUp(true)
     } catch (reason) {
+      if (waiters !== stepUpWaiters) return
+      if (!active()) return finishStepUp(false)
       stepUpError = reason instanceof Error ? reason.message : 'The request failed.'
     } finally {
-      stepUpBusy = false
+      if (waiters === stepUpWaiters) stepUpBusy = false
     }
   }
 

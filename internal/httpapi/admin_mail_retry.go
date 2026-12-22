@@ -47,6 +47,18 @@ func (c Config) canRetry(actor adminstore.Account, report *OperationalMail) bool
 		report.Checks["mailboxDelivery"] == OperationalReady && report.Queued != nil && *report.Queued == 1
 }
 
+func (a *api) retryAvailable(actor adminstore.Account, report *OperationalMail) bool {
+	if !a.mailRetry.mu.TryLock() {
+		return false
+	}
+	defer a.mailRetry.mu.Unlock()
+	return a.retryEligibleLocked(actor, report)
+}
+
+func (a *api) retryEligibleLocked(actor adminstore.Account, report *OperationalMail) bool {
+	return a.config.canRetry(actor, report) && report.SampledAt.After(a.mailRetry.reconcileAfter)
+}
+
 func (a *api) adminMailRetry(w http.ResponseWriter, r *http.Request) {
 	actor, ok := a.requireAdminStepUp(w, r, adminstore.PermissionMailRetry)
 	if !ok {
@@ -68,10 +80,12 @@ func (a *api) adminMailRetry(w http.ResponseWriter, r *http.Request) {
 	defer a.mailRetry.mu.Unlock()
 	state := &a.mailRetry
 	session := adminstore.HashToken(cookie.Value)
-	report := a.config.readMailHealth(time.Now())
-	if !a.config.canRetry(actor, report) || !report.SampledAt.After(state.reconcileAfter) {
-		retryUnavailable(w)
-		return
+	if input.Action != "cancel" {
+		report := a.config.readMailHealth(time.Now())
+		if !a.retryEligibleLocked(actor, report) {
+			retryUnavailable(w)
+			return
+		}
 	}
 	if input.Action == "preview" {
 		if state.pending != nil {

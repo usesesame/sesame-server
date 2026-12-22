@@ -787,7 +787,7 @@ func (a *api) adminSystemHealth(response http.ResponseWriter, request *http.Requ
 	snapshot := a.config.OperationalSnapshot.Snapshot(ctx)
 	if snapshot.Mail != nil {
 		report := *snapshot.Mail
-		report.RetryAvailable = a.config.canRetry(actor, &report)
+		report.RetryAvailable = a.retryAvailable(actor, &report)
 		snapshot.Mail = &report
 	}
 	writeJSON(response, http.StatusOK, snapshot)
