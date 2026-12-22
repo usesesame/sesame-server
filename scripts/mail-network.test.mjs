@@ -68,7 +68,7 @@ test('a partial certificate copy keeps the prior root and allows another start',
   writeFileSync(join(cwd, 'docker'), `#!/bin/sh
 case "$*" in
   *"--profile setup config --format json") echo '{"services":{"sesame":{},"mail-api":{},"mail-db":{},"mail-engine-db":{}}}' ;;
-  *"config --format json") echo '{"name":"example","services":{"mail-db":{"image":"postgres"}},"volumes":{"mail-database":{"name":"accounts"},"mail-messages":{"name":"messages"},"mail-tls":{"name":"tls"}}}' ;;
+  *"config --format json") printf '{"name":"example","services":{"mail-api":{"environment":{"SESAME_MAIL_NEW_FREE_LIMITS":"%s"}},"mail-db":{"image":"postgres"}},"volumes":{"mail-database":{"name":"accounts"},"mail-messages":{"name":"messages"},"mail-tls":{"name":"tls"}}}' "$SESAME_MAIL_NEW_FREE_LIMITS" ;;
   "volume ls -q")
     if [ -e orphan ]; then echo accounts; fi
     if [ -e installed ]; then echo messages; fi
@@ -84,7 +84,7 @@ case "$*" in
     [ ! -e occupied ] || exit 1 ;;
   "run "*) exit 1 ;;
   *"--profile setup stop "*) echo "$*" >> stops ;;
-  *" cp "*) for dest do :; done; echo partial > "$dest"; echo attempted >> attempts; exit 1 ;;
+  *" cp "*) for dest do :; done; echo partial > "$dest"; echo "$SESAME_MAIL_NEW_FREE_LIMITS" > selected; echo attempted >> attempts; exit 1 ;;
 esac
 `, { mode: 0o700 })
   const operation = name => spawnSync(process.execPath, [import.meta.dirname + '/mail-ops.mjs', name], {
@@ -93,8 +93,8 @@ esac
   const stops = join(cwd, 'stops')
   assert.equal(operation('disable').status, 1)
   assert.equal(existsSync(stops), false)
-  const launch = () => spawnSync(process.execPath, [import.meta.dirname + '/start-mail.mjs'], {
-    cwd, env: { PATH: cwd }, encoding: 'utf8',
+  const launch = (limits = '') => spawnSync(process.execPath, [import.meta.dirname + '/start-mail.mjs'], {
+    cwd, env: { PATH: cwd, SESAME_MAIL_NEW_FREE_LIMITS: limits }, encoding: 'utf8',
   })
   const { pathToFileURL } = await import('node:url')
   const runtime = pathToFileURL(join(import.meta.dirname, 'mail-runtime.mjs'))
@@ -115,10 +115,11 @@ esac
   assert.equal(existsSync(join(dir, 'first-start.json')), false)
   rmSync(orphan)
   for (let count = 1; count <= 2; count++) {
-    const run = launch()
+    const run = launch(count === 1 ? '3,7' : '')
     assert.equal(run.status, 1)
     assert.match(run.stderr, /starting the local account services/)
     assert.equal(readFileSync(join(cwd, 'attempts'), 'utf8'), 'attempted\n'.repeat(count))
+    assert.equal(readFileSync(join(cwd, 'selected'), 'utf8').trim(), '3,7')
     assert.equal(readFileSync(join(dir, 'root.crt'), 'utf8'), 'prior')
     assert.equal(existsSync(join(dir, 'starting')), false)
     assert.deepEqual(readdirSync(dir).sort(), [...settingsFiles, 'root.crt', 'first-start.json'].sort())
@@ -184,6 +185,17 @@ esac
   save(legacy)
   assert.equal(check().status, 0)
   assert.equal(operation('disable').status, 1)
+  save({ ...enrolled, recipientLimits: { SESAME_MAIL_NEW_FREE_LIMITS: '1,4' } })
+  const working = readFileSync(state, 'utf8')
+  for (const [requested, expected] of [['3,7', '3,7'], ['', '1,4']]) {
+    rmSync(join(cwd, 'selected'))
+    const run = launch(requested)
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /starting the local account services/)
+    assert.equal(readFileSync(join(cwd, 'selected'), 'utf8').trim(), expected)
+    assert.equal(readFileSync(state, 'utf8'), working)
+    assert.equal(readFileSync(join(dir, 'root.crt'), 'utf8'), 'prior')
+  }
   rmSync(join(cwd, 'tls'))
   save(enrolled)
   assert.equal(check().status, 1)
@@ -320,4 +332,115 @@ test('SMTP shutdown finishes active mail, refuses new senders and drops stalled 
   assert.ok(elapsed >= 7500 && elapsed < 10_000, 'the default drain must finish inside the Docker stop window')
   await stalled
   assert.deepEqual(replies, [])
+})
+
+test('Mail setup identifies the failed step without exposing registry errors', async t => {
+  const { copyFileSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { spawnSync } = await import('node:child_process')
+  const cwd = mkdtempSync(join(tmpdir(), 'mail-provision-'))
+  t.after(() => rmSync(cwd, { recursive: true }))
+  copyFileSync(new URL('./provision-mail.mjs', import.meta.url), join(cwd, 'provision-mail.mjs'))
+  function run(failure, step, expected = []) {
+    const result = spawnSync(process.execPath, ['provision-mail.mjs'], {
+      cwd, env: { FAILURE: failure }, encoding: 'utf8', timeout: 5000,
+    })
+    assert.equal(result.status, step ? 1 : 0, failure)
+    assert.equal(result.stderr, step ? 'Mail setup failed while ' + step + '.\n' : '', failure)
+    assert.equal(result.stdout, expected.map(name => name + '\n').join(''), failure)
+  }
+  await t.test('missing', () => run('missing', 'reading the settings'))
+  writeFileSync(join(cwd, 'provision.mjs'), `
+    const failure = process.env.FAILURE
+    const http = { name: 'http', protocol: 'http', bind: { '[::]:8080': true } }
+    const routes = [{ name: 'local', '@type': 'Local' },
+      { name: 'mx', '@type': 'Relay', host: '127.0.0.1', port: 1 }]
+    export function readSettings() {
+      return { settings: {}, problems: failure === 'invalid' ? ['private input'] : [] }
+    }
+    export function desiredObjects() {
+      return { domains: [{}], hook: {}, listeners: [http], routes }
+    }
+    let calls = 0
+    function call(name) {
+      console.log(name)
+      if (++calls === Number(failure)) throw new Error('private response', { cause: { code: 'private code' } })
+    }
+    export class RegistryClient {
+      async connect() { call('session') }
+      async updateSingleton(type) { call(type) }
+      async upsert(type) { call(type) }
+      async set(type) { call('set ' + type) }
+      async all(type) {
+        call('get ' + type)
+        if (type === 'NetworkListener') return [http]
+        if (type === 'MtaRoute') return failure === 'unsafe' ? [] : routes
+        if (type === 'Application') return [{ id: 'example', enable: true }]
+        return []
+      }
+    }
+  `)
+  await t.test('invalid', () => run('invalid', 'reading the settings'))
+  const operations = [
+    ['session', 'connecting to the engine'],
+    ['SpamSettings', 'setting the spam filter'],
+    ['Domain', 'setting the mail domain'],
+    ['SystemSettings', 'setting the mail domain'],
+    ['Directory', 'configuring sign-in'],
+    ['Authentication', 'configuring sign-in'],
+    ['MtaHook', 'setting up delivery checks'],
+    ['get MtaHook', 'setting up delivery checks'],
+    ['Http', 'configuring HTTP'],
+    ['Tracer', 'configuring logs'],
+    ['NetworkListener', 'configuring the listeners'],
+    ['get NetworkListener', 'configuring the listeners'],
+    ['get MtaRoute', 'configuring the routes'],
+    ['MtaRoute', 'configuring the routes'],
+    ['get MtaRoute', 'configuring the routes'],
+    ['MtaRoute', 'configuring the routes'],
+    ['get NetworkListener', 'checking the listeners and routes'],
+    ['get MtaRoute', 'checking the listeners and routes'],
+    ['Asn', 'configuring network lookups'],
+    ['Asn', 'configuring network lookups'],
+    ['get Application', 'disabling engine applications'],
+    ['set Application', 'disabling engine applications'],
+  ]
+  const calls = operations.map(([name]) => name)
+  for (const [index, [name, step]] of operations.entries()) {
+    const number = index + 1
+    await t.test(number + ' ' + name, () => run(String(number), step, calls.slice(0, number)))
+  }
+  await t.test('unsafe', () => run('unsafe', 'checking the listeners and routes', calls.slice(0, calls.indexOf('Asn'))))
+  await t.test('success', () => run('success', '', calls))
+})
+
+test('Mail recipient limits survive a clean shell and accept changes to one tier', async () => {
+  const { recipientLimits } = await import('./mail-runtime.mjs')
+  const saved = {
+    SESAME_MAIL_NEW_FREE_LIMITS: '2,5',
+    SESAME_MAIL_ESTABLISHED_FREE_LIMITS: '5,10',
+    SESAME_MAIL_NEW_PLUS_LIMITS: '7,15',
+    SESAME_MAIL_ESTABLISHED_PLUS_LIMITS: '12,30',
+  }
+  assert.deepEqual(recipientLimits(undefined, { SESAME_MAIL_NEW_FREE_LIMITS: '' }), {})
+  assert.deepEqual(recipientLimits(undefined, { ...saved, UNRELATED: 'other' }), saved)
+  assert.deepEqual(recipientLimits(saved, { SESAME_MAIL_NEW_FREE_LIMITS: '' }), saved)
+  const changed = { SESAME_MAIL_NEW_PLUS_LIMITS: '8,16' }
+  assert.deepEqual(recipientLimits(saved, changed), { ...saved, ...changed })
+  assert.equal(saved.SESAME_MAIL_NEW_PLUS_LIMITS, '7,15')
+})
+
+test('Mail accepts only named recipient limits from an installation record', async () => {
+  const { recipientLimits } = await import('./mail-runtime.mjs')
+  const error = { message: 'Check the Mail recipient limits.' }
+  for (const bad of [null, [], false, '', { PATH: '1,2' }, { SESAME_MAIL_BAD_LIMITS: '3,9' },
+    JSON.parse('{"__proto__":"1,2"}')]) {
+    assert.throws(() => recipientLimits(bad, {}), error)
+  }
+  for (const pair of ['', null, 2, ['1,3'], '3,2', '1,2147483648', '0,5', '2,4\nOTHER=1', '1,2,3']) {
+    const bad = { SESAME_MAIL_NEW_FREE_LIMITS: pair }
+    assert.throws(() => recipientLimits(bad, {}), error)
+    if (pair !== '') assert.throws(() => recipientLimits({}, bad), error)
+  }
 })

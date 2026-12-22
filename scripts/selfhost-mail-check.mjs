@@ -27,6 +27,12 @@ const smtp = options.includes('--smtp-loopback')
 const restart = options.includes('--auto-restart')
 assert.equal(options.length, Number(smtp) + Number(restart), 'Use --smtp-loopback or --auto-restart at most once each.')
 const mailOptions = options.map(option => '--mail-' + option.slice(2))
+const limits = {
+  SESAME_MAIL_NEW_FREE_LIMITS: '2,5',
+  SESAME_MAIL_ESTABLISHED_FREE_LIMITS: '5,10',
+  SESAME_MAIL_NEW_PLUS_LIMITS: '7,15',
+  SESAME_MAIL_ESTABLISHED_PLUS_LIMITS: '12,30',
+}
 const project = `mail-test-${randomUUID()}`
 const work = mkdtempSync(join(tmpdir(), 'sesame-mail-'))
 const binary = join(work, 'sesame-server')
@@ -77,11 +83,11 @@ function checked(...args) {
   return result.stdout
 }
 
-function request(host, path, ca, method = 'GET') {
+function request(host, path, ca, method = 'GET', requestOrigin = origin) {
   return new Promise((resolveResponse, reject) => {
     const req = httpsRequest({
       hostname: '127.0.0.1', port: 8443, servername: host, ca, path, method, agent: false,
-      headers: { Host: `${host}:8443`, Origin: origin },
+      headers: { Host: `${host}:8443`, Origin: requestOrigin },
     }, response => {
       let body = ''
       response.setEncoding('utf8')
@@ -111,6 +117,23 @@ async function checkIssuer(ca, connected = false) {
   assert.equal(status.registrationMode, 'invite')
   assert.equal(status.cloudSyncAvailable, false)
   assert.equal((await api('/v1/mail/mailbox')).status, 403)
+  const accountOrigin = 'https://account.example.org:8443'
+  const bootstrap = '/v1/account/bootstrap'
+  const account = (path, method) => request('api.example.org', path, ca, method, accountOrigin)
+  const anonymous = await account(bootstrap, 'GET')
+  assert.equal(anonymous.status, 401)
+  assert.equal(anonymous.headers['access-control-allow-origin'], accountOrigin)
+  const preflight = await account(bootstrap, 'OPTIONS')
+  assert.equal(preflight.status, 204)
+  assert.equal(preflight.headers['access-control-allow-origin'], accountOrigin)
+  const denied = await api(bootstrap)
+  assert.equal(denied.status, 403)
+  assert.equal(denied.headers['access-control-allow-origin'], undefined)
+  assert.equal((await account(bootstrap, 'POST')).status, 404)
+  const extra = await account(bootstrap + '/extra', 'GET')
+  assert.equal(extra.status, 404)
+  assert.equal(extra.headers['x-request-id'], undefined)
+  assert.equal((await account('/v1/account/sessions', 'GET')).status, 404)
   for (const path of ['/v1/internal/mail/directory/recipient', '/v1/admin/system/config', '/v1/sync/state', '/metrics', '/oauth/introspect']) {
     assert.equal((await api(path)).status, 404, path)
   }
@@ -206,6 +229,14 @@ function checkRecovery() {
     const original = JSON.parse(readFileSync(join(cwd, '.env.mail', 'installation.json')))
     const restored = JSON.parse(readFileSync(join(target, '.env.mail', 'installation.json')))
     assert.equal(original.issuer, restored.issuer)
+    assert.deepEqual(restored.recipientLimits, limits)
+    const runtime = pathToFileURL(join(repositoryRoot, 'scripts', 'mail-runtime.mjs'))
+    const resume = runProcess(process.execPath, ['--input-type=module', '-e',
+      `import { locked, checkBeforeStart } from ${JSON.stringify(runtime.href)};
+       const { limits } = await locked(checkBeforeStart); console.log(JSON.stringify(limits))`],
+      { cwd: target, env: { ...env, COMPOSE_PROJECT_NAME: recovered } })
+    assert.equal(resume.status, 0)
+    assert.deepEqual(JSON.parse(resume.stdout), limits)
     assert.ok(restored.clusters.every(id => !original.clusters.includes(id)))
     const pending = clean('exec', '-T', 'mail-db', 'psql', '-XAt', '-U', 'sesame', '-d', 'sesame',
       '-c', 'SELECT count(*) FROM sesame_beta_invites WHERE revoked_at IS NULL AND uses < max_uses')
@@ -288,8 +319,8 @@ try {
   assert.equal(missing.status, 1)
   assert.ok(missing.stderr.includes('SESAME_OIDC_SIGNING_KEY'))
   const setup = join(repositoryRoot, 'scripts', 'start-mail.mjs')
-  const launch = () => {
-    const result = runProcess(process.execPath, [setup], { cwd, env: { ...env, COMPOSE_PROJECT_NAME: project }, timeout: 600_000 })
+  const launch = (overrides = {}) => {
+    const result = runProcess(process.execPath, [setup], { cwd, env: { ...env, ...overrides, COMPOSE_PROJECT_NAME: project }, timeout: 600_000 })
     return result.status
   }
   const lock = join(cwd, '.env.mail', 'starting')
@@ -317,7 +348,15 @@ try {
       rmdirSync(target)
     }
   }
-  assert.equal(launch(), 0)
+  assert.equal(launch(limits), 0)
+  const checkLimits = () => {
+    const id = checked('ps', '-q', 'mail-api').trim()
+    const result = runProcess('docker', ['inspect', '--format', '{{json .Config.Env}}', id])
+    assert.equal(result.status, 0)
+    const variables = JSON.parse(result.stdout)
+    for (const [key, pair] of Object.entries(limits)) assert.ok(variables.includes(key + '=' + pair), key)
+  }
+  checkLimits()
   assert.ok(!existsSync(join(cwd, '.env.mail', 'first-start.json')))
   const checkEngine = async () => {
     if (smtp) await checkLoopback()
@@ -367,6 +406,20 @@ try {
     await checkEngine()
     console.log('The engine recovered on its own and the doctor detected a missing restart policy.')
   }
+  checkLimits()
+  const statePath = join(cwd, '.env.mail', 'installation.json')
+  const working = readFileSync(statePath, 'utf8')
+  assert.equal(launch({ SESAME_MAIL_NEW_FREE_LIMITS: '9,2' }), 1)
+  assert.equal(readFileSync(statePath, 'utf8'), working)
+  assert.equal(doctor().status, 0)
+  checkLimits()
+  const changed = { ...limits, SESAME_MAIL_NEW_FREE_LIMITS: '1,4' }
+  writeFileSync(statePath, JSON.stringify({ ...JSON.parse(working), recipientLimits: changed }))
+  try {
+    assert.match(doctor().stderr, /Check Mail recipient limits/)
+  } finally {
+    writeFileSync(statePath, working)
+  }
   checkRecovery()
   await checkEngine()
   assert.equal(doctor().status, 0)
@@ -402,6 +455,7 @@ try {
   assert.deepEqual(volumes(), before)
   assert.equal(doctor().status, 1)
   assert.equal(launch(), 0)
+  checkLimits()
   assert.deepEqual(volumes(), before)
   await checkEngine()
   checked('stop', 'mail-engine')

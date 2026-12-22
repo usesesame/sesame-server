@@ -350,6 +350,38 @@ The host holds only public recipients, so it can encrypt every backup and read
 none of them. The deploy tool refuses to take a backup while this value is
 empty. The Backups section has the restore procedure and the quarterly drill.
 
+### Mail sending limits
+
+People can send outside Sesame as soon as they verify their account email.
+Free and Mail Plus use the following defaults. The API accepts each override
+as two positive whole numbers separated by a comma, such as `15,50`.
+The daily limit must be at least the hourly limit. An empty value keeps the default.
+The API checks these values at startup even when Mail is off. The candidate
+check rejects invalid limits before the release takes traffic. Setting limits
+alone does not turn on Mail.
+
+| Account | Last 60 minutes | Last 24 hours | API setting |
+| --- | ---: | ---: | --- |
+| New Free | 15 | 50 | `SESAME_MAIL_NEW_FREE_LIMITS` |
+| Established Free | 30 | 150 | `SESAME_MAIL_ESTABLISHED_FREE_LIMITS` |
+| New Plus | 30 | 150 | `SESAME_MAIL_NEW_PLUS_LIMITS` |
+| Established Plus | 60 | 500 | `SESAME_MAIL_ESTABLISHED_PLUS_LIMITS` |
+
+Both windows roll continuously. Each outside recipient in To, CC and BCC
+counts for new messages and replies. Aliases share the mailbox allowance.
+Sending to other Sesame addresses does not use it. Changing plans or resuming
+a mailbox keeps its recent usage.
+
+Accounts in good standing qualify after seven days. A mailbox that staff
+resume uses the new limits for seven days after the pause ends. Hitting a
+rolling limit blocks the submission until enough recipients leave the window.
+A single message above the entire hourly allowance triggers an abuse pause
+for review. Payment never lifts a pause or bypasses bounce or complaint checks.
+
+People on either plan can open Help in Mail and send Support a request for a
+higher limit. Include the expected volume and reason. A request does not
+change limits automatically. The settings above apply to an entire tier.
+
 ## 2. Start the stack
 
 ```bash

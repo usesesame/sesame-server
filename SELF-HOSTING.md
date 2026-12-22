@@ -228,6 +228,10 @@ node "$SESAME_SERVER_SOURCE/scripts/init-mail.mjs" .
 
 For Vault, follow the [Caddy steps](#guided-installation) in this same directory. Run `init-mail.mjs` once. Keep `.env.mail` private. The Mail backup includes the service keys. Use `config --quiet` because plain `config` prints keys.
 
+To set [external recipient limits](DEPLOYMENT.md#mail-sending-limits), export a pair before starting Mail. For example, `export SESAME_MAIL_NEW_FREE_LIMITS=5,20` sets five recipients in 60 minutes and twenty in 24 hours. Mail saves the limits after a successful start and includes them in encrypted backups. To change one tier or restore its default, set that pair and run `start-mail.mjs` again.
+
+Older installations need all four limit settings in `compose.mail-accounts.yaml` to support this option. If your installation or backup has those settings but predates saved limits, export your custom pairs once on the first start with this version.
+
 ```sh
 mail_compose() {
   docker compose -f compose.yaml -f compose.mail.yaml -f compose.mail-accounts.yaml "$@"

@@ -9,7 +9,7 @@ import {
 } from './encrypted-file.mjs'
 import {
   clusterIds, compose, composeArgs, configuration, databases, digest, docker, doctor, installation,
-  locked, query, settings, settingsFiles, stateFile, storage,
+  locked, query, recipientLimits, settings, settingsFiles, stateFile, storage,
 } from './mail-runtime.mjs'
 import { writeEnvFileAtomic } from './setup-lib.mjs'
 
@@ -81,6 +81,7 @@ async function readManifest(directory, receipt, args) {
     if (manifest.version !== 1 || manifest.installation !== installation()) throw new Error()
     if (Object.keys(manifest.files).sort().join() !== settingsFiles.join()) throw new Error()
     if (digest(JSON.stringify([manifest.installation, manifest.files])) !== manifest.state.settings) throw new Error()
+    recipientLimits(manifest.state.recipientLimits)
     return manifest
   } finally {
     await handle.close()

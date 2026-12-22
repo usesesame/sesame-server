@@ -47,6 +47,7 @@ func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
 }
 
 type accountState struct {
+	EmailVerified      bool
 	ID                 string
 	Username           string
 	Ready              bool
@@ -75,6 +76,12 @@ func New(db *sql.DB, cfg Config) (*Service, error) {
 	}
 	if strings.TrimSpace(cfg.OIDCClientID) == "" {
 		cfg.OIDCClientID = DefaultOIDCClientID
+	}
+	if cfg.SendingLimits == (SendingLimits{}) {
+		cfg.SendingLimits = DefaultSendingLimits()
+	}
+	if err := cfg.SendingLimits.validate(); err != nil {
+		return nil, err
 	}
 	if cfg.FreeQuotaBytes <= 0 {
 		cfg.FreeQuotaBytes = DefaultFreeQuotaBytes
@@ -235,6 +242,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 			a.id,
 			COALESCE(a.username, ''),
 			a.ready,
+			a.email_verified_at IS NOT NULL,
 			a.suspended_at IS NOT NULL,
 			a.security_generation,
 			a.created_at,
@@ -253,6 +261,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		&state.ID,
 		&state.Username,
 		&state.Ready,
+		&state.EmailVerified,
 		&state.Suspended,
 		&state.SecurityGeneration,
 		&state.CreatedAt,

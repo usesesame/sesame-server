@@ -139,6 +139,45 @@ function checkProject(config, state, pending, stopping) {
   }
 }
 
+const limitNames = [
+  'SESAME_MAIL_NEW_FREE_LIMITS', 'SESAME_MAIL_ESTABLISHED_FREE_LIMITS',
+  'SESAME_MAIL_NEW_PLUS_LIMITS', 'SESAME_MAIL_ESTABLISHED_PLUS_LIMITS',
+]
+
+function checkedPair(pair) {
+  if (typeof pair === 'string' && /^\d+,\d+$/.test(pair)) {
+    const [hour, day] = pair.split(',').map(Number)
+    if (hour >= 1 && day >= hour && day <= 2147483647) return hour + ',' + day
+  }
+  throw new CheckError('Check the Mail recipient limits.')
+}
+
+export function recipientLimits(saved = {}, environment = {}) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved) || Object.keys(saved).some(key => !limitNames.includes(key))) {
+    throw new CheckError('Check the Mail recipient limits.')
+  }
+  const limits = {}
+  for (const key of limitNames) {
+    if (Object.hasOwn(saved, key)) limits[key] = checkedPair(saved[key])
+    if (Object.hasOwn(environment, key) && environment[key] !== '') limits[key] = checkedPair(environment[key])
+  }
+  return limits
+}
+
+function runningLimits() {
+  const id = compose('ps', '-q', 'mail-api')
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error()
+  const entries = JSON.parse(docker('inspect', '--type', 'container', '--format', '{{json .Config.Env}}', id))
+  const environment = {}
+  for (const entry of entries) {
+    const name = entry.split('=', 1)[0]
+    if (!limitNames.includes(name)) continue
+    if (Object.hasOwn(environment, name)) throw new Error()
+    environment[name] = entry.slice(name.length + 1)
+  }
+  return recipientLimits({}, environment)
+}
+
 function checkedInstallation({ stopping = false } = {}) {
   const state = previous()
   const hash = fingerprint()
@@ -152,18 +191,19 @@ function checkedInstallation({ stopping = false } = {}) {
     }
   }
   checkProject(config, state, pending, stopping)
-  return { state, config, hash, pending }
+  return { state, config, hash, pending, original }
 }
 
 export function checkBeforeStart() {
-  const { state, config, hash, pending } = checkedInstallation()
+  const { state, config, hash, pending, original } = checkedInstallation()
+  const limits = recipientLimits((state ?? original)?.recipientLimits, config.services['mail-api']?.environment)
   if (state) {
     compose('up', '-d', '--wait', 'mail-db', 'mail-engine-db')
     if (storage().join() !== state.clusters.join()) throw new CheckError('Check mail storage.')
   } else if (!pending) {
-    writeEnvFileAtomic(firstStart, JSON.stringify({ directory: process.cwd(), project: config.name, settings: hash }))
+    writeEnvFileAtomic(firstStart, JSON.stringify({ directory: process.cwd(), project: config.name, settings: hash, recipientLimits: limits }))
   }
-  return { smtp: Boolean(config.services?.['mail-smtp']), initial: !state }
+  return { smtp: Boolean(config.services?.['mail-smtp']), initial: !state, limits }
 }
 
 export function disable() {
@@ -287,7 +327,7 @@ export function checkRestartPolicies(services, inspect = runningPolicies) {
   if (expected.size) throw new Error()
 }
 
-export async function doctor({ enroll = false, names = false, starting = false } = {}) {
+export async function doctor({ enroll = false, limits, names = false, starting = false } = {}) {
   let step = 'settings or keys'
   try {
     const { state: expected, config, hash, pending } = checkedInstallation()
@@ -305,9 +345,16 @@ export async function doctor({ enroll = false, names = false, starting = false }
     }
     step = 'Mail restart policies'
     checkRestartPolicies(config.services)
+    step = 'Mail recipient limits'
+    state.recipientLimits = runningLimits()
+    const policy = enroll ? limits : expected?.recipientLimits
+    if (policy !== undefined && JSON.stringify(recipientLimits(policy)) !== JSON.stringify(state.recipientLimits)) throw new Error()
     step = 'issuer keys'
     if (expected && state.issuer !== expected.issuer) throw new Error()
-    if (enroll && (!expected?.project || expected.pendingTLS)) writeEnvFileAtomic(stateFile, JSON.stringify(state))
+    if (enroll && (!expected?.project || expected.pendingTLS ||
+        JSON.stringify(expected.recipientLimits) !== JSON.stringify(state.recipientLimits))) {
+      writeEnvFileAtomic(stateFile, JSON.stringify(state))
+    }
     if (enroll && pending) unlinkSync(firstStart)
     return state
   } catch (error) {

@@ -67,6 +67,7 @@ func (netDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, err
 }
 
 type Config struct {
+	SendingLimits           SendingLimits
 	PrimaryDomain           string
 	AllowedDomains          []string
 	OIDCClientID            string

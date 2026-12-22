@@ -17,6 +17,7 @@ export function checkDelivery(listeners, routes, smtpLoopback = false) {
       relay.host !== '127.0.0.1' || relay.port !== 1) throw new Error()
 }
 
+let step = 'reading the settings'
 async function configure() {
   const { desiredObjects, readSettings, RegistryClient } = await import('./provision.mjs')
 
@@ -38,7 +39,9 @@ async function configure() {
     SESAME_SMTP_RELAY_PORT: '1',
   })
   if (problems.length) throw new Error('Invalid settings')
+  const desired = desiredObjects(settings)
   const client = new RegistryClient(settings)
+  step = 'connecting to the engine'
   for (let attempt = 1; ; attempt++) {
     try {
       await client.connect()
@@ -49,18 +52,24 @@ async function configure() {
     }
   }
 
-  const desired = desiredObjects(settings)
+  step = 'setting the spam filter'
   await client.updateSingleton('SpamSettings', desired.spam)
+  step = 'setting the mail domain'
   const defaultDomainId = await client.upsert('Domain', item => item.name === domain, desired.domains[0])
   await client.updateSingleton('SystemSettings', { ...desired.system, defaultDomainId })
+  step = 'configuring sign-in'
   const directoryId = await client.upsert('Directory', item => item['@type'] === 'Oidc', desired.directory)
   await client.updateSingleton('Authentication', { directoryId })
+  step = 'setting up delivery checks'
   await client.upsert('MtaHook', item => item.url === desired.hook.url, desired.hook)
   for (const hook of await client.all('MtaHook')) {
     if (hook.url !== desired.hook.url) await client.set('MtaHook', { destroy: [hook.id] })
   }
+  step = 'configuring HTTP'
   await client.updateSingleton('Http', desired.http)
+  step = 'configuring logs'
   await client.upsert('Tracer', item => item['@type'] === 'Log', desired.tracer)
+  step = 'configuring the listeners'
   const listeners = desired.listeners.filter(item => item.name === 'http' || (smtpLoopback && item.name === 'smtp'))
   for (const listener of listeners) {
     if (listener.name === 'smtp') listener.useTls = false
@@ -69,14 +78,18 @@ async function configure() {
   for (const item of await client.all('NetworkListener')) {
     if (!listeners.some(listener => listener.name === item.name)) await client.set('NetworkListener', { destroy: [item.id] })
   }
+  step = 'configuring the routes'
   for (const route of desired.routes) {
     const existing = (await client.all('MtaRoute')).find(item => item.name === route.name)
     if (existing && existing['@type'] !== route['@type']) await client.set('MtaRoute', { destroy: [existing.id] })
     await client.upsert('MtaRoute', item => item.name === route.name, route, { immutable: ['name'] })
   }
+  step = 'checking the listeners and routes'
   checkDelivery(await client.all('NetworkListener'), await client.all('MtaRoute'), smtpLoopback)
+  step = 'configuring network lookups'
   await client.updateSingleton('Asn', { '@type': 'Resource', asnUrls: {}, geoUrls: {} })
   await client.updateSingleton('Asn', desired.asn)
+  step = 'disabling engine applications'
   for (const item of await client.all('Application')) {
     if (item.enable) await client.set('Application', { update: { [item.id]: { enable: false } } })
   }
@@ -84,7 +97,7 @@ async function configure() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   configure().catch(() => {
-    console.error('Could not configure the local mail engine.')
+    console.error('Mail setup failed while ' + step + '.')
     process.exitCode = 1
   })
 }

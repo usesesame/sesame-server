@@ -16,19 +16,11 @@ import (
 )
 
 const (
-	complaintPauseThreshold    int64 = 2
-	hardBounceAbsoluteCeiling  int64 = 5
-	hardBounceRatioMinSent     int64 = 10
-	hardBounceRatioPercent     int64 = 5
-	rampNewAccountMaxAge             = 7 * 24 * time.Hour
-	rampGrowingAccountMaxAge         = 30 * 24 * time.Hour
-	rampNewHourlyLimit         int64 = 20
-	rampNewDailyLimit          int64 = 50
-	rampGrowingHourlyLimit     int64 = 50
-	rampGrowingDailyLimit      int64 = 200
-	rampEstablishedHourlyLimit int64 = 100
-	rampEstablishedDailyLimit  int64 = 500
-	outboundFeedbackWindow           = 24 * time.Hour
+	complaintPauseThreshold   int64 = 2
+	hardBounceAbsoluteCeiling int64 = 5
+	hardBounceRatioMinSent    int64 = 10
+	hardBounceRatioPercent    int64 = 5
+	outboundFeedbackWindow          = 24 * time.Hour
 )
 
 func (s *Service) LookupDirectoryBySubject(ctx context.Context, subjectOrAddress string) (DirectoryRecord, error) {
@@ -534,9 +526,6 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 	if externalCount == 0 {
 		return acceptHook(), nil
 	}
-	if !sender.PaidMail {
-		return rejectHook(550, "5.7.1", "External outbound mail requires a paid Sesame Mail plan"), nil
-	}
 	if stage != "DATA" {
 		return acceptHook(), nil
 	}
@@ -544,7 +533,7 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 		return rejectHook(550, "5.7.1", "Recipient count exceeds limit"), nil
 	}
 
-	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount, now)
+	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount)
 }
 
 func (s *Service) checkSenderAddressOwned(ctx context.Context, mailboxID, address, label string) (MTAHookResponse, bool, error) {
@@ -634,7 +623,7 @@ func isOverQuota(usedBytes, quotaBytes, deltaBytes int64) bool {
 	return deltaBytes > quotaBytes-usedBytes
 }
 
-func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender recipientMailState, externalCount int, now time.Time) (MTAHookResponse, error) {
+func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender recipientMailState, externalCount int) (MTAHookResponse, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("begin outbound burst check: %w", err)
@@ -642,14 +631,13 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 	defer tx.Rollback()
 
 	var outboundEnabled bool
-	var createdAt time.Time
 	var resumedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT outbound_enabled, created_at, outbound_resumed_at
+		SELECT outbound_enabled, outbound_resumed_at
 		FROM sesame_mail_mailboxes
 		WHERE id = $1
 		FOR UPDATE
-	`, sender.MailboxID).Scan(&outboundEnabled, &createdAt, &resumedAt)
+	`, sender.MailboxID).Scan(&outboundEnabled, &resumedAt)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("lock mailbox for outbound check: %w", err)
 	}
@@ -657,32 +645,47 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
 	}
 
+	now := s.now()
+	account, err := s.loadAccountState(ctx, tx, sender.AccountID, now)
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if account.Suspended || !account.Ready {
+		return rejectHook(550, "5.7.1", "Sender account is not eligible to submit mail"), nil
+	}
+	if !account.EmailVerified {
+		return rejectHook(550, "5.7.1", "Verify your email address in Account before sending outside Sesame."), nil
+	}
+	established := now.Sub(account.CreatedAt) >= establishedAge && (!resumedAt.Valid || now.Sub(resumedAt.Time) >= establishedAge)
+	limits := s.cfg.SendingLimits.forAccount(account.PaidMail, established)
 	var sentHour, sentDay int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $2), 0)::BIGINT,
-			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $3), 0)::BIGINT
+			COALESCE(SUM(recipient_count), 0)::BIGINT
 		FROM sesame_mail_outbound_events
-		WHERE mailbox_id = $1 AND event_type = 'sent'
-	`, sender.MailboxID, windowStart(now, time.Hour, resumedAt), windowStart(now, 24*time.Hour, resumedAt)).Scan(&sentHour, &sentDay); err != nil {
+		WHERE mailbox_id = $1 AND event_type = 'sent' AND occurred_at > $3
+	`, sender.MailboxID, now.Add(-time.Hour), now.Add(-24*time.Hour)).Scan(&sentHour, &sentDay); err != nil {
 		return MTAHookResponse{}, fmt.Errorf("sum outbound recipients: %w", err)
 	}
 
-	hourlyLimit, dailyLimit := rampLimitsForAge(now.Sub(createdAt))
 	delta := int64(externalCount)
-	exceededHour := sentHour >= hourlyLimit || delta > hourlyLimit-sentHour
-	exceededDay := sentDay >= dailyLimit || delta > dailyLimit-sentDay
-
-	if exceededHour || exceededDay {
+	if delta > limits.Hour {
 		reason := "burst_rate_exceeded"
-		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", hourlyLimit, dailyLimit)
-		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after crossing hourly or daily ramp limit", limit, now); err != nil {
+		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", limits.Hour, limits.Day)
+		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after a large recipient burst", limit, now); err != nil {
 			return MTAHookResponse{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return MTAHookResponse{}, fmt.Errorf("commit outbound burst pause: %w", err)
 		}
-		return rejectHook(550, "5.7.1", "Outbound sending paused due to rate limit"), nil
+		return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. This message exceeds the limit of %d external recipients in 60 minutes. Contact Support for review.", limits.Hour)), nil
+	}
+	if delta > limits.Day-sentDay {
+		return recipientLimitResponse(limits.Day, "24 hours"), nil
+	}
+	if delta > limits.Hour-sentHour {
+		return recipientLimitResponse(limits.Hour, "60 minutes"), nil
 	}
 
 	eventID, err := randomID("ev")
@@ -699,17 +702,6 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 		return MTAHookResponse{}, fmt.Errorf("commit outbound sent event: %w", err)
 	}
 	return acceptHook(), nil
-}
-
-func rampLimitsForAge(age time.Duration) (int64, int64) {
-	switch {
-	case age < rampNewAccountMaxAge:
-		return rampNewHourlyLimit, rampNewDailyLimit
-	case age < rampGrowingAccountMaxAge:
-		return rampGrowingHourlyLimit, rampGrowingDailyLimit
-	default:
-		return rampEstablishedHourlyLimit, rampEstablishedDailyLimit
-	}
 }
 
 func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeedback) (FeedbackResult, error) {

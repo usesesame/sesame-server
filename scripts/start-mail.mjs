@@ -14,7 +14,8 @@ function compose(...args) {
 }
 
 let step = 'checking the installation'
-async function start(smtp) {
+async function start(smtp, limits) {
+  Object.assign(env, limits)
   compose('config', '--quiet')
   step = 'starting the local account services'
   compose('up', '-d', '--wait', '--wait-timeout', '120', 'mail-router', 'mail-engine-db')
@@ -45,14 +46,14 @@ async function start(smtp) {
     compose('up', '-d', '--force-recreate', '--no-deps', 'mail-smtp')
   }
   step = 'checking Mail after startup'
-  await doctor({ enroll: true })
+  await doctor({ enroll: true, limits })
 }
 
 try {
   await locked(async () => {
-    const { smtp, initial } = checkBeforeStart()
+    const { smtp, initial, limits } = checkBeforeStart()
     try {
-      await start(smtp)
+      await start(smtp, limits)
     } catch (error) {
       if (initial) {
         try {
