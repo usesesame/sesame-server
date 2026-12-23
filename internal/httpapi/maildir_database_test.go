@@ -129,6 +129,7 @@ func mintOIDCAccessTokenForClient(t *testing.T, handler http.Handler, cookies []
 	reqID := loc.Query().Get("id")
 	approveBody, _ := json.Marshal(map[string]string{"requestId": reqID})
 	approveReq := httptest.NewRequest(http.MethodPost, "/v1/account/oidc/approve", bytes.NewReader(approveBody))
+	approveReq.RemoteAddr = prefsClientAddr(t)
 	approveReq.Header.Set("Origin", "https://account.example.invalid")
 	approveReq.Header.Set("Content-Type", "application/json")
 	approveReq.Header.Set("X-Sesame-CSRF", csrf)

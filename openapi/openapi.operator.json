@@ -6007,6 +6007,117 @@
         "x-sesame-registration-pattern": "/v1/mail/domains/{domainID}/verify"
       }
     },
+    "/v1/mail/key-backup": {
+      "get": {
+        "operationId": "getV1MailKeyBackup",
+        "summary": "GET mail get key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailGetKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
+      },
+      "put": {
+        "operationId": "putV1MailKeyBackup",
+        "summary": "PUT mail put key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailPutKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
+      },
+      "delete": {
+        "operationId": "deleteV1MailKeyBackup",
+        "summary": "DELETE mail remove key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailRemoveKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
+      }
+    },
     "/v1/mail/key-pins": {
       "get": {
         "operationId": "getV1MailKeyPins",
@@ -7455,5 +7566,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 186
+  "x-sesame-operation-count": 189
 }
