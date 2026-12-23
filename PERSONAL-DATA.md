@@ -53,7 +53,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 ## Sesame Mail
 
-The server stores only mail directory metadata, verified OpenPGP public keys and abuse counters. It never stores decrypted email bodies or private keys.
+The server stores only mail directory metadata, verified OpenPGP public keys, abuse counters and, when the person uses it, a backup of their private key that the browser locked with their passphrase. It never stores decrypted email bodies, an unlocked private key or the passphrase.
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
@@ -63,6 +63,7 @@ The server stores only mail directory metadata, verified OpenPGP public keys and
 | `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
 | `sesame_mail_preferences` | Whether remote images load and whether summary cards show, with a version number and update time | While the mailbox exists | Yes |
 | `sesame_mail_key_pins` | The saved recipient key list, encrypted and signed in the browser with the person's own OpenPGP key so the server cannot read it, with a version number and update time | While the mailbox exists | Yes |
+| `sesame_mail_key_backups` | The person's OpenPGP private key, locked in the browser with their Mail passphrase before it is sent, with the key's fingerprint, a version number and update time. The passphrase is never sent, so the server cannot open it | Until the person removes it or publishes a different key. The version number and update time stay while the mailbox exists | Yes |
 | `sesame_name_claims` | A keyed hash of each username, mailbox name and alias name on a Sesame domain and the day it was claimed, so a name is never given to another person. It holds no readable name and no account id | Always | No, so a deleted person's username or address is never reused |
 | `sesame_name_key_check` | One check value for the server's name key and when existing names were first recorded, with nothing about a person | Always | Not applicable |
 | `sesame_mail_outbound_events` | Counts and timestamps of outbound sends, bounces and complaints used for abuse tripwires, with no recipient addresses or email contents | 30 days | Yes |

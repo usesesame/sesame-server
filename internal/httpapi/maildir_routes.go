@@ -26,6 +26,7 @@ const (
 	maxMTAHookBodyBytes      = 64 * 1024
 	maxMailPreferencesBytes  = 1024
 	maxMailKeyPinsBodyBytes  = 2*pgpcheck.MaxSealedMessageBytes + 8*1024
+	maxMailKeyBackupBytes    = 2*pgpcheck.MaxSealedKeyBytes + 1024
 	maxMailUnsubscribeBytes  = 4 * 1024
 	mailUnsubscribePerHour   = 30
 )
@@ -41,6 +42,16 @@ type mailUnsubscribeRequest struct {
 type mailKeyPinsRequest struct {
 	Version *int64  `json:"version"`
 	Sealed  *string `json:"sealed"`
+}
+
+type mailKeyBackupRequest struct {
+	Version     *int64  `json:"version"`
+	Fingerprint *string `json:"fingerprint"`
+	Sealed      *string `json:"sealed"`
+}
+
+type mailKeyBackupRemoval struct {
+	Version *int64 `json:"version"`
 }
 
 type mailPreferencesRequest struct {
@@ -118,6 +129,9 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailAPI, "PUT /v1/mail/preferences", a.mailUpdatePreferences)
 	a.mailRoute(mux, mailAPI, "GET /v1/mail/key-pins", a.mailGetKeyPins)
 	a.mailRoute(mux, mailAPI, "PUT /v1/mail/key-pins", a.mailPutKeyPins)
+	a.mailRoute(mux, mailAPI, "GET /v1/mail/key-backup", a.mailGetKeyBackup)
+	a.mailRoute(mux, mailAPI, "PUT /v1/mail/key-backup", a.mailPutKeyBackup)
+	a.mailRoute(mux, mailAPI, "DELETE /v1/mail/key-backup", a.mailRemoveKeyBackup)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/aliases", a.mailClaimAlias)
 	a.mailRoute(mux, mailAPI, "DELETE /v1/mail/aliases/{aliasID}", a.mailDisableAlias)
 	a.mailRoute(mux, mailAPI, "POST /v1/mail/domains", a.mailClaimDomain)
@@ -206,6 +220,12 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusConflict, "mail_preferences_changed", "Mail settings changed in another window. Reload them and try again.")
 	case errors.Is(err, maildir.ErrKeyPinsChanged):
 		writeError(response, http.StatusConflict, "mail_key_pins_changed", "Saved keys changed on another device. Reload them and try again.")
+	case errors.Is(err, maildir.ErrKeyBackupChanged):
+		writeError(response, http.StatusConflict, "mail_key_backup_changed", "The key backup changed on another device. Reload it and try again.")
+	case errors.Is(err, maildir.ErrKeyBackupOtherKey):
+		writeError(response, http.StatusConflict, "mail_key_backup_other_key", "The backup is not for your current mail key.")
+	case errors.Is(err, maildir.ErrKeyBackupNotAccepted):
+		writeError(response, http.StatusBadRequest, "mail_key_backup_invalid", "The key backup is not locked with a passphrase as required.")
 	case errors.Is(err, maildir.ErrConflict):
 		writeError(response, http.StatusConflict, "mail_conflict", "That mail address or domain is already in use.")
 	case errors.Is(err, maildir.ErrNamesUnavailable):
@@ -420,6 +440,70 @@ func (a *api) mailPutKeyPins(response http.ResponseWriter, request *http.Request
 		return
 	}
 	writeJSON(response, http.StatusOK, pins)
+}
+
+func (a *api) mailGetKeyBackup(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-key-backup-read", 30, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	backup, err := a.config.MailDir.GetKeyBackup(request.Context(), accountID)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, backup)
+}
+
+func (a *api) mailPutKeyBackup(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-key-backup-write", 20, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	var input mailKeyBackupRequest
+	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "The key backup could not be read.", maxMailKeyBackupBytes) {
+		return
+	}
+	if input.Version == nil || input.Fingerprint == nil || input.Sealed == nil {
+		writeError(response, http.StatusBadRequest, "invalid_mail_request", "The key backup could not be read.")
+		return
+	}
+	backup, err := a.config.MailDir.PutKeyBackup(request.Context(), accountID, *input.Version, *input.Fingerprint, *input.Sealed)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, backup)
+}
+
+func (a *api) mailRemoveKeyBackup(response http.ResponseWriter, request *http.Request) {
+	if !a.allowRequest(response, request, "mail-key-backup-write", 20, time.Minute) {
+		return
+	}
+	accountID, ok := a.mailAccountIDForRequest(response, request)
+	if !ok {
+		return
+	}
+	var input mailKeyBackupRemoval
+	if !decodeJSONBodyLimited(response, request, &input, "invalid_mail_request", "The key backup could not be read.", 1024) {
+		return
+	}
+	if input.Version == nil {
+		writeError(response, http.StatusBadRequest, "invalid_mail_request", "The key backup could not be read.")
+		return
+	}
+	backup, err := a.config.MailDir.RemoveKeyBackup(request.Context(), accountID, *input.Version)
+	if err != nil {
+		writeMailDirError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, backup)
 }
 
 func (a *api) mailRegisterPGPKey(response http.ResponseWriter, request *http.Request) {

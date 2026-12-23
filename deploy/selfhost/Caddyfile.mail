@@ -46,7 +46,7 @@ https://api.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
   handle @accountSecurity {
     reverse_proxy mail-api:8787
   }
-  @allowed path /.well-known/openid-configuration /oauth/keys /oauth/authorize /oauth/authorize/callback /oauth/token /oauth/userinfo /oauth/end_session /oauth/revoke /v1/auth/* /v1/account/oidc/* /v1/product/status /v1/mail/mailbox /v1/mail/preferences /v1/mail/key-pins /v1/mail/pgp-key /v1/mail/aliases /v1/mail/aliases/* /.well-known/openpgpkey/*
+  @allowed path /.well-known/openid-configuration /oauth/keys /oauth/authorize /oauth/authorize/callback /oauth/token /oauth/userinfo /oauth/end_session /oauth/revoke /v1/auth/* /v1/account/oidc/* /v1/product/status /v1/mail/mailbox /v1/mail/preferences /v1/mail/key-pins /v1/mail/key-backup /v1/mail/pgp-key /v1/mail/aliases /v1/mail/aliases/* /.well-known/openpgpkey/*
   handle @allowed {
     reverse_proxy mail-api:8787
   }
