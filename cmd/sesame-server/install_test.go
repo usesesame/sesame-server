@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,6 +34,21 @@ func TestParseInstallArgs(t *testing.T) {
 			name: "caddy",
 			args: []string{"--profile", "caddy", "--host", "vault.example.com", "--version", "0.4.1", "--dir", "./sesame"},
 			want: InstallRequest{Profile: "caddy", Version: "0.4.1", Host: "vault.example.com", Directory: "./sesame"},
+		},
+		{
+			name: "caddy with mail",
+			args: []string{"--profile=caddy", "--host=vault.example.org", "--mail-domain=example.org", "--version=0.4.1", "--dir=./sesame"},
+			want: InstallRequest{Profile: "caddy", Host: "vault.example.org", MailDomain: "example.org", Version: "0.4.1", Directory: "./sesame"},
+		},
+		{
+			name:    "empty mail domain",
+			args:    []string{"--mail-domain="},
+			wantErr: "--mail-domain needs a value",
+		},
+		{
+			name:    "repeated mail domain",
+			args:    []string{"--mail-domain", "example.org", "--mail-domain=other.org"},
+			wantErr: "--mail-domain was given more than once",
 		},
 		{
 			name:     "tailscale with json",
@@ -201,7 +217,7 @@ func TestInstallHelpNamesTheExactCommand(t *testing.T) {
 	if code := run(context.Background(), []string{"install", "--help"}, env); code != exitOK {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "install --profile local|caddy|tailscale --version <tag> --dir <path> [--host <name>] [--json]") {
+	if !strings.Contains(stdout.String(), "install --profile local|caddy|tailscale --version <tag> --dir <path> [--host <name>] [--mail-domain <domain> [--mail-smtp-loopback] [--mail-auto-restart]] [--json]") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
@@ -521,4 +537,77 @@ func readInstallPlan(t *testing.T, target string) install.Plan {
 		t.Fatal(err)
 	}
 	return plan
+}
+
+func TestMailLoopbackFlag(t *testing.T) {
+	args := []string{"--profile=caddy", "--host=vault.example.org", "--mail-domain=example.org", "--version=0.4.1", "--dir=./sesame"}
+	for _, extra := range [][]string{{"--mail-smtp-loopback=false"}, {"--mail-smtp-loopback=0.0.0.0"}, {"--mail-smtp-loopback", "--mail-smtp-loopback"}} {
+		if _, _, err := parseInstallArgs(append(args, extra...)); err == nil {
+			t.Fatal("invalid SMTP option accepted")
+		}
+	}
+	request, _, err := parseInstallArgs(append(args, "--mail-smtp-loopback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Directory = filepath.Join(t.TempDir(), "preview")
+	if err := runInstall(context.Background(), Invocation{Install: request, Version: "0.4.1", Stdout: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(request.Directory, "compose.mail-accounts.yaml"))
+	if err != nil || !strings.Contains(string(data), "127.0.0.1:2525:2525") {
+		t.Fatal("missing SMTP binding")
+	}
+}
+
+func TestMailAutoRestart(t *testing.T) {
+	args := []string{"--profile=caddy", "--host=vault.example.org", "--version=0.4.1", "--dir=./sesame"}
+	const restart = "--mail-auto-restart"
+	const smtp = "--mail-smtp-loopback"
+	const domain = "--mail-domain=example.org"
+	for _, extra := range [][]string{{restart + "=false"}, {restart + "="}, {restart, restart}} {
+		if _, _, err := parseInstallArgs(append(args, extra...)); err == nil {
+			t.Fatal("invalid auto restart option accepted")
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		options  []string
+		policies int
+		receive  bool
+	}{
+		{"requires Mail", []string{restart}, 0, false},
+		{"default", []string{domain}, 0, false},
+		{"SMTP only", []string{domain, smtp}, 0, true},
+		{"restart only", []string{domain, restart}, 7, false},
+		{"both", []string{domain, smtp, restart}, 8, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, _, err := parseInstallArgs(append(args, tc.options...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Directory = filepath.Join(t.TempDir(), "install")
+			err = runInstall(context.Background(), Invocation{Install: request, Version: "0.4.1", Stdout: io.Discard})
+			if request.MailDomain == "" {
+				if err == nil || !strings.Contains(err.Error(), "--mail-domain") {
+					t.Fatalf("expected a missing Mail domain error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(request.Directory, "compose.mail-accounts.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "  mail-smtp:") != tc.receive {
+				t.Fatal("restart changed SMTP")
+			}
+			if got := strings.Count(string(data), "restart: unless-stopped"); got != tc.policies {
+				t.Fatalf("restart policies: got %d, want %d", got, tc.policies)
+			}
+		})
+	}
 }

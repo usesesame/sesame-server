@@ -201,6 +201,137 @@ Use `tailscale serve` and not `tailscale funnel`, and make sure the `--host` you
 
 The install command does not run the doctor below and does not validate the network.
 
+## Try Mail locally
+
+On Linux, two invited users can exchange messages and attachments on this computer. External delivery is off. Mail has separate storage. The Vault backup excludes Mail.
+
+Use a server build with `--mail-domain`, Node.js, Docker Compose and trusted checkouts of the server, Mail and the Sesame mail engine. Start in a new directory outside the checkouts. Set `SESAME_IMAGE_TAG` to the server image version and replace the example domain with one you control.
+
+To have Docker restart Mail services after an exit or Docker restart, add `--mail-auto-restart` when you install. Docker leaves manually stopped services alone. Setup, provisioning and migrations still run only on request. The option does not enable SMTP. Use the same options when restoring a backup.
+
+To receive messages from applications on this computer, add `--mail-smtp-loopback` to the install command. Leave it out to keep SMTP off. Use this option only on a trusted computer. Any local process can send messages to your mailboxes without a password.
+
+Choose an unused Compose project name. Keep the same name and source paths in every shell. A different folder alone does not give you separate storage.
+
+```sh
+export COMPOSE_PROJECT_NAME=sesame-preview
+export SESAME_MAIL_SOURCE=/absolute/path/to/sesame-mail
+export SESAME_SERVER_SOURCE=/absolute/path/to/sesame-server
+export SESAME_SERVER_COMMIT="$(git -C "$SESAME_SERVER_SOURCE" rev-parse HEAD)"
+export SESAME_MAIL_ENGINE_SOURCE=/absolute/path/to/sesame-mail-engine
+export SESAME_MAIL_ENGINE_IMAGE="sesame-mail-engine:$(git -C "$SESAME_MAIL_ENGINE_SOURCE" rev-parse HEAD)"
+docker build --tag "$SESAME_MAIL_ENGINE_IMAGE" "$SESAME_MAIL_ENGINE_SOURCE"
+sesame-server install --profile caddy --host vault.example.org --mail-domain example.org --version "$SESAME_IMAGE_TAG" --dir ./sesame-preview
+cd sesame-preview
+node "$SESAME_SERVER_SOURCE/scripts/init-mail.mjs" .
+```
+
+For Vault, follow the [Caddy steps](#guided-installation) in this same directory. Run `init-mail.mjs` once. Keep `.env.mail` private. The Mail backup includes the service keys. Use `config --quiet` because plain `config` prints keys.
+
+To set [external recipient limits](DEPLOYMENT.md#mail-sending-limits), export a pair before starting Mail. For example, `export SESAME_MAIL_NEW_FREE_LIMITS=5,20` sets five recipients in 60 minutes and twenty in 24 hours. Mail saves the limits after a successful start and includes them in encrypted backups. To change one tier or restore its default, set that pair and run `start-mail.mjs` again.
+
+Older installations need all four limit settings in `compose.mail-accounts.yaml` to support this option. If your installation or backup has those settings but predates saved limits, export your custom pairs once on the first start with this version.
+
+```sh
+mail_compose() {
+  docker compose -f compose.yaml -f compose.mail.yaml -f compose.mail-accounts.yaml "$@"
+}
+mail_compose config --quiet
+mail_compose build mail-web mail-account mail-api mail-migrate
+node "$SESAME_SERVER_SOURCE/scripts/start-mail.mjs"
+```
+
+Add the four names to this computer's hosts file. For example, use `127.0.0.1 mail.example.org mx1.example.org account.example.org api.example.org`. Check them before trusting `.env.mail/root.crt` in a separate test browser profile.
+
+```sh
+node "$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs" check-network
+```
+
+This preview has no public SMTP listener or outbound relay. Leave public MX records unchanged. Public delivery would need an inbound server reachable on port 25. Direct sending also needs outbound port 25 and matching reverse DNS. If the provider blocks outbound SMTP, you would need a relay. The Vault notification settings do not route Mail.
+
+Run this in a private terminal on the Docker host.
+
+```sh
+mail_compose exec -T mail-api /sesame-mailctl invite
+```
+
+Keep the reference on the first line. Give only the intended user the link on the second line. It works once and expires in 24 hours. Open it in the test browser to register, then sign in at `https://mail.example.org:8443`. Use a separate browser profile for each user.
+
+Both users need an encryption key to receive mail. Enter a passphrase when opening each mailbox and save the key download privately. If you skipped this, open Settings and choose Encryption. Send a message to the other user's address and choose Refresh in their inbox.
+
+Use `pending` to list references and expiry times in UTC. Replace `REFERENCE` to cancel an unused invitation or `USERNAME` to end all sessions for one account. The user can sign in again.
+
+```sh
+mail_compose exec -T mail-api /sesame-mailctl pending
+mail_compose exec -T mail-api /sesame-mailctl revoke REFERENCE
+mail_compose exec -T mail-api /sesame-mailctl sign-out USERNAME
+```
+
+### Receive mail from a local application
+
+If you installed with `--mail-smtp-loopback`, set the application's SMTP server to `127.0.0.1` and the port to `2525`. Turn off authentication and TLS for this local connection. Set the sending hostname to a full domain name such as `sender.example.net`. The path in the curl URL sets this name. Use fictional messages. The server accepts mail for local recipients with a working mailbox and key. It refuses to relay mail to other domains.
+
+Replace `river@example.org` with the address you registered. After the command succeeds, refresh the inbox. Mail checks these messages for spam. If a message you recognize lands in Junk, open it and choose **More actions** then **Not spam**.
+
+```sh
+printf 'From: robot@partner.test\r\nTo: river@example.org\r\nSubject: Build report\r\n\r\nThe build finished.\r\n' |
+  curl -q --silent --show-error --noproxy '*' --url smtp://127.0.0.1:2525/sender.example.net --mail-from robot@partner.test --mail-rcpt river@example.org --upload-file -
+```
+
+The Mail doctor checks the local SMTP greeting. Disabling Mail stops this listener. Use the same install options when restoring a backup.
+
+### Check automatic restarts
+
+Run the following command in the installation directory. With `--mail-auto-restart`, it checks that Docker still has the expected restart policy on each running Mail service.
+
+```sh
+node "$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs" doctor
+```
+
+If the policy changed, inspect it with `mail_compose ps` and `docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' CONTAINER`. After you confirm the container belongs to a long running Mail service in this installation, use `docker update --restart=unless-stopped CONTAINER` to restore the policy. Run the check again.
+
+Docker restarts a process that exits. A process that hangs can stay up. Keep monitoring the Mail routes. If a backup or upgrade was interrupted, check its state before starting Mail again.
+
+### Disable Mail
+
+Run this in the installation directory. Once setup has finished, it removes the Mail containers. During an unfinished first setup, it stops the containers and keeps them for retry. In both cases the volumes and keys stay in place and Vault keeps running.
+
+```sh
+node "$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs" disable
+```
+
+Keep the installation directory. To bring Mail back, use the same project name and run `start-mail.mjs` again. If you are finished testing, remove the four hosts entries and the test browser's trust in the Mail certificate authority.
+
+If first setup fails, Mail tries to stop its services. Run the disable command to check that they stopped. Keep the installation folder, including `.env.mail/first-start.json`, and retry with the same project and settings. If Docker created volumes before it created either database container, Mail checks that the volumes belong to the project and are unused and empty. If the check fails, keep the volumes and check the installation before restarting.
+
+If an interrupted start leaves `.env.mail/starting`, first confirm the command has stopped. Run `mail_compose --profile setup rm -s -f -v mail-setup mail-provision`. Remove any unfinished `.env.mail/certificate-*/root.crt` and its empty staging directory. Older installs may leave `.env.mail/starting/root.crt` instead. Remove that temporary file if present. Keep `.env.mail/root.crt`. Remove the empty lock directory with `rmdir .env.mail/starting` and retry.
+
+### Check and recover local Mail
+
+Run these commands in the installation directory. Use a separate [age recipient](#encrypted-backup-export) for Mail. Backup briefly stops Mail while it copies the accounts and messages. Vault keeps running.
+
+```sh
+ops="$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs"
+node "$ops" doctor
+node "$ops" backup /backup/mail-01 /etc/sesame/mail-recipients.txt
+```
+
+Keep the printed digest separately from the backup. Use the digest you saved for the chosen backup. Anyone with the public recipient can create a replacement. If backup fails, run `doctor` and restart Mail if needed. Use a new backup directory for each attempt.
+
+To recover, repeat the install command with the same domain and versions in a new directory. Export a different, unused `COMPOSE_PROJECT_NAME`. Stop the old Mail services if they share the host. Enter the new directory and skip `init-mail.mjs` and restore before starting any Mail service. Set `MAIL_DIGEST` to the saved digest.
+
+```sh
+node "$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs" restore /backup/mail-01 "$MAIL_DIGEST" /media/recovery/mail-identity.txt
+node "$SESAME_SERVER_SOURCE/scripts/start-mail.mjs"
+node "$SESAME_SERVER_SOURCE/scripts/mail-ops.mjs" doctor
+```
+
+Recovery needs temporary space for a copy of the encrypted databases. If it stops before completion, leave the original installation alone and retry in another empty project. An incomplete restore blocks startup.
+
+Trust the new `.env.mail/root.crt` in a fresh test profile. Users sign in again and unlock their own saved keys under Settings and Encryption. Unused invitations expire on restore.
+
+Before upgrading, keep the working images and take a backup. If the new engine fails before changing data, set `SESAME_MAIL_ENGINE_IMAGE` back to the working image and run `start-mail.mjs` again. If data changed, recover the backup with the previous versions.
+
 ## Diagnose an installation
 
 Release 0.5.0 and later include `doctor`, which inspects an installation offline and reports invalid settings, unexpected file types, missing instance files and permissions that are too broad. It does not start or change the service. To check an older release, use a 0.5.0 or later program as the candidate build and keep following your release's own guide for everything else.

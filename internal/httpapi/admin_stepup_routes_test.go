@@ -16,6 +16,7 @@ type adminMutatingRoute struct {
 }
 
 var adminMutatingRoutes = []adminMutatingRoute{
+	{http.MethodPost, "/v1/admin/system/mail-retry", true},
 	{http.MethodPost, "/v1/admin/auth/login", false},
 	{http.MethodPost, "/v1/admin/auth/logout", false},
 	{http.MethodPost, "/v1/admin/auth/step-up", false},

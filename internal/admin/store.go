@@ -992,3 +992,15 @@ func (s *Store) Audit(ctx context.Context, actor Account, all bool, filter Audit
 	}
 	return entries, total, rows.Err()
 }
+
+func (s *Store) RecordMailRetry(ctx context.Context, actor Account, ref, result, ipHash string) error {
+	if !Allowed(actor.Role, PermissionMailRetry) {
+		return errors.New("mail retry forbidden")
+	}
+	switch result {
+	case "requested", "scheduled", "refused", "busy", "unknown":
+	default:
+		return errors.New("invalid retry outcome")
+	}
+	return s.mutate(ctx, actor, "mail.retry", "mail-test", ref, ipHash, map[string]any{"result": result, "count": 1}, func(*sql.Tx) error { return nil })
+}

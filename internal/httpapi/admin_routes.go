@@ -778,12 +778,19 @@ func csvSafe(value string) string {
 }
 
 func (a *api) adminSystemHealth(response http.ResponseWriter, request *http.Request) {
-	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionSystemRead); !ok {
+	actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionSystemRead)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 	defer cancel()
-	writeJSON(response, http.StatusOK, a.config.OperationalSnapshot.Snapshot(ctx))
+	snapshot := a.config.OperationalSnapshot.Snapshot(ctx)
+	if snapshot.Mail != nil {
+		report := *snapshot.Mail
+		report.RetryAvailable = a.retryAvailable(actor, &report)
+		snapshot.Mail = &report
+	}
+	writeJSON(response, http.StatusOK, snapshot)
 }
 
 func (a *api) adminSystemConfig(response http.ResponseWriter, request *http.Request) {

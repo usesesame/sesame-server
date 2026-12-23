@@ -145,6 +145,33 @@ async function main(args) {
       inspectTarget({ profile: 'local', target, version, expected: expected.local })
     })
 
+    await check('Mail creates private per-service settings once and refuses incomplete setups', async () => {
+      const init = join(repositoryRoot, 'scripts', 'init-mail.mjs')
+      const target = join(work, 'mail')
+      const install = [...installArguments('caddy', guide.imageTag, target), '--mail-domain', 'example.org']
+      assert.equal(run(binary, install, environment).status, 0)
+      const create = () => start(process.execPath, [init, target], environment)
+      const results = await Promise.all([create(), create()])
+      assert.deepEqual(results.map(({ status }) => status).sort(), [0, 1])
+      for (const result of results) assert.equal(result.stdout, '')
+      const keys = join(target, '.env.mail')
+      const before = snapshotTree(keys)
+      assert.deepEqual(Object.keys(before.entries), ['api', 'database', 'engine', 'engine-db', 'migrate', 'provision'])
+      if (process.platform !== 'win32') {
+        assert.equal(before.mode, 0o700)
+        for (const file of Object.values(before.entries)) assert.equal(file.mode, 0o600)
+      }
+      assert.equal((await create()).status, 1)
+      assert.deepEqual(snapshotTree(keys), before)
+      rmSync(join(keys, 'api'))
+      const partial = snapshotTree(keys)
+      assert.equal((await create()).status, 1)
+      assert.deepEqual(snapshotTree(keys), partial)
+      const plain = join(work, guide.targets.caddy)
+      assert.equal(run(process.execPath, [init, plain], environment).status, 1)
+      assert.ok(!existsSync(join(plain, '.env.mail')))
+    })
+
     await check('a directory with spaces is accepted and quoted in human output', async () => {
       const parent = join(workRoot, 'human')
       mkdirSync(parent, { recursive: true, mode: 0o700 })

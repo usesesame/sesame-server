@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-const auth = vi.hoisted(() => ({ recoverWithCode: vi.fn() }))
+const auth = vi.hoisted(() => ({ getRegistrationStatus: vi.fn(), recoverWithCode: vi.fn() }))
 vi.mock('../src/lib/auth', () => auth)
 vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: '' }))
 
@@ -13,6 +13,7 @@ const recovered = { id: 'account-named', username: 'ada', emailVerified: false, 
 let assign: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  auth.getRegistrationStatus.mockReset().mockResolvedValue({ emailDeliveryAvailable: false })
   assign = vi.fn()
   vi.stubGlobal('location', { assign, search: '', pathname: '/recover', hash: '', origin: 'http://localhost', href: 'http://localhost/recover' })
 })
@@ -80,4 +81,13 @@ test('the form checks its own fields before anything is sent', async () => {
   await fill('ada', 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', 'a long new password', 'a different password')
   expect(screen.getByRole('alert').textContent).toContain('do not match')
   expect(auth.recoverWithCode).not.toHaveBeenCalled()
+})
+
+test.each([true, false])('the email reset link follows delivery availability %s', async (emailDeliveryAvailable) => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable })
+  render(RecoverPage, { onAuthenticated: vi.fn() })
+  await vi.waitFor(() => {
+    expect(auth.getRegistrationStatus).toHaveBeenCalled()
+    expect(Boolean(screen.queryByRole('link', { name: 'Reset by email' }))).toBe(emailDeliveryAvailable)
+  })
 })

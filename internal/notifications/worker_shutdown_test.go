@@ -30,7 +30,12 @@ func (o *stubOutbox) Poll(context.Context, int) ([]OutboxItem, error) {
 	return items, nil
 }
 
-func (o *stubOutbox) MarkDelivered(_ context.Context, id string) error {
+func (o *stubOutbox) RecoveryPending(context.Context, OutboxItem, string) (bool, error) {
+	return true, nil
+}
+
+func (o *stubOutbox) MarkDelivered(_ context.Context, item OutboxItem) error {
+	id := item.ID
 	o.mu.Lock()
 	o.marks = append(o.marks, "delivered:"+id)
 	o.mu.Unlock()
@@ -40,7 +45,8 @@ func (o *stubOutbox) MarkDelivered(_ context.Context, id string) error {
 	return nil
 }
 
-func (o *stubOutbox) MarkFailed(_ context.Context, id string, _ error) error {
+func (o *stubOutbox) MarkFailed(_ context.Context, item OutboxItem, _ error) error {
+	id := item.ID
 	o.mu.Lock()
 	o.marks = append(o.marks, "failed:"+id)
 	o.mu.Unlock()

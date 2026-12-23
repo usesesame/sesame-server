@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({
   confirmEmailChange: vi.fn(),
+  getRegistrationStatus: vi.fn(),
   confirmEmailVerification: vi.fn(),
   confirmPasswordRecovery: vi.fn(),
   requestPasswordRecovery: vi.fn(),
@@ -20,6 +21,7 @@ function apiFailure(message: string, code: string) {
 const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 beforeEach(() => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: true })
   window.history.replaceState({}, '', `/verify-email#token=${'t'.repeat(40)}`)
 })
 
@@ -170,15 +172,23 @@ test('says before an email change that it removes every passkey', () => {
 test('a forgotten password is reset by username or by email, and the code route is offered', async () => {
   auth.requestPasswordRecovery.mockResolvedValue(undefined)
   render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
-  expect(screen.getByRole('link', { name: 'Use it instead' }).getAttribute('href')).toBe('/recover')
-  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: ' Ada ' } })
+  expect((await screen.findByRole('link', { name: 'Use it instead' })).getAttribute('href')).toBe('/recover')
+  await fireEvent.input(await screen.findByLabelText('Username or email'), { target: { value: ' Ada ' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
   expect(await screen.findByText('If the account has a verified email, a reset link is on its way.')).toBeTruthy()
   expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ username: 'ada' })
   cleanup()
   render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
-  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'old@example.invalid' } })
+  await fireEvent.input(await screen.findByLabelText('Username or email'), { target: { value: 'old@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
   await screen.findByText('If the account has a verified email, a reset link is on its way.')
   expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ email: 'old@example.invalid' })
+})
+
+test('forgot password offers the saved code when email is disabled', async () => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: false })
+  render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
+  expect((await screen.findByRole('link', { name: 'Use your recovery code' })).getAttribute('href')).toBe('/recover')
+  expect(screen.queryByRole('button', { name: 'Send recovery link' })).toBeNull()
+  expect(auth.requestPasswordRecovery).not.toHaveBeenCalled()
 })

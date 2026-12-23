@@ -46,7 +46,7 @@ func (p operationalSnapshotProvider) Snapshot(ctx context.Context) OperationalSn
 		snapshot.Maintenance = p.config.Maintenance.Snapshot()
 	}
 	if p.config.mailTestEnabled() {
-		snapshot.Mail = readMailHealth(p.config.MailTestHealthFile, time.Now())
+		snapshot.Mail = p.config.readMailHealth(time.Now())
 	}
 	return snapshot
 }

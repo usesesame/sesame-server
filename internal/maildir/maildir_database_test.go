@@ -444,8 +444,8 @@ func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 			To:   []maildir.MTAHookAddress{{Address: "outside@partner.test"}},
 		},
 	})
-	if err != nil || freeExt.Action != "reject" {
-		t.Fatalf("free external outbound got %+v err=%v, want reject", freeExt, err)
+	if err != nil || freeExt.Action != "accept" {
+		t.Fatalf("verified free external recipient got %+v err=%v, want accept", freeExt, err)
 	}
 
 	spoofResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
@@ -484,7 +484,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 
-	recipients := make([]maildir.MTAHookAddress, 21)
+	recipients := make([]maildir.MTAHookAddress, 31)
 	for i := range recipients {
 		recipients[i] = maildir.MTAHookAddress{Address: fmt.Sprintf("ext%d@partner.test", i)}
 	}
@@ -494,7 +494,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 		Message:  &maildir.MTAHookMessage{Size: 1024, Headers: fromHeader(mb.PrimaryAddress)},
 	})
 	if err != nil || resp.Action != "reject" {
-		t.Fatalf("21-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
+		t.Fatalf("31-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
 	}
 
 	subsequent, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
@@ -830,7 +830,7 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 	}
 }
 
-func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
+func TestStaffResumeRestartsFeedbackButPreservesRecipientWindows(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
 	svc := newTestService(t, store, clock, newFakeDNS())
@@ -885,20 +885,21 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response := send(sender, 20); response.Action == "reject" {
-		t.Fatalf("20 recipients on a new mailbox were refused: %+v", response)
+	if response := send(sender, 30); response.Action == "reject" {
+		t.Fatalf("30 recipients on a new Plus mailbox were refused: %+v", response)
 	}
-	if response := send(sender, 1); response.Action != "reject" {
-		t.Fatalf("the 21st recipient in an hour was accepted: %+v", response)
+	if response := send(sender, 31); response.Action != "reject" {
+		t.Fatalf("an oversized burst was accepted: %+v", response)
 	}
 	clock.Advance(time.Minute)
 	resume(sender.ID)
 	clock.Advance(time.Minute)
-	if response := send(sender, 1); response.Action == "reject" {
-		t.Fatalf("sends from before the resume refused the next one: %+v", response)
+	if response := send(sender, 1); response.Action != "reject" {
+		t.Fatalf("a resume cleared the rolling window: %+v", response)
 	}
-	if response := send(sender, 20); response.Action != "reject" {
-		t.Fatalf("the hourly limit no longer applies after a resume: %+v", response)
+	clock.Advance(58 * time.Minute)
+	if response := send(sender, 1); response.Action != "accept" {
+		t.Fatalf("an expired hour still blocked sending: %+v", response)
 	}
 }
 
@@ -956,7 +957,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate burst: %v", err)
 	}
-	if resp, err := burstHook(svc, burst, 21); err != nil || resp.Action != "reject" {
+	if resp, err := burstHook(svc, burst, 31); err != nil || resp.Action != "reject" {
 		t.Fatalf("burst = %+v err=%v", resp, err)
 	}
 	if resp, err := burstHook(svc, burst, 1); err != nil || resp.Action != "reject" {
@@ -1005,7 +1006,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	want := []struct {
 		account, reason, limit string
 	}{
-		{burstID, "burst_rate_exceeded", "tried to send to more recipients than its limit of 20 an hour or 50 a day"},
+		{burstID, "burst_rate_exceeded", "tried to send to more recipients than its limit of 30 an hour or 150 a day"},
 		{complaintID, "complaint_threshold_exceeded", "reported 2 or more messages from your address as spam within 24 hours"},
 		{bounceID, "hard_bounce_threshold_exceeded", "5 or more messages from your address went to addresses that do not exist"},
 		{ratioID, "hard_bounce_threshold_exceeded", "At least 5% of the messages from your address"},
@@ -1041,7 +1042,7 @@ func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
-	if _, err := burstHook(svc, burst, 21); err == nil {
+	if _, err := burstHook(svc, burst, 31); err == nil {
 		t.Fatal("hook succeeded although the statement could not be queued")
 	}
 
@@ -1563,11 +1564,11 @@ func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
 		t.Fatalf("verify app password: %v", err)
 	}
 
-	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action == "reject" {
-		t.Fatalf("one recipient = %+v err=%v, want it allowed", resp, err)
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action != "reject" || resp.Response == nil || !strings.Contains(resp.Response.Message, "Verify your email") {
+		t.Fatalf("unverified Plus submission = %+v err=%v, want verification required", resp, err)
 	}
-	if resp, err := burstHook(svc, mb, 21); err != nil || resp.Action != "reject" {
-		t.Fatalf("burst = %+v err=%v, want it refused", resp, err)
+	if result, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: mb.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err != nil || !result.OutboundPaused {
+		t.Fatalf("complaint pause: %+v %v", result, err)
 	}
 	if len(recorder.pauses) != 1 || recorder.pauses[0].AccountID != accountID || recorder.pauses[0].Email != "" {
 		t.Fatalf("pause statements = %+v, want one with no address", recorder.pauses)

@@ -33,6 +33,7 @@ const (
 	PermissionLicencesWrite   Permission = "licences:write"
 	PermissionAdminsManage    Permission = "admins:manage"
 	PermissionAuditAll        Permission = "audit:all"
+	PermissionMailRetry       Permission = "mail:retry"
 	PermissionSystemRead      Permission = "system:read"
 	PermissionSupportManage   Permission = "support:manage"
 	PermissionSupportRead     Permission = "support:read"
@@ -70,8 +71,8 @@ func Allowed(role Role, permission Permission) bool {
 }
 
 func EffectivePermissions(role Role) []Permission {
-	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
-	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
+	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
+	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
 		if Allowed(role, permission) {
 			permissions = append(permissions, permission)
 		}

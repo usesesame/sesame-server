@@ -19,8 +19,9 @@ type Outbox interface {
 	Enqueue(ctx context.Context, message httpapi.AccountEmail) (string, error)
 	// Atomically leases due messages so concurrent workers cannot deliver the same row.
 	Poll(ctx context.Context, limit int) ([]OutboxItem, error)
-	MarkDelivered(ctx context.Context, id string) error
-	MarkFailed(ctx context.Context, id string, attemptErr error) error
+	RecoveryPending(ctx context.Context, item OutboxItem, action string) (bool, error)
+	MarkDelivered(ctx context.Context, item OutboxItem) error
+	MarkFailed(ctx context.Context, item OutboxItem, attemptErr error) error
 	PurgeDeliveredOlderThan(ctx context.Context, age time.Duration) (int64, error)
 	PurgeFailedOlderThan(ctx context.Context, age time.Duration) (int64, error)
 }
@@ -41,6 +42,7 @@ type OutboxItem struct {
 	Attempts        int
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	LeaseUntil      time.Time
 }
 
 type PostgresOutbox struct {
@@ -92,10 +94,16 @@ func (o *PostgresOutbox) OperationalSummary(ctx context.Context) (httpapi.Operat
 }
 
 func (o *PostgresOutbox) Enqueue(ctx context.Context, message httpapi.AccountEmail) (string, error) {
+	if message.Kind == "contact-code" {
+		return "", errors.New("contact confirmation needs a transaction")
+	}
 	return enqueueOutboxMessage(ctx, o.db, o.sealer, message)
 }
 
 func (o *PostgresOutbox) EnqueueTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) (string, error) {
+	if message.Kind == "contact-code" {
+		return o.enqueueContact(ctx, tx, message)
+	}
 	return enqueueOutboxMessage(ctx, tx, o.sealer, message)
 }
 
@@ -150,7 +158,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 				(status = 'pending' AND next_attempt_at <= now())
 				OR (status = 'processing' AND lease_until <= now())
 			  )
-			ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email') THEN 0 ELSE 1 END,
+			ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 ELSE 1 END,
 			         next_attempt_at ASC, created_at ASC
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
@@ -163,11 +171,11 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 			FROM candidates
 			WHERE message.id = candidates.id
 			RETURNING message.id, message.kind, message.to_email, message.action_url, message.subject, message.body,
-			          message.expires_at, message.attempts, message.created_at, message.updated_at, message.next_attempt_at
+			          message.expires_at, message.attempts, message.created_at, message.updated_at, message.next_attempt_at, message.lease_until
 		)
-		SELECT id, kind, to_email, action_url, subject, body, expires_at, attempts, created_at, updated_at
+		SELECT id, kind, to_email, action_url, subject, body, expires_at, attempts, created_at, updated_at, lease_until
 		FROM claimed
-		ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email') THEN 0 ELSE 1 END,
+		ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 ELSE 1 END,
 		         next_attempt_at ASC, created_at ASC`,
 		limit, o.leaseDuration.Seconds())
 	if err != nil {
@@ -178,7 +186,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	var items []OutboxItem
 	for rows.Next() {
 		var item OutboxItem
-		if err := rows.Scan(&item.ID, &item.Kind, &item.To, &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.To, &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt, &item.LeaseUntil); err != nil {
 			return nil, fmt.Errorf("scan email outbox row: %w", err)
 		}
 		items = append(items, item)
@@ -189,12 +197,12 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	return items, nil
 }
 
-func (o *PostgresOutbox) MarkDelivered(ctx context.Context, id string) error {
+func (o *PostgresOutbox) MarkDelivered(ctx context.Context, item OutboxItem) error {
 	res, err := o.db.ExecContext(ctx, `
 		UPDATE sesame_email_outbox
 		SET status = 'delivered', attempts = attempts + 1, error_message = NULL,
 		    lease_until = NULL, updated_at = now()
-		WHERE id = $1 AND status = 'processing'`, id)
+		WHERE id = $1 AND status = 'processing' AND lease_until = $2`, item.ID, item.LeaseUntil)
 	if err != nil {
 		return fmt.Errorf("mark outbox message delivered: %w", err)
 	}
@@ -206,7 +214,7 @@ func (o *PostgresOutbox) MarkDelivered(ctx context.Context, id string) error {
 	return nil
 }
 
-func (o *PostgresOutbox) MarkFailed(ctx context.Context, id string, attemptErr error) error {
+func (o *PostgresOutbox) MarkFailed(ctx context.Context, item OutboxItem, attemptErr error) error {
 	errorMessage := ""
 	if attemptErr != nil {
 		errorMessage = attemptErr.Error()
@@ -228,8 +236,8 @@ func (o *PostgresOutbox) MarkFailed(ctx context.Context, id string, attemptErr e
 		    ),
 		    lease_until = NULL,
 		    updated_at = now()
-		WHERE id = $1 AND status = 'processing'`,
-		id, errorMessage, o.maxAttempts, o.maxRetryInterval.Seconds())
+		WHERE id = $1 AND status = 'processing' AND lease_until = $5`,
+		item.ID, errorMessage, o.maxAttempts, o.maxRetryInterval.Seconds(), item.LeaseUntil)
 	if err != nil {
 		return fmt.Errorf("mark outbox message failed: %w", err)
 	}
