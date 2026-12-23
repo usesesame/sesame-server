@@ -49,6 +49,7 @@
   function expire() {
     window.clearTimeout(timer)
     confirmation = ''
+    release?.()
     release = undefined
     message = 'The confirmation expired.'
   }

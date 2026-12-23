@@ -525,8 +525,8 @@ func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := slices.IndexFunc(migrations, func(m migration) bool { return m.version == "0081_contact_delivery" })
-	if index <= 0 {
-		t.Fatal("contact delivery migration missing")
+	if index <= 0 || index+2 >= len(migrations) {
+		t.Fatal("contact delivery migrations missing")
 	}
 	if err := store.runMigrations(ctx, migrations[:index]); err != nil {
 		t.Fatal(err)
@@ -546,13 +546,61 @@ func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, insert, "", "late legacy message"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.db.ExecContext(ctx, `
+		INSERT INTO sesame_email_outbox(kind,to_email,action_url,expires_at,status,body)
+		VALUES ('contact-code','fixture@example.invalid','',now(),'delivered','late delivered message')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, insert, "sealed-before-barrier", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.runMigrations(ctx, migrations[:index+2]); err != nil {
+		t.Fatal(err)
+	}
+	const validated = `SELECT convalidated FROM pg_constraint WHERE conrelid='sesame_email_outbox'::regclass AND conname='sesame_contact_body_empty'`
+	var valid bool
+	if err := store.db.QueryRowContext(ctx, validated).Scan(&valid); err != nil || valid {
+		t.Fatal("expected a committed write barrier before history cleanup", err)
+	}
+	var remaining int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_email_outbox WHERE kind='contact-code' AND status='delivered' AND body<>''`).Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatal("the barrier transaction must leave delivered history for cleanup", err)
+	}
+	_, rejected := store.db.ExecContext(ctx, insert, "", "legacy message during upgrade")
+	var barrier *pgconn.PgError
+	if !errors.As(rejected, &barrier) || barrier.ConstraintName != "sesame_contact_body_empty" {
+		t.Fatal("the write barrier did not reject a legacy write before validation")
+	}
 	if _, err := store.db.ExecContext(ctx, insert, "sealed-fixture", ""); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := store.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
+	cleanup := migrations[index+2]
+	validationOnly := mustParseMigration(t, cleanup.version, "ALTER TABLE sesame_email_outbox VALIDATE CONSTRAINT sesame_contact_body_empty;")
+	var invalid *pgconn.PgError
+	if err := store.runMigrations(ctx, []migration{validationOnly}); !errors.As(err, &invalid) || invalid.ConstraintName != "sesame_contact_body_empty" || appliedCount(t, store, cleanup.version) != 0 {
+		t.Fatal("validation without cleanup should fail and leave the migration pending", err)
+	}
+	reader, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	if _, err := reader.ExecContext(ctx, `SELECT 1 FROM sesame_email_outbox LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	upgrade, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := store.runMigrations(upgrade, migrations[:index+3]); err != nil {
+		t.Fatal("outbox cleanup blocked by reader", err)
+	}
+	if err := reader.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRowContext(ctx, validated).Scan(&valid); err != nil || !valid {
+		t.Fatal("outbox constraint was not validated", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
 	var cleared, retired, delivered int
 	err = store.db.QueryRowContext(ctx, `
@@ -565,10 +613,10 @@ func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 		t.Error("expected the contact body constraint to reject a legacy write")
 	}
 	var protected int
-	if readErr := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_email_outbox WHERE kind='contact-code' AND status='pending' AND action_url='sealed-fixture' AND body=''`).Scan(&protected); readErr != nil || protected != 1 {
+	if readErr := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sesame_email_outbox WHERE kind='contact-code' AND status='pending' AND action_url IN ('sealed-before-barrier','sealed-fixture') AND body=''`).Scan(&protected); readErr != nil || protected != 2 {
 		t.Fatal("sealed message lost", readErr)
 	}
-	if err != nil || cleared != 5 || retired != 3 || delivered != 1 {
+	if err != nil || cleared != 6 || retired != 3 || delivered != 2 {
 		t.Fatal("upgrade did not retire pending confirmations and clear all old bodies")
 	}
 }

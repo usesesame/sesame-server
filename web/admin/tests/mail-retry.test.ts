@@ -66,6 +66,13 @@ test('refuses a preview for another environment or multiple deliveries', async (
   }
 })
 
+function expectReleasedOnce() {
+  expect(submit).toHaveBeenCalledTimes(2)
+  cleanup()
+  expect(submit).toHaveBeenCalledTimes(2)
+  expect(submit).toHaveBeenLastCalledWith(path, 'POST', { action: 'cancel', environment: 'mail-test', confirmation: proposal.confirmation })
+}
+
 test('expires the confirmation without submitting a retry', async () => {
   vi.useFakeTimers()
   submit.mockResolvedValueOnce(proposal)
@@ -76,7 +83,7 @@ test('expires the confirmation without submitting a retry', async () => {
   await vi.advanceTimersByTimeAsync(45000)
   expect(screen.getByText('The confirmation expired.')).toBeTruthy()
   expect(screen.queryByText('Retry now')).toBeNull()
-  expect(submit).toHaveBeenCalledTimes(1)
+  expectReleasedOnce()
 })
 
 test('time spent waiting for the preview counts toward expiry', async () => {
@@ -88,7 +95,7 @@ test('time spent waiting for the preview counts toward expiry', async () => {
   expect(screen.getByText('Retry now')).toBeTruthy()
   await vi.advanceTimersByTimeAsync(40000)
   expect(screen.queryByText('Retry now')).toBeNull()
-  expect(submit).toHaveBeenCalledTimes(1)
+  expectReleasedOnce()
 })
 
 test('an expired preview cannot be confirmed before a delayed timer runs', async () => {
@@ -99,8 +106,8 @@ test('an expired preview cannot be confirmed before a delayed timer runs', async
   await vi.advanceTimersByTimeAsync(0)
   vi.setSystemTime(Date.now() + 46000)
   await fireEvent.click(screen.getByText('Retry now'))
-  expect(submit).toHaveBeenCalledTimes(1)
   expect(screen.getByText('The confirmation expired.')).toBeTruthy()
+  expectReleasedOnce()
 })
 
 test('a preview that arrives after expiry never offers confirmation', async () => {
@@ -111,13 +118,18 @@ test('a preview that arrives after expiry never offers confirmation', async () =
   await vi.advanceTimersByTimeAsync(46000)
   expect(screen.queryByText('Retry now')).toBeNull()
   expect(screen.getByText('The confirmation expired.')).toBeTruthy()
-  expect(submit).toHaveBeenCalledTimes(1)
+  expectReleasedOnce()
 })
 
 test('closing a confirmation in flight does not send another request', async () => {
   submit.mockResolvedValueOnce(proposal).mockImplementationOnce(() => new Promise(() => {}))
-  await preview()
+  vi.useFakeTimers()
+  render(MailRetry, { available: true, sampledAt: new Date().toISOString() })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await vi.advanceTimersByTimeAsync(0)
   await fireEvent.click(screen.getByText('Retry now'))
+  await vi.advanceTimersByTimeAsync(46000)
+  expect(submit).toHaveBeenCalledTimes(2)
   cleanup()
   expect(submit).toHaveBeenCalledTimes(2)
   expect(submit).toHaveBeenLastCalledWith(path, 'POST', { action: 'confirm', environment: 'mail-test', confirmation: proposal.confirmation }, expect.objectContaining({ deadline: expect.any(Number) }))

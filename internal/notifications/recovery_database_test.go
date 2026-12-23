@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -237,5 +238,38 @@ func TestReclaimedDeliveryRejectsOldWorker(t *testing.T) {
 	}
 	if err := outbox.MarkDelivered(ctx, current); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestContactDeliveryUpgradeKeepsOtherMailMoving(t *testing.T) {
+	barrier, err := os.ReadFile("../accounts/migrations/0082_contact_body.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"pending", "processing"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			db := testdb.Open(t, accounts.Open).DB()
+			db.SetMaxOpenConns(1)
+			if _, err := db.ExecContext(ctx, `CREATE TEMP TABLE sesame_email_outbox
+				(LIKE sesame_email_outbox INCLUDING DEFAULTS INCLUDING INDEXES)`); err != nil {
+				t.Fatal(err)
+			}
+			outbox := NewPostgresOutbox(db, testActionURLSealer(t))
+			id := enqueueTestMessage(t, outbox, time.Now().Add(time.Hour))
+			if _, err := db.ExecContext(ctx, `
+				INSERT INTO pg_temp.sesame_email_outbox(kind,to_email,action_url,body,status,expires_at,lease_until)
+				VALUES ('contact-code','legacy@example.invalid','','legacy confirmation',$1,
+				  now() + CASE WHEN $1 = 'pending' THEN interval '1 hour' ELSE interval '-1 hour' END, now())`, state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, string(barrier)); err != nil {
+				t.Fatal(err)
+			}
+			items, err := outbox.Poll(ctx, 10)
+			if err != nil || len(items) != 1 || items[0].ID != id {
+				t.Fatal("expected only the unrelated verification during the upgrade", err)
+			}
+		})
 	}
 }
