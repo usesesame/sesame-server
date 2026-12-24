@@ -102,8 +102,9 @@
     quietPasskey = controller
     try {
       finishSignIn(await signInWithPasskey({ conditional: true, signal: controller.signal }))
-    } catch {
-      return
+    } catch (reason) {
+      if (controller.signal.aborted || !(reason instanceof ApiError) || reason.status !== 423) return
+      await showError(reason, reason.message)
     }
   }
 

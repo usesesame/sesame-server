@@ -18,6 +18,12 @@ export function withheldEnd(user: User, measure: Measure): string {
   return mailbox && !mailbox.outboundEnabled && mailbox.outboundPausedReason === `staff_${REASON_WITHHELD}` ? mailbox.outboundPausedUntil ?? '' : ''
 }
 
+export function extensionCount(count = 0): string {
+  if (count === 0) return 'Not extended'
+  if (count === 1) return 'Extended once'
+  return count === 2 ? 'Extended twice' : `Extended ${count} times`
+}
+
 export function minuteValue(time: number): string {
   const date = new Date(time)
   return new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)

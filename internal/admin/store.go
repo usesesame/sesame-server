@@ -507,9 +507,9 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	var user UserDetail
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at,
-			COALESCE(suspended_reason, ''), CASE WHEN suspended_reason = $2 THEN suspended_until END, created_at
+			COALESCE(suspended_reason, ''), CASE WHEN suspended_reason = $2 THEN suspended_until END, suspension_extensions, created_at
 		FROM sesame_accounts WHERE id = $1
-	`, id, ReasonWithheld).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.SuspendedUntil, &user.CreatedAt)
+	`, id, ReasonWithheld).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.SuspendedUntil, &user.SuspensionExtensions, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserDetail{}, ErrNotFound
 	}
@@ -519,9 +519,10 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	var mailbox UserMailbox
 	err = s.db.QueryRowContext(ctx, `
 		SELECT primary_address, outbound_enabled, COALESCE(outbound_paused_reason, ''),
-			CASE WHEN outbound_paused_reason = $2 THEN outbound_paused_until END
+			CASE WHEN outbound_paused_reason = $2 THEN outbound_paused_at END,
+			CASE WHEN outbound_paused_reason = $2 THEN outbound_paused_until END, outbound_pause_extensions
 		FROM sesame_mail_mailboxes WHERE account_id = $1
-	`, id, staffReasonPrefix+ReasonWithheld).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason, &mailbox.OutboundPausedUntil)
+	`, id, staffReasonPrefix+ReasonWithheld).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason, &mailbox.OutboundPausedAt, &mailbox.OutboundPausedUntil, &mailbox.OutboundPauseExtensions)
 	switch {
 	case err == nil:
 		user.Mailbox = &mailbox
@@ -681,14 +682,14 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 			return err
 		}
 		if !suspended {
-			return liftRestriction(ctx, tx, MeasureSuspension, accountID, current, detail, notice)
+			return liftRestriction(ctx, tx, MeasureSuspension, accountID, current, detail)
 		}
 		if reason == ReasonWithheld {
 			detail["endsAt"] = notice.Until.UTC().Format(time.RFC3339)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sesame_accounts
-			SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, suspended_until = $3, security_generation = security_generation + 1
+			SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, suspended_until = $3, suspension_extensions = 0, security_generation = security_generation + 1
 			WHERE id = $1
 		`, accountID, reason, restrictionUntil(reason, notice)); err != nil {
 			return err
@@ -700,8 +701,7 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 			return err
 		}
 		if notice.Send != nil && !(current.active && current.reason == reason) {
-			detail["statementEmailed"] = true
-			return notice.Send(tx, current.email)
+			return tellPerson(ctx, tx, accountID, detail, func() error { return notice.Send(tx, current.email) })
 		}
 		return nil
 	})

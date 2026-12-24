@@ -199,8 +199,6 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				if !okNotice {
 					return
 				}
-			} else {
-				notice = a.liftNotice(request, accountID, adminstore.MeasureSuspension)
 			}
 			if err := a.config.Admin.SetSuspendedWithNotice(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request), notice); err != nil {
 				adminStoreError(response, err)
@@ -228,8 +226,6 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				if !okNotice {
 					return
 				}
-			} else {
-				notice = a.liftNotice(request, accountID, adminstore.MeasureMailPause)
 			}
 			if err := a.config.Admin.SetMailOutboundPausedWithNotice(request.Context(), actor, accountID, enable, reason, a.adminIPHash(request), notice); err != nil {
 				adminStoreError(response, err)
@@ -315,7 +311,7 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		if input.EndsAt != nil {
 			until = *input.EndsAt
 		}
-		return a.withheldNotice(response, request, accountID, measure, until, withheldStartEmail)
+		return a.withheldNotice(response, request, accountID, measure, until)
 	}
 	if input.EndsAt != nil {
 		writeError(response, http.StatusBadRequest, "invalid_restriction_end", "Only a restriction whose reason is withheld takes an end.")

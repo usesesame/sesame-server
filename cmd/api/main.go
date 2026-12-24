@@ -219,6 +219,7 @@ func main() {
 		RegistrationMode:          env("SESAME_REGISTRATION_MODE", "invite"),
 		WebBaseURL:                webOrigin,
 		EmailSender:               emailSender,
+		LiftsEndedRestrictions:    backgroundJobsOn,
 		SupportNotifyEmail:        supportNotifyEmail,
 		RecentAuthDuration:        10 * time.Minute,
 		TrustedProxies:            trustedProxies,
@@ -647,12 +648,15 @@ func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duratio
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		lifted, failed, err := adminstore.LiftEndedRestrictions(ctx, db, time.Now().UTC(), tell)
+		lifted, failed, err := adminstore.LiftEndedRestrictions(ctx, db, time.Now().UTC())
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("Sesame API could not lift every ended restriction and will try again", "failed", failed, "error", err)
 		}
 		if lifted > 0 {
 			slog.Info("lifted ended restrictions", "count", lifted)
+		}
+		if _, unsent, err := adminstore.SendOwedEndNotices(ctx, db, tell); err != nil && ctx.Err() == nil {
+			slog.Warn("Sesame API could not tell everyone that a restriction ended and will try again", "failed", unsent, "error", err)
 		}
 		select {
 		case <-ctx.Done():

@@ -579,8 +579,8 @@ test.each([
 
 function withheldUser() {
   return user({
-    suspendedAt: '2026-08-02T00:00:00Z', suspendedReason: 'reason_withheld', suspendedUntil: localMinute(24).iso,
-    mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedUntil: localMinute(30).iso },
+    suspendedAt: '2026-08-02T00:00:00Z', suspendedReason: 'reason_withheld', suspendedUntil: localMinute(24).iso, suspensionExtensions: 2,
+    mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedAt: '2026-08-03T00:00:00Z', outboundPausedUntil: localMinute(30).iso },
   })
 }
 
@@ -601,6 +601,9 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
   expect(await screen.findByText('Reason withheld')).toBeTruthy()
   expect(screen.getByText('Paused by staff, Reason withheld')).toBeTruthy()
   expect(screen.getAllByText(/^Ends .+\d/)).toHaveLength(2)
+  expect(screen.getAllByText(/^Started Aug \d, 2026/)).toHaveLength(2)
+  expect(screen.getByText('Extended twice')).toBeTruthy()
+  expect(screen.getByText('Not extended')).toBeTruthy()
   for (const [name, path, tooEarly] of [['Extend suspension', 'suspend', 23], ['Extend mail pause', 'mail-outbound', 29]] as const) {
     await fireEvent.click(screen.getByRole('button', { name }))
     expect(screen.getByText(/It now ends .+\. The person will be told the new end\./)).toBeTruthy()
@@ -626,6 +629,9 @@ test('other staff see the end of a withheld restriction and no way to change it'
   await findUser()
   expect(await screen.findByText('Reason withheld')).toBeTruthy()
   expect(screen.getAllByText(/^Ends .+\d/)).toHaveLength(2)
+  expect(screen.getAllByText(/^Started Aug \d, 2026/)).toHaveLength(2)
+  expect(screen.getByText('Extended twice')).toBeTruthy()
+  expect(screen.getByText('Not extended')).toBeTruthy()
   for (const name of ['Unsuspend', 'Extend suspension', 'Resume outgoing mail', 'Extend mail pause']) {
     expect(screen.queryByRole('button', { name })).toBeNull()
   }

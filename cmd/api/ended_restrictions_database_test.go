@@ -62,7 +62,7 @@ func TestTheRestrictionJobLiftsAtStartRetriesAndLogsNoNames(t *testing.T) {
 		}()
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			var held bool
-			if err := store.DB().QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, id).Scan(&held); err != nil {
+			if err := store.DB().QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL OR EXISTS (SELECT 1 FROM sesame_owed_end_notices WHERE account_id = $1) FROM sesame_accounts WHERE id = $1`, id).Scan(&held); err != nil {
 				t.Fatal(err)
 			}
 			if !held {
@@ -74,13 +74,13 @@ func TestTheRestrictionJobLiftsAtStartRetriesAndLogsNoNames(t *testing.T) {
 	}
 	ended := httpapi.WithheldRestrictionEnded(nil, "https://account.example.invalid")
 	attempts := 0
-	run(20*time.Millisecond, func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) error {
+	run(20*time.Millisecond, func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) (bool, error) {
 		if attempts++; attempts < 3 {
-			return errors.New("fictional outage")
+			return false, errors.New("fictional outage")
 		}
 		return ended(ctx, tx, accountID, measure)
 	})
-	if attempts != 3 || strings.Count(log.String(), "could not lift every ended restriction") != 2 || !strings.Contains(log.String(), "count=1") {
+	if attempts != 3 || strings.Count(log.String(), "could not tell everyone that a restriction ended") != 2 || !strings.Contains(log.String(), "count=1") {
 		t.Fatalf("attempts %d, log %s", attempts, log.String())
 	}
 	if strings.Contains(log.String(), "ended-job") {

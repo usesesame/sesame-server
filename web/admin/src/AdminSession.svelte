@@ -12,7 +12,7 @@
   import SignUpInvites from './lib/SignUpInvites.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import EndField from './lib/EndField.svelte'
-  import { EXTEND_LIMIT, FIRST_LIMIT, REASON_WITHHELD, choosableReasons, endInRange, withheldEnd, type Measure } from './lib/withheld'
+  import { EXTEND_LIMIT, FIRST_LIMIT, REASON_WITHHELD, choosableReasons, endInRange, extensionCount, withheldEnd, type Measure } from './lib/withheld'
   import { desktopLabel } from './lib/projectNumbers'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
   import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
@@ -1580,8 +1580,8 @@
                 <ConfirmRow message={`Delete ${accountName(selectedUser)} permanently? This removes the account and cannot be undone.`} action="Delete permanently" busy={confirmBusy || busy} onConfirm={deleteUser} onCancel={cancelPending} />
               {/if}
             {/if}
-            {#if withheldEnd(selectedUser, 'suspend')}<div class="compact-row"><div><strong>Suspended</strong><small>{SUSPEND_REASON_LABELS[REASON_WITHHELD]}</small><small>Ends {date(withheldEnd(selectedUser, 'suspend'))}</small></div></div>{/if}
-            {#if selectedUser.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{selectedUser.mailbox.address}</small><small>{outboundState(selectedUser.mailbox.outboundEnabled, selectedUser.mailbox.outboundPausedReason)}</small>{#if withheldEnd(selectedUser, 'mail-outbound')}<small>Ends {date(withheldEnd(selectedUser, 'mail-outbound'))}</small>{/if}</div></div>{/if}
+            {#if withheldEnd(selectedUser, 'suspend')}<div class="compact-row"><div><strong>Suspended</strong><small>{SUSPEND_REASON_LABELS[REASON_WITHHELD]}</small><small>Started {date(selectedUser.suspendedAt ?? '')}</small><small>Ends {date(withheldEnd(selectedUser, 'suspend'))}</small><small>{extensionCount(selectedUser.suspensionExtensions)}</small></div></div>{/if}
+            {#if selectedUser.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{selectedUser.mailbox.address}</small><small>{outboundState(selectedUser.mailbox.outboundEnabled, selectedUser.mailbox.outboundPausedReason)}</small>{#if withheldEnd(selectedUser, 'mail-outbound')}<small>Started {date(selectedUser.mailbox.outboundPausedAt ?? '')}</small><small>Ends {date(withheldEnd(selectedUser, 'mail-outbound'))}</small><small>{extensionCount(selectedUser.mailbox.outboundPauseExtensions)}</small>{/if}</div></div>{/if}
             {#if canOwnerRelease}<div class="compact-row owner-release"><div><strong>Owner update ring</strong><small>Grants this verified beta account owner-channel updates as well as beta updates. It does not publish a release.</small></div><button onclick={publishToOwnerDevices}>Add to owner update ring</button></div>{/if}
             <h3>Sync licences</h3>
             {#if selectedUser.licences?.length}

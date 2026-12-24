@@ -592,6 +592,23 @@ If a stage fails, the failure is contained and recorded:
 - Deploying an older release than the recorded one is refused. Re-presenting
   the same release with changed bytes is refused. Artifact identity is
   immutable.
+- A release before migration 0085 never lifts a restriction whose reason is
+  withheld. After a rollback to one, run this read-only query at least once a
+  day and lift by hand every account it lists:
+
+  ```sql
+  SELECT id AS account_id, 'suspension' AS restriction, suspended_until AS ends_at
+  FROM sesame_accounts
+  WHERE suspended_reason = 'reason_withheld' AND suspended_until <= NOW() + INTERVAL '1 day'
+  UNION ALL
+  SELECT account_id, 'mail pause', outbound_paused_until
+  FROM sesame_mail_mailboxes
+  WHERE outbound_paused_reason = 'staff_reason_withheld' AND outbound_paused_until <= NOW() + INTERVAL '1 day'
+  ORDER BY ends_at;
+  ```
+
+  Lift each one at its end, not before. The older release sends no notice when
+  you do, so write to the person yourself.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other

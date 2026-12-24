@@ -44,12 +44,13 @@ type Config struct {
 	DeploymentProfile DeploymentProfile
 	AllowedOrigin     string
 	// The marketing site: it may read published metadata only, never act on a session.
-	PublicSiteOrigin string
-	SessionSecure    bool
-	SessionDomain    string
-	SessionDuration  time.Duration
-	Accounts         accounts.Store
-	Admin            *adminstore.Store
+	PublicSiteOrigin       string
+	SessionSecure          bool
+	SessionDomain          string
+	SessionDuration        time.Duration
+	Accounts               accounts.Store
+	LiftsEndedRestrictions bool
+	Admin                  *adminstore.Store
 	// Nil disables every /v1/sync route; the cloud_sync_available flag must also be on.
 	Sync            *syncsvc.Service
 	SyncOwnerPepper string

@@ -56,18 +56,17 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 			staffReason := staffReasonPrefix + reason
 			if err := affected(tx.ExecContext(ctx, `
 				UPDATE sesame_mail_mailboxes
-				SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW(), outbound_paused_until = $3, updated_at = NOW()
+				SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW(), outbound_paused_until = $3, outbound_pause_extensions = 0, updated_at = NOW()
 				WHERE account_id = $1
 			`, accountID, staffReason, restrictionUntil(reason, notice))); err != nil {
 				return err
 			}
 			if notice.Send != nil && !(current.active && current.stored == staffReason) {
-				detail["statementEmailed"] = true
-				return notice.Send(tx, current.email)
+				return tellPerson(ctx, tx, accountID, detail, func() error { return notice.Send(tx, current.email) })
 			}
 			return nil
 		}
-		return liftRestriction(ctx, tx, MeasureMailPause, accountID, current, detail, notice)
+		return liftRestriction(ctx, tx, MeasureMailPause, accountID, current, detail)
 	})
 }
 

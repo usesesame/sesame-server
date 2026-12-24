@@ -34,7 +34,9 @@ type withheldEnv struct {
 func newWithheldEnv(t *testing.T, account string, options ...func(*Config)) *withheldEnv {
 	t.Helper()
 	queued := &lateQueuedEmail{}
-	env := newSyncHostEnv(t, append([]func(*Config){func(config *Config) { config.EmailSender = queued }}, options...)...)
+	env := newSyncHostEnv(t, append([]func(*Config){func(config *Config) {
+		config.EmailSender, config.LiftsEndedRestrictions = queued, true
+	}}, options...)...)
 	queued.db = env.db
 	return withheldAccount(env, account)
 }
@@ -113,9 +115,21 @@ func (w *withheldEnv) reachEnd() {
 	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_paused_until = NOW() - INTERVAL '1 second' WHERE account_id = $1 AND outbound_paused_until IS NOT NULL`, w.account)
 }
 
-func (w *withheldEnv) lift(tell adminstore.RestrictionTeller) (int, int, error) {
+func (w *withheldEnv) lift() (int, int, error) {
 	w.t.Helper()
-	return adminstore.LiftEndedRestrictions(context.Background(), w.db, time.Now().UTC(), tell)
+	return adminstore.LiftEndedRestrictions(context.Background(), w.db, time.Now().UTC())
+}
+
+func (w *withheldEnv) tell(want int) {
+	w.t.Helper()
+	if sent, failed, err := adminstore.SendOwedEndNotices(context.Background(), w.db, w.teller()); sent != want || failed != 0 || err != nil {
+		w.t.Fatalf("owed notices = %d %d %v, want %d", sent, failed, err, want)
+	}
+}
+
+func (w *withheldEnv) audited(action, detail string) int {
+	w.t.Helper()
+	return w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND target_id = $2 AND action = $3 AND detail @> $4::jsonb`, w.account, action, detail)
 }
 
 func (w *withheldEnv) teller() adminstore.RestrictionTeller {
@@ -225,6 +239,9 @@ func TestThePersonIsToldWhenAWithheldRestrictionStartsIsExtendedAndEnds(t *testi
 			wants := []string{words[step], "ask for a review", "Sesame support at the link below", "Communications Regulatory Authority of the Republic of Lithuania (RRT)", "judicial redress before a competent court"}
 			if step < 2 {
 				end := until.Format("2 January 2006 at 15:04 UTC")
+				if step == 1 {
+					wants = append(wants, "started on "+time.Now().UTC().Format("2 January 2006 at "), "We can extend it more than once, and there is no fixed total limit.")
+				}
 				wants = append(wants, "ends by itself on "+end+".", "applies worldwide", "A person made this decision, and we can't give you the reason now. A reason is sometimes withheld for a security check, someone's safety or a legal duty.")
 				if !strings.HasSuffix(subject, "until "+end) {
 					t.Fatalf("subject = %q, want the end %s", subject, end)
@@ -253,12 +270,14 @@ func TestThePersonIsToldWhenAWithheldRestrictionStartsIsExtendedAndEnds(t *testi
 			}
 		}
 		w.must(w.owner, http.MethodDelete, path, nil)
+		w.tell(1)
 		early := told(2, time.Time{})
 		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
 		w.reachEnd()
-		if lifted, failed, err := w.lift(w.teller()); lifted != 1 || failed != 0 || err != nil {
+		if lifted, failed, err := w.lift(); lifted != 1 || failed != 0 || err != nil {
 			t.Fatalf("lift = %d %d %v", lifted, failed, err)
 		}
+		w.tell(1)
 		if onTime := told(2, time.Time{}); onTime != early {
 			t.Fatalf("an early end reads differently from a planned one:\n%s\n%s", early, onTime)
 		}
@@ -284,10 +303,10 @@ func TestSomeoneWhoGetsNoEmailTheyCanReadSeesTheWithheldNoticeAtSignIn(t *testin
 				t.Fatal(err)
 			}
 			w.exec(`UPDATE sesame_accounts SET email = NULL, username = $1, password_hash = $2 WHERE id = $1`, w.account, hash)
-			mailed := 1
+			mailed, emailed := 1, `{"statementEmailed":true}`
 			if !account.hasMailbox {
 				w.exec(`DELETE FROM sesame_mail_mailboxes WHERE account_id = $1`, w.account)
-				mailed = 0
+				mailed, emailed = 0, `{"statementEmailed":false}`
 			}
 			signIn := func(username, password string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -335,8 +354,14 @@ func TestSomeoneWhoGetsNoEmailTheyCanReadSeesTheWithheldNoticeAtSignIn(t *testin
 			reads(inHours(24 * 20))
 			strangerLearnsNothing()
 			w.exec(`UPDATE sesame_accounts SET suspended_until = NOW() - INTERVAL '1 second' WHERE id = $1`, w.account)
-			if lifted, _, err := w.lift(w.teller()); lifted != 1 || err != nil {
+			if lifted, _, err := w.lift(); lifted != 1 || err != nil {
 				t.Fatalf("lift = %d %v", lifted, err)
+			}
+			w.tell(1)
+			for _, action := range []string{"user.suspend", "user.suspend.extend", "user.unsuspend.notice"} {
+				if got := w.audited(action, emailed); got != 1 {
+					t.Fatalf("%d %s entries say %s, want 1", got, action, emailed)
+				}
 			}
 			if rec := signIn(w.account, word); rec.Code != http.StatusOK {
 				t.Fatalf("sign-in after the end = %d %s", rec.Code, rec.Body.String())
@@ -367,6 +392,13 @@ func TestAWithheldRestrictionIsRefusedWhenThePersonCannotBeTold(t *testing.T) {
 			}
 			w.exec(`UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, w.account)
 			w.must(w.owner, http.MethodDelete, "suspend", nil)
+			tell := WithheldRestrictionEnded(sender, "https://account.example.invalid")
+			if sent, failed, err := adminstore.SendOwedEndNotices(context.Background(), w.db, tell); sent != 1 || failed != 0 || err != nil {
+				t.Fatalf("owed notices = %d %d %v", sent, failed, err)
+			}
+			if none, claimed := w.audited("user.unsuspend.notice", `{"statementEmailed":false}`), w.audited("user.unsuspend.notice", `{"statementEmailed":true}`); none == 0 || claimed != 0 {
+				t.Fatal("the audit log claims an email that nobody could send")
+			}
 			notices, err := w.accounts.ListNotices(context.Background(), w.account)
 			if err != nil || len(notices) != 1 || !strings.Contains(notices[0].Subject, "no longer suspended") {
 				t.Fatalf("notices after a lift without email = %+v %v", notices, err)
@@ -385,7 +417,7 @@ func TestEndedWithheldRestrictionsLiftByThemselves(t *testing.T) {
 		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
 	}
 	held := w.state()
-	if lifted, failed, err := w.lift(w.teller()); lifted != 0 || failed != 0 || err != nil || w.state() != held {
+	if lifted, failed, err := w.lift(); lifted != 0 || failed != 0 || err != nil || w.state() != held {
 		t.Fatalf("a pass before the end = %d %d %v, state %q", lifted, failed, err, w.state())
 	}
 	w.reachEnd()
@@ -393,9 +425,13 @@ func TestEndedWithheldRestrictionsLiftByThemselves(t *testing.T) {
 	var group sync.WaitGroup
 	totals := make([]int, 4)
 	for i := range totals {
-		group.Go(func() { totals[i], _, _ = w.lift(w.teller()) })
+		group.Go(func() {
+			totals[i], _, _ = w.lift()
+			_, _, _ = adminstore.SendOwedEndNotices(context.Background(), w.db, w.teller())
+		})
 	}
 	group.Wait()
+	w.tell(0)
 	if sum := totals[0] + totals[1] + totals[2] + totals[3]; sum != 2 || w.state() != "open - open -" {
 		t.Fatalf("four passes at once lifted %v, state %q", totals, w.state())
 	}
@@ -427,7 +463,7 @@ func TestTheEndNeverLiftsALaterRestriction(t *testing.T) {
 	}
 	w.exec(`UPDATE sesame_accounts SET suspended_until = NOW() - INTERVAL '1 hour' WHERE id = $1`, w.account)
 	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_paused_until = NOW() - INTERVAL '1 hour' WHERE account_id = $1`, w.account)
-	if lifted, failed, err := w.lift(w.teller()); lifted != 0 || failed != 0 || err != nil {
+	if lifted, failed, err := w.lift(); lifted != 0 || failed != 0 || err != nil {
 		t.Fatalf("lift = %d %d %v", lifted, failed, err)
 	}
 	if got := strings.Fields(w.state()); got[0] != "abuse" || got[2] != "staff_abuse" {
@@ -453,7 +489,7 @@ func TestAnExtensionMadeWhileThePassRunsWins(t *testing.T) {
 		}
 		done := make(chan string, 1)
 		go func() {
-			lifted, failed, err := w.lift(w.teller())
+			lifted, failed, err := w.lift()
 			done <- fmt.Sprint(lifted, failed, err)
 		}()
 		waiting := 0
@@ -478,29 +514,134 @@ func TestAnExtensionMadeWhileThePassRunsWins(t *testing.T) {
 	}
 }
 
-func TestAFailedLiftIsRetriedAndDoesNotHoldUpOthers(t *testing.T) {
+func TestAStuckAccountIsRetriedAndDoesNotHoldUpOthers(t *testing.T) {
 	w := newWithheldEnv(t, "held-retry")
 	other := withheldAccount(w.syncHostEnv, "held-retry-other")
 	for _, env := range []*withheldEnv{w, other} {
 		env.must(env.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
 		env.reachEnd()
 	}
-	held, mails, audits := w.state(), len(w.outboxRows(w.email)), w.audits()
-	broken := func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) error {
-		if err := w.teller()(ctx, tx, accountID, measure); err != nil || accountID != w.account {
-			return err
-		}
-		return errors.New("fictional outage")
+	held, audits := w.state(), w.audits()
+	stuck, err := w.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	lifted, failed, err := w.lift(broken)
+	defer stuck.Rollback()
+	if _, err := stuck.ExecContext(context.Background(), `SELECT 1 FROM sesame_accounts WHERE id = $1 FOR UPDATE`, w.account); err != nil {
+		t.Fatal(err)
+	}
+	lifted, failed, err := w.lift()
 	if lifted != 1 || failed != 1 || err == nil || strings.Contains(err.Error(), "held-retry") {
 		t.Fatalf("lift = %d %d %v", lifted, failed, err)
 	}
-	if w.state() != held || len(w.outboxRows(w.email)) != mails || w.audits() != audits || !strings.HasPrefix(other.state(), "open") {
+	if w.state() != held || w.audits() != audits || !strings.HasPrefix(other.state(), "open") {
 		t.Fatalf("after a failed lift = %q, the other account = %q", w.state(), other.state())
 	}
-	if lifted, failed, err := w.lift(w.teller()); lifted != 1 || failed != 0 || err != nil || !strings.HasPrefix(w.state(), "open") {
+	if err := stuck.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if lifted, failed, err := w.lift(); lifted != 1 || failed != 0 || err != nil || !strings.HasPrefix(w.state(), "open") {
 		t.Fatalf("the next pass = %d %d %v, state %q", lifted, failed, err, w.state())
+	}
+}
+
+func TestTheEndWinsWhileTheOutboxStaysBroken(t *testing.T) {
+	w := newWithheldEnv(t, "held-outbox")
+	broken := WithheldRestrictionEnded(supportFailingEmail{}, "https://account.example.invalid")
+	halfway := func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) (bool, error) {
+		if _, err := w.teller()(ctx, tx, accountID, measure); err != nil {
+			return false, err
+		}
+		return false, errors.New("fictional outage")
+	}
+	for path, told := range map[string]string{"suspend": "user.unsuspend", "mail-outbound": "mail.outbound.resume"} {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.reachEnd()
+		mails := len(w.outboxRows(w.email))
+		if lifted, failed, err := w.lift(); lifted != 1 || failed != 0 || err != nil || w.state() != "open - open -" {
+			t.Fatalf("%s lift = %d %d %v, state %q", path, lifted, failed, err, w.state())
+		}
+		for pass, tell := range []adminstore.RestrictionTeller{broken, halfway, broken} {
+			sent, failed, err := adminstore.SendOwedEndNotices(context.Background(), w.db, tell)
+			if sent != 0 || failed != 1 || err == nil || strings.Contains(err.Error(), w.account) {
+				t.Fatalf("%s pass %d = %d %d %v", path, pass, sent, failed, err)
+			}
+			if w.state() != "open - open -" || len(w.outboxRows(w.email)) != mails || w.audited(told+".notice", `{}`) != 0 {
+				t.Fatalf("%s pass %d left state %q, or sent or recorded a notice", path, pass, w.state())
+			}
+		}
+		if got := w.audited(told, `{"endedOnTime":true,"noticeOwed":true}`); got != 1 {
+			t.Fatalf("%d entries say a notice is owed, want 1", got)
+		}
+		w.tell(1)
+		w.tell(0)
+		if got := len(w.outboxRows(w.email)) - mails; got != 1 || w.audited(told+".notice", `{"statementEmailed":true}`) != 1 {
+			t.Fatalf("%s sent %d emails once the outbox worked, want 1", path, got)
+		}
+	}
+}
+
+func TestAnOwedEndNoticeWaitsWhileTheSameRestrictionIsBack(t *testing.T) {
+	w := newWithheldEnv(t, "held-again")
+	for path := range withheldMeasures {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.must(w.owner, http.MethodDelete, path, nil)
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.tell(0)
+		if subject, _ := w.lastMail(); strings.Contains(subject, "no longer") {
+			t.Fatalf("a restricted person was told it is over: %s", subject)
+		}
+		w.must(w.owner, http.MethodDelete, path, nil)
+		w.tell(1)
+		w.tell(0)
+	}
+}
+
+func TestNothingWithheldIsSetWhereNothingWouldEndIt(t *testing.T) {
+	w := newWithheldEnv(t, "held-nojobs", func(config *Config) { config.LiftsEndedRestrictions = false })
+	for path := range withheldMeasures {
+		w.refused(w.owner, http.MethodPost, path, withheldUntil(inHours(24)), http.StatusServiceUnavailable, "background_jobs_off")
+	}
+	w.exec(`UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, w.account)
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_at = NOW(), outbound_paused_reason = 'staff_reason_withheld', outbound_paused_until = NOW() + INTERVAL '1 day' WHERE account_id = $1`, w.account)
+	for path := range withheldMeasures {
+		w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(72)}, http.StatusServiceUnavailable, "background_jobs_off")
+		w.must(w.owner, http.MethodDelete, path, nil)
+	}
+	w.must(w.support, http.MethodPost, "suspend", map[string]any{"reason": "abuse"})
+}
+
+func TestTheConsoleSeesWhenItStartedAndHowOftenItWasExtended(t *testing.T) {
+	w := newWithheldEnv(t, "held-count")
+	reads := func() (int, int, bool) {
+		t.Helper()
+		var answer struct{ User adminstore.UserDetail }
+		decodeBody(t, w.adminCall(w.support, time.Now().UTC(), http.MethodGet, "/v1/admin/users/"+w.account, nil), &answer)
+		started := answer.User.SuspendedAt != nil && answer.User.Mailbox.OutboundPausedAt != nil
+		return answer.User.SuspensionExtensions, answer.User.Mailbox.OutboundPauseExtensions, started
+	}
+	for round := range 2 {
+		for path := range withheldMeasures {
+			w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		}
+		for count := range 3 {
+			if suspensions, pauses, started := reads(); suspensions != count || pauses != count || !started {
+				t.Fatalf("round %d after %d extensions = %d %d, started %v", round, count, suspensions, pauses, started)
+			}
+			for path := range withheldMeasures {
+				w.must(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(48 + 24*count)})
+			}
+		}
+		for path := range withheldMeasures {
+			if round == 0 {
+				w.must(w.owner, http.MethodDelete, path, nil)
+			} else {
+				w.must(w.owner, http.MethodPost, path, map[string]any{"reason": "abuse"})
+			}
+		}
+		if suspensions, pauses, started := reads(); suspensions != 0 || pauses != 0 || started {
+			t.Fatalf("round %d left %d %d, started %v", round, suspensions, pauses, started)
+		}
 	}
 }
 

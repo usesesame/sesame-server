@@ -1252,14 +1252,21 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `POST /v1/admin/users/{accountID}/mail-outbound/extend` take `{endsAt}`, a
   later end at most 30 days from now, and answer `409 nothing_to_extend` when
   no such restriction is running.
-- The person is told when a `reason_withheld` restriction starts, is extended
-  and ends, each time in the same transaction as the change and its audit
-  entry. The text gives the end and the ways to contest it, and it is the same
-  whatever the cause. Without a transactional email sender, setting or
-  extending answers `503 email_unavailable`. The restriction lifts by itself
-  within about a minute of its end, and a failed lift is logged and tried again
-  every minute. An API process with `SESAME_BACKGROUND_JOBS=off` doesn't lift
-  anything.
+- The person is told when a `reason_withheld` restriction starts and is
+  extended, in the same transaction as the change and its audit entry. The text
+  gives the end and the ways to contest it, and it is the same whatever the
+  cause. An extension also names the start and says that there is no fixed total
+  limit. Without a transactional email sender, setting or extending answers
+  `503 email_unavailable`, and with `SESAME_BACKGROUND_JOBS=off` it answers
+  `503 background_jobs_off`, because nothing would lift the restriction.
+- A `reason_withheld` restriction lifts by itself within about a minute of its
+  end. Lifting, by itself or by hand, never waits for email. It records in the
+  same transaction that an end notice is owed, and the next pass sends that
+  notice once. A failed lift or notice is logged and tried again every minute.
+  The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit entry
+  marks the notice as sent.
+- `statementEmailed` in an audit entry is `true` when the notice was queued to
+  at least one address, and `false` when it was only stored in the account.
 - `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,
   where `outcome` is `action_taken`, `no_action` or `referred` and `summary`
   is 10 to 2,000 characters with no secret-shaped text. It requires
@@ -1282,10 +1289,11 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   in the same transaction as its audit entry. It answers `503` when the email
   outbox cannot take part in that transaction. It needs step-up and
   `users:manage`.
-- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedUntil?}`
-  when the account has a mailbox, and `suspendedUntil?` beside
-  `suspendedReason?`. Both ends are present only for `reason_withheld`. The
-  person's own mailbox answer and the engine's directory answer never carry a
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedAt?,outboundPausedUntil?,outboundPauseExtensions?}`
+  when the account has a mailbox, and `suspendedUntil?` and
+  `suspensionExtensions?` beside `suspendedReason?`. The start of a pause, both
+  ends and both counts are present only for `reason_withheld`, and a count is
+  left out until the first extension. The person's own mailbox answer and the engine's directory answer never carry a
   pause reason.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
