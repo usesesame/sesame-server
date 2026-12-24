@@ -21,6 +21,7 @@ async function start(smtp, limits) {
   compose('up', '-d', '--wait', '--wait-timeout', '120', 'mail-router', 'mail-engine-db')
   if (smtp) compose('stop', 'mail-smtp')
   compose('stop', 'mail-engine')
+  compose('up', '-d', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '120', 'mail-router')
   const staging = mkdtempSync('.env.mail/certificate-')
   try {
     const root = staging + '/root.crt'

@@ -839,7 +839,7 @@
         <h2 class="section-title" id="delete-title">Delete account</h2>
         <div class="rows">
           <div class="settings-row">
-            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p></div>
+            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p>{#if mail?.hasMailbox}<p class="row-meta">Mail is gone within a day. Backups expire later.</p>{/if}</div>
             {#if !deleteOpen}<button class="button button-danger-text button-sm" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>{/if}
             {#if deleteOpen}
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
