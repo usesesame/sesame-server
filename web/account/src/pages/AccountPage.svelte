@@ -846,7 +846,7 @@
                 {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>{/if}
                 <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
                 {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
-                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || !deletePassword}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
+                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || (passwordSet && !deletePassword)}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
               </form>
             {/if}
           </div>

@@ -424,8 +424,8 @@ original operation once.
 
 An email change, choosing a username, a new recovery code, the start of a
 passkey registration, passkey removal, desktop-link creation, synced vault
-deletion and setting a first password on an account that has a passkey need a
-confirmation instead, because a stolen
+deletion, deleting an account that has no password, and setting a first password
+on an account that has a passkey need a confirmation instead, because a stolen
 cookie from a fresh sign-in would otherwise be enough. Either reauthenticate
 route sets the confirmation on that session. It lasts five minutes and covers
 one of these changes, and the change uses it only after its own input checks,
@@ -499,7 +499,9 @@ refuses the sign-in instead of creating a session.
   returns `204`. `supportReplies` defaults to on for every account and can be
   switched off. Security mail cannot be switched off.
 - `POST /v1/account/delete` with `{password}` deletes the account. Requires
-  recent authentication and re-verifies the password. It answers
+  recent authentication and re-verifies the password. An account without a
+  password must confirm with its passkey first, and each confirmation works
+  once. Without one it answers `403 confirmation_required`. It answers
   `503 account_delete_unavailable` and changes nothing when the synced vault
   cannot be deleted. That includes a server that holds synced vaults while its
   `SESAME_SYNC_OWNER_PEPPER` is missing, too short or different from the value
@@ -620,8 +622,9 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the
-  linked account on the hosted service only. A username account gets its
+  `{billing,email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}`
+  for the linked account on the hosted service only. `billing` says whether the
+  account has a billing page to open. A username account gets its
   `username`, and its `email` is empty until the recovery email is confirmed.
   `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
   or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
@@ -859,10 +862,12 @@ No account, desktop or public route returns a report, including to its sender.
 
 `POST /v1/mail/mailbox` opens the caller's mailbox at its username on the
 primary Mail domain. It answers `201` with the new mailbox, or `200` with the
-mailbox the account already has, whatever name the body gives. Before the
-mailbox exists, the body may leave out `localPart` or give the username, and
-any other name answers `409 mailbox_name_mismatch`. An account without a
-username and without a mailbox answers `409 username_required`.
+mailbox the account already has, whatever name the body gives. This answer and
+`GET /v1/mail/mailbox` carry `billing`, which says whether the account has a
+billing page to open. Before the mailbox exists, the body may leave out
+`localPart` or give the username, and any other name answers
+`409 mailbox_name_mismatch`. An account without a username and without a mailbox
+answers `409 username_required`.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
 

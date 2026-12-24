@@ -467,6 +467,37 @@ test('delete account opens the typed confirmation and keeps the password and DEL
   expect(auth.deleteAccount).not.toHaveBeenCalled()
 })
 
+async function openPasskeyDelete(onSignedOut = vi.fn()) {
+  mockAccess(passkeyOnlyBootstrap())
+  render(AccountPage, { account, authState: authenticated, onSignedOut })
+  await screen.findByText('Beta access')
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+  await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
+  const submit = screen.getByRole('button', { name: 'Delete permanently' }) as HTMLButtonElement
+  expect(submit.disabled).toBe(true)
+  await fireEvent.input(screen.getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
+  expect(submit.disabled).toBe(false)
+  await fireEvent.submit(submit.closest('form') as HTMLFormElement)
+}
+
+test('an account with only a passkey deletes itself after the passkey check', async () => {
+  const onSignedOut = vi.fn()
+  passkey.confirmWithPasskey.mockResolvedValue(undefined)
+  auth.deleteAccount.mockResolvedValue(undefined)
+  await openPasskeyDelete(onSignedOut)
+  await vi.waitFor(() => expect(onSignedOut).toHaveBeenCalledTimes(1))
+  expect(auth.deleteAccount).toHaveBeenCalledWith('')
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+  expect(passkey.confirmWithPasskey.mock.invocationCallOrder[0]).toBeLessThan(auth.deleteAccount.mock.invocationCallOrder[0])
+})
+
+test('a cancelled passkey check deletes nothing and says why', async () => {
+  passkey.confirmWithPasskey.mockRejectedValue(new Error('The passkey check was cancelled.'))
+  await openPasskeyDelete()
+  expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
+  expect(auth.deleteAccount).not.toHaveBeenCalled()
+})
+
 test('activity rows read as sentences with the time beside them', async () => {
   mockAccess()
   auth.getAccountActivity.mockResolvedValue([

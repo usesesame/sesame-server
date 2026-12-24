@@ -421,7 +421,7 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "delete") {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -441,13 +441,19 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		writeLookupUnavailable(response, request, err)
 		return
 	}
-	matched, decided := checkPassword(response, request, passwordHash, input.Password)
-	if !decided {
-		return
-	}
-	if !matched {
-		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
-		return
+	if passwordHash == "" {
+		if !a.useSessionConfirmation(response, request, sessionTokenHash) {
+			return
+		}
+	} else {
+		matched, decided := checkPassword(response, request, passwordHash, input.Password)
+		if !decided {
+			return
+		}
+		if !matched {
+			writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
+			return
+		}
 	}
 	billingLock, release, err := a.lockBillingForDeletion(request.Context(), user.ID)
 	if err != nil {

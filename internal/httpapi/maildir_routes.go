@@ -268,6 +268,11 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 	}
 }
 
+type mailboxAnswer struct {
+	maildir.Mailbox
+	Billing bool `json:"billing"`
+}
+
 func (a *api) mailActivateMailbox(response http.ResponseWriter, request *http.Request) {
 	if !a.allowRequest(response, request, "mail-activate", 20, time.Minute) {
 		return
@@ -289,7 +294,7 @@ func (a *api) mailActivateMailbox(response http.ResponseWriter, request *http.Re
 	if created {
 		status = http.StatusCreated
 	}
-	writeJSON(response, status, mb)
+	writeJSON(response, status, mailboxAnswer{Mailbox: mb, Billing: a.billingAvailable()})
 }
 
 func (a *api) mailGetMailbox(response http.ResponseWriter, request *http.Request) {
@@ -305,7 +310,7 @@ func (a *api) mailGetMailbox(response http.ResponseWriter, request *http.Request
 		writeMailDirError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, mb)
+	writeJSON(response, http.StatusOK, mailboxAnswer{Mailbox: mb, Billing: a.billingAvailable()})
 }
 
 func (a *api) mailOneClickUnsubscribe(response http.ResponseWriter, request *http.Request) {

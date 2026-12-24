@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
@@ -93,6 +94,11 @@ func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler,
 		apply(&config)
 	}
 	handler := New(config)
+	t.Cleanup(func() {
+		if err := forgetClientRateLimits(store.DB(), config.AdminIPPepper, "192.0.2.1:1234"); err != nil {
+			t.Error(err)
+		}
+	})
 	return handler, store, provider, mailSvc
 }
 
@@ -590,5 +596,46 @@ func TestAMailboxOpensOnTheUsernameOverHTTP(t *testing.T) {
 	var mb maildir.Mailbox
 	if err := json.Unmarshal(rec.Body.Bytes(), &mb); err != nil || !strings.HasPrefix(mb.PrimaryAddress, "mail-named@") {
 		t.Fatalf("mailbox = %+v, %v", mb, err)
+	}
+}
+
+func TestTheMailboxSaysWhetherBillingIsOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		configure []func(*Config)
+		want      bool
+	}{
+		"off": {nil, false},
+		"on": {[]func(*Config){func(config *Config) {
+			config.Billing = billing.NewStore(config.Accounts.(*accounts.PostgresStore).DB(), "price_fictionalMonthly", "price_fictionalYearly")
+			config.Stripe = newFakeStripe(t).client(t)
+		}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, store, _, _ := newMailHTTPTestEnv(t, test.configure...)
+			accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailbilling"+name)
+			cleanupPrefsAccounts(t, store, accountID)
+			token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
+			if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = $2 WHERE id = $1`, accountID, "mail-billing-"+name); err != nil {
+				t.Fatal(err)
+			}
+			opened := postMailboxActivation(t, handler, token, `{}`)
+			request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+			request.RemoteAddr = prefsClientAddr(t)
+			request.Header.Set("Authorization", "Bearer "+token)
+			read := httptest.NewRecorder()
+			handler.ServeHTTP(read, request)
+			for answer, status := range map[*httptest.ResponseRecorder]int{opened: http.StatusCreated, read: http.StatusOK} {
+				var mailbox struct {
+					Billing        *bool  `json:"billing"`
+					PrimaryAddress string `json:"primaryAddress"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &mailbox); err != nil || answer.Code != status {
+					t.Fatalf("mailbox = %d %s", answer.Code, answer.Body.String())
+				}
+				if mailbox.Billing == nil || *mailbox.Billing != test.want || mailbox.PrimaryAddress != "mail-billing-"+name+"@mail.example.test" {
+					t.Fatalf("mailbox answer = %s, want billing %v", answer.Body.String(), test.want)
+				}
+			}
+		})
 	}
 }
