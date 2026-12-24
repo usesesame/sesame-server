@@ -445,6 +445,38 @@ test('a quiet passkey request that fails or is dismissed shows no error', async 
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('a suspended person who picks a passkey from autofill sees the notice', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  const statement = { id: 'n-2', kind: 'statement-of-reasons', subject: 'Your Sesame account is suspended until 26 December 2026 at 09:00 UTC', body: 'It ends by itself on 26 December 2026 at 09:00 UTC.', createdAt: '2026-12-24T10:00:00Z' }
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  const onAuthenticated = vi.fn()
+  render(AuthPage, { mode: 'login', onAuthenticated })
+  expect(await screen.findByText(statement.subject)).toBeTruthy()
+  expect(screen.getByText(statement.body)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'contact support' })).toBeTruthy()
+  expect(onAuthenticated).not.toHaveBeenCalled()
+  expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(1)
+})
+
+test('a suspended person whose notice is missing still learns of the suspension from autofill', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423 }))
+  render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
+  expect((await screen.findByRole('alert')).textContent).toContain('This Sesame account is suspended.')
+})
+
+test('a quiet passkey request refused for another reason shows no error', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('Too many tries.', { code: 'rate_limited', status: 429 }))
+  render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
+  await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalled())
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('pressing the passkey button stops the quiet request and asks openly', async () => {
   passkey.passkeysSupported.mockReturnValue(true)
   passkey.conditionalPasskeysAvailable.mockResolvedValue(true)

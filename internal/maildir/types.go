@@ -99,7 +99,7 @@ type Mailbox struct {
 	QuotaBytes           int64          `json:"quotaBytes"`
 	UsedBytes            int64          `json:"usedBytes"`
 	OutboundEnabled      bool           `json:"outboundEnabled"`
-	OutboundPausedReason string         `json:"outboundPausedReason,omitempty"`
+	OutboundPausedReason string         `json:"-"`
 	OutboundPausedAt     *time.Time     `json:"outboundPausedAt,omitempty"`
 	Aliases              []Alias        `json:"aliases"`
 	CustomDomains        []CustomDomain `json:"customDomains"`
@@ -147,20 +147,19 @@ type CreatedAppPassword struct {
 }
 
 type DirectoryRecord struct {
-	MailboxID            string     `json:"mailboxId"`
-	Subject              string     `json:"subject"`
-	PrimaryAddress       string     `json:"primaryAddress"`
-	MailShard            string     `json:"mailShard"`
-	PlanTier             string     `json:"planTier"`
-	Active               bool       `json:"active"`
-	Emails               []string   `json:"emails"`
-	QuotaBytes           int64      `json:"quotaBytes"`
-	UsedBytes            int64      `json:"usedBytes"`
-	PGPFingerprint       string     `json:"pgpFingerprint,omitempty"`
-	PGPPublicKeyArmor    string     `json:"pgpPublicKeyArmor,omitempty"`
-	PGPExpiresAt         *time.Time `json:"pgpExpiresAt,omitempty"`
-	OutboundEnabled      bool       `json:"outboundEnabled"`
-	OutboundPausedReason string     `json:"outboundPausedReason,omitempty"`
+	MailboxID         string     `json:"mailboxId"`
+	Subject           string     `json:"subject"`
+	PrimaryAddress    string     `json:"primaryAddress"`
+	MailShard         string     `json:"mailShard"`
+	PlanTier          string     `json:"planTier"`
+	Active            bool       `json:"active"`
+	Emails            []string   `json:"emails"`
+	QuotaBytes        int64      `json:"quotaBytes"`
+	UsedBytes         int64      `json:"usedBytes"`
+	PGPFingerprint    string     `json:"pgpFingerprint,omitempty"`
+	PGPPublicKeyArmor string     `json:"pgpPublicKeyArmor,omitempty"`
+	PGPExpiresAt      *time.Time `json:"pgpExpiresAt,omitempty"`
+	OutboundEnabled   bool       `json:"outboundEnabled"`
 }
 
 type MTAHookRequest struct {

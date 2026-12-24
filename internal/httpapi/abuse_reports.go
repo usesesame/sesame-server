@@ -214,10 +214,10 @@ var statementGrounds = map[string]string{
 	"person_asked":     "Ground: account holder request. This restriction was applied at your request.",
 }
 
-func statementOfReasonsEmail(to, measure, reason, source, details, webBaseURL string) AccountEmail {
+func statementOfReasonsEmail(to string, measure adminstore.Measure, reason, source, details, webBaseURL string) AccountEmail {
 	subject := "Statement of reasons: your Sesame account was suspended"
 	measureParagraph := "We have suspended your Sesame account and ended its active website sessions. This restriction applies worldwide and lasts until we review your account and lift it."
-	if measure == "mail_outbound_pause" {
+	if measure == adminstore.MeasureMailPause {
 		subject = "Statement of reasons: outgoing mail was paused on your Sesame account"
 		measureParagraph = "We have paused outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide and lasts until we review your account and lift it."
 	}

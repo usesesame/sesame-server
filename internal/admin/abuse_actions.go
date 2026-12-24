@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 var (
@@ -13,8 +14,6 @@ var (
 	ErrReportNotHeld           = errors.New("abuse report is not held")
 )
 
-var MailOutboundPauseReasons = map[string]bool{"abuse": true, "account_takeover": true, "legal_order": true, "person_asked": true}
-
 var WarningReasons = map[string]bool{"spam": true, "phishing": true, "malware": true, "harassment": true, "terms": true}
 
 var AbuseDecisionOutcomes = map[string]bool{"action_taken": true, "no_action": true, "referred": true}
@@ -22,6 +21,7 @@ var AbuseDecisionOutcomes = map[string]bool{"action_taken": true, "no_action": t
 type RestrictionNotice struct {
 	Source     string
 	HasDetails bool
+	Until      time.Time
 	Send       func(tx *sql.Tx, email string) error
 }
 
@@ -42,43 +42,32 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 		detail["statementEmailed"] = false
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		var currentlyEnabled bool
-		var previous, email string
-		err := tx.QueryRowContext(ctx, `
-			SELECT m.outbound_enabled, COALESCE(m.outbound_paused_reason, ''), COALESCE(a.email, '')
-			FROM sesame_mail_mailboxes m
-			JOIN sesame_accounts a ON a.id = m.account_id
-			WHERE m.account_id = $1
-			FOR UPDATE OF m
-		`, accountID).Scan(&currentlyEnabled, &previous, &email)
-		if err == sql.ErrNoRows {
-			return ErrNotFound
-		}
+		current, err := lockRestriction(ctx, tx, MeasureMailPause, accountID)
 		if err != nil {
 			return err
 		}
-		detail["previous_reason"] = previous
+		if err := checkRestrictionChange(actor, current, reason, notice, time.Now().UTC()); err != nil {
+			return err
+		}
+		detail["previous_reason"] = current.stored
 		if paused {
-			staffReason := "staff_" + reason
-			alreadyPausedSameReason := !currentlyEnabled && previous == staffReason
+			if reason == ReasonWithheld {
+				detail["endsAt"] = notice.Until.UTC().Format(time.RFC3339)
+			}
+			staffReason := staffReasonPrefix + reason
 			if err := affected(tx.ExecContext(ctx, `
 				UPDATE sesame_mail_mailboxes
-				SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW(), updated_at = NOW()
+				SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW(), outbound_paused_until = $3, outbound_pause_extensions = 0, updated_at = NOW()
 				WHERE account_id = $1
-			`, accountID, staffReason)); err != nil {
+			`, accountID, staffReason, restrictionUntil(reason, notice))); err != nil {
 				return err
 			}
-			if notice.Send != nil && !alreadyPausedSameReason {
-				detail["statementEmailed"] = true
-				return notice.Send(tx, email)
+			if notice.Send != nil && !(current.active && current.stored == staffReason) {
+				return tellPerson(ctx, tx, accountID, detail, func() error { return notice.Send(tx, current.email) })
 			}
 			return nil
 		}
-		return affected(tx.ExecContext(ctx, `
-			UPDATE sesame_mail_mailboxes
-			SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL, outbound_resumed_at = NOW(), updated_at = NOW()
-			WHERE account_id = $1
-		`, accountID))
+		return liftRestriction(ctx, tx, MeasureMailPause, accountID, current, detail)
 	})
 }
 

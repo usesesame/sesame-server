@@ -119,19 +119,19 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 		return DirectoryRecord{}, ErrEmailUnverified
 	}
 	var rec DirectoryRecord
-	var fp, armor, pausedReason sql.NullString
+	var fp, armor sql.NullString
 	var pgpExpires sql.NullTime
 	err = s.db.QueryRowContext(ctx, `
 		SELECT
 			id, oidc_sub, primary_address, mail_shard,
 			used_bytes, pgp_fingerprint, pgp_public_key_armor, pgp_expires_at,
-			outbound_enabled, outbound_paused_reason
+			outbound_enabled
 		FROM sesame_mail_mailboxes
 		WHERE account_id = $1
 	`, accountID).Scan(
 		&rec.MailboxID, &rec.Subject, &rec.PrimaryAddress, &rec.MailShard,
 		&rec.UsedBytes, &fp, &armor, &pgpExpires,
-		&rec.OutboundEnabled, &pausedReason,
+		&rec.OutboundEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirectoryRecord{}, ErrNotFound
@@ -142,9 +142,6 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	rec.Active = true
 	rec.PlanTier = planTierString(state.PaidMail)
 	rec.QuotaBytes = s.quotaForPlan(state.PaidMail)
-	if pausedReason.Valid {
-		rec.OutboundPausedReason = pausedReason.String
-	}
 	if fp.Valid && armor.Valid && (!pgpExpires.Valid || pgpExpires.Time.After(now)) {
 		rec.PGPFingerprint = fp.String
 		rec.PGPPublicKeyArmor = armor.String
