@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { listPackages, raceParts, racePartArguments } from './race-part.mjs'
@@ -279,7 +280,7 @@ test('the required server check passes only when every server part passed', () =
   const part = jobBlock(workflow, 'server-part')
   assert.match(part, /\n {6}fail-fast: false\n/)
   assert.match(part, /\n {6}- run: \$\{\{ matrix\.command \}\}\n/)
-  assert.match(part, /\n {4}services:\n {6}postgres:\n/, 'every part needs its own database')
+  assert.match(part, /\n {4}services:\n {6}postgres:\n/, 'every part that uses the database needs its own')
   assert.equal(part.match(/^ {10}- part: /gm).length, serverParts.length, 'every part must name one command line')
   assert.doesNotMatch(part, /continue-on-error|^ {4}if:|^ {6}(?:- | {2})if:/m, 'no part may be skipped or allowed to fail')
   const required = jobBlock(workflow, 'server').trimEnd()
@@ -310,6 +311,20 @@ test('the race parts together run every package once with the flags of the whole
   assert.throws(() => racePartArguments(race, packages, undefined), /Name one race part/)
   assert.throws(() => racePartArguments(race, ['example.invalid/cmd/api'], 'httpapi'), /holds no packages/)
   assert.throws(() => racePartArguments('node ./scripts/run-go.mjs test ./internal/httpapi', packages, 'other'), /must run node and end with/)
+})
+
+test('a race part ends with the exit status of the Go tests', { skip: process.platform === 'win32' }, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'sesame-race-part-'))
+  try {
+    writeFileSync(join(directory, 'go'), '#!/bin/sh\nif [ "$1" = list ]; then echo example.invalid/internal/httpapi; exit 0; fi\nexit "$STUB_GO_STATUS"\n', { mode: 0o755 })
+    for (const status of [0, 7]) {
+      const environment = { ...process.env, GOCACHE: join(directory, 'cache'), PATH: `${directory}${delimiter}${process.env.PATH}`, STUB_GO_STATUS: String(status) }
+      const result = spawnSync(process.execPath, [join(root, 'scripts', 'race-part.mjs'), 'httpapi'], { env: environment, encoding: 'utf8' })
+      assert.equal(result.status, status, result.stderr)
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('the hosted checks have their own database, fetch the tags they need and cannot skip', () => {
