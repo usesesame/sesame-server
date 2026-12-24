@@ -16,7 +16,7 @@ import {
 } from './selfhost-client.mjs'
 import { containerLogs, docker, dockerAllowFailure, mustRun, waitUntil } from './selfhost-docker.mjs'
 import { repositoryRoot, replaceOnce } from './selfhost-doc.mjs'
-import { startOnFreePort } from './selfhost-proxy-port.mjs'
+import { caddyOnLoopback, nginxOnLoopback } from './selfhost-proxy-loopback.mjs'
 import { redactSensitiveLog } from './selfhost-recovery.mjs'
 
 const imageRepository = 'ghcr.io/usesesame/sesame-server-selfhost'
@@ -128,13 +128,15 @@ function makeCertificate() {
 
 function startProxy() {
   if (options.proxy === 'caddy') {
+    const file = join(workDir, 'Caddyfile')
+    writeFileSync(file, caddyOnLoopback(readFileSync(join(deployDirectory, 'Caddyfile'), 'utf8')))
     docker(['run', '--detach', '--name', proxyContainer, '--network', 'host', '--env', 'SESAME_HOST=localhost',
-      '--volume', `${join(deployDirectory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, proxyImages.caddy])
+      '--volume', `${file}:/etc/caddy/Caddyfile:ro`, proxyImages.caddy])
     return
   }
   if (options.proxy === 'nginx') {
     const certs = makeCertificate()
-    let config = readFileSync(join(deployDirectory, 'nginx.conf'), 'utf8')
+    let config = nginxOnLoopback(readFileSync(join(deployDirectory, 'nginx.conf'), 'utf8'))
     config = replaceOnce(config, 'ssl_certificate /etc/letsencrypt/live/sesame.example.net/fullchain.pem;', 'ssl_certificate /certs/cert.pem;', 'the certificate path')
     config = replaceOnce(config, 'ssl_certificate_key /etc/letsencrypt/live/sesame.example.net/privkey.pem;', 'ssl_certificate_key /certs/key.pem;', 'the key path')
     assert.equal(config.split('server_name sesame.example.net;').length - 1, 2)
@@ -192,14 +194,7 @@ async function main() {
   const trusted = options.proxy === 'traefik' ? traefikNetwork : composeNetwork
 
   await check(`${options.proxy} starts in front of an empty port`, async () => {
-    if (options.proxy === 'traefik') return startProxy()
-    await startOnFreePort({
-      port: options.httpsPort,
-      start: startProxy,
-      remove: () => docker(['rm', '--force', proxyContainer]),
-      isRunning: () => docker(['inspect', '--format', '{{.State.Running}}', proxyContainer]).stdout.trim() === 'true',
-      logs: () => containerLogs(proxyContainer),
-    })
+    startProxy()
   })
 
   await check('the server starts from the compose file in the repository', async () => {
