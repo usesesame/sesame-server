@@ -21,6 +21,7 @@ var AbuseDecisionOutcomes = map[string]bool{"action_taken": true, "no_action": t
 type RestrictionNotice struct {
 	Source     string
 	HasDetails bool
+	StoredOnly bool
 	Until      time.Time
 	Send       func(tx *sql.Tx, email string) error
 }
@@ -63,7 +64,7 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 				return err
 			}
 			if notice.Send != nil && !(current.active && current.stored == staffReason) {
-				return tellPerson(ctx, tx, accountID, detail, func() error { return notice.Send(tx, current.email) })
+				return tellPerson(ctx, tx, accountID, detail, notice.StoredOnly, func() error { return notice.Send(tx, current.email) })
 			}
 			return nil
 		}

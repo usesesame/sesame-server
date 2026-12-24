@@ -326,11 +326,9 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 	notice := adminstore.RestrictionNotice{
 		Source:     source,
 		HasDetails: details != "",
+		StoredOnly: a.config.EmailSender == nil,
 	}
-	if a.config.EmailSender == nil {
-		return notice, true
-	}
-	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+	sender, transactional := a.restrictionSender()
 	if !transactional {
 		writeError(response, http.StatusServiceUnavailable, "email_unavailable", "Email is not configured.")
 		return adminstore.RestrictionNotice{}, false

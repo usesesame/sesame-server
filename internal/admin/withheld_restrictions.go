@@ -118,6 +118,11 @@ var restrictionQueries = map[Measure]restrictionSQL{
 
 func lockRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID string) (restriction, error) {
 	var current restriction
+	if measure == MeasureMailPause {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM sesame_accounts WHERE id = $1 FOR KEY SHARE`, accountID); err != nil {
+			return restriction{}, err
+		}
+	}
 	err := tx.QueryRowContext(ctx, restrictionQueries[measure].lock, accountID).Scan(&current.active, &current.stored, &current.started, &current.until, &current.extensions, &current.email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return restriction{}, ErrNotFound
@@ -169,9 +174,12 @@ func liftRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID
 	return err
 }
 
-func tellPerson(ctx context.Context, tx *sql.Tx, accountID string, detail map[string]any, send func() error) error {
+func tellPerson(ctx context.Context, tx *sql.Tx, accountID string, detail map[string]any, storedOnly bool, send func() error) error {
 	if err := send(); err != nil {
 		return err
+	}
+	if storedOnly {
+		return nil
 	}
 	addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
 	detail["statementEmailed"] = len(addresses) > 0
@@ -210,7 +218,7 @@ func (s *Store) ExtendWithheldRestriction(ctx context.Context, actor Account, ac
 		if err := affected(tx.ExecContext(ctx, queries.extend, accountID, extension.Until.UTC())); err != nil {
 			return err
 		}
-		return tellPerson(ctx, tx, accountID, detail, func() error { return extension.Send(tx, current.started.Time) })
+		return tellPerson(ctx, tx, accountID, detail, false, func() error { return extension.Send(tx, current.started.Time) })
 	})
 }
 

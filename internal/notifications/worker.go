@@ -128,6 +128,7 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 	if err != nil {
 		return fmt.Errorf("open action URL: %w", err)
 	}
+	var recovery RecoveryState
 	if item.Kind == "contact-code" || item.Kind == "recover-password" {
 		if actionURL == "" {
 			return errors.New("missing recovery payload")
@@ -135,11 +136,11 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 		if item.Kind == "contact-code" {
 			item.Body, actionURL = actionURL, ""
 		}
-		pending, err := w.outbox.RecoveryPending(ctx, item, actionURL)
+		recovery, err = w.outbox.RecoveryPending(ctx, item, actionURL)
 		if err != nil {
 			return err
 		}
-		if !pending {
+		if !recovery.Pending {
 			return errClaimSkipped
 		}
 	}
@@ -150,6 +151,11 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 		ExpiresAt: item.ExpiresAt,
 		Subject:   item.Subject,
 		Body:      item.Body,
+	}
+	if recovery.Suspended {
+		if message, err = httpapi.SuspendedRecoveryEmail(message, recovery.Statement); err != nil {
+			return err
+		}
 	}
 	err = sender.SendAccountEmail(ctx, message)
 	if err != nil && (item.Kind == "contact-code" || item.Kind == "recover-password") {
