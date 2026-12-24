@@ -631,17 +631,19 @@ If a stage fails, the failure is contained and recorded:
     FROM sesame_owed_start_notices
   ), current AS (
     SELECT id AS account_id, 'account_suspend' AS measure, suspended_at IS NOT NULL AS active,
-      suspended_reason AS reason, suspended_until AS ends_at, suspension_extensions AS extensions
+      suspended_at AS current_start, suspended_reason AS reason,
+      suspended_until AS ends_at, suspension_extensions AS extensions
     FROM sesame_accounts
     UNION ALL
-    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_reason, outbound_paused_until,
-      outbound_pause_extensions
+    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_at, outbound_paused_reason,
+      outbound_paused_until, outbound_pause_extensions
     FROM sesame_mail_mailboxes
   )
   SELECT account_id, measure, notice, started_at, CASE WHEN active THEN ends_at END AS ends_at
   FROM owed LEFT JOIN current USING (account_id, measure)
   WHERE (notice = 'ended' AND active IS NOT TRUE)
-    OR (notice = 'running' AND extensions = 0 AND reason IN ('reason_withheld', 'staff_reason_withheld'))
+    OR (notice = 'running' AND extensions = 0 AND started_at IS NOT DISTINCT FROM current_start
+      AND reason IN ('reason_withheld', 'staff_reason_withheld'))
   ORDER BY notice, account_id;
   ```
 
