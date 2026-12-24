@@ -11,6 +11,7 @@
     "vet": "node ./scripts/run-go.mjs vet ./...",
     "test": "node ./scripts/run-go.mjs test -p 1 ./...",
     "test:race": "node ./scripts/run-go.mjs test -race -p 1 ./...",
+    "test:race:part": "node ./scripts/race-part.mjs",
     "release:contract": "node ./scripts/release-contract.test.mjs",
     "deploy:contract": "node ./scripts/deploy-release-contracts.test.mjs",
     "sync:contract": "node ./scripts/sync-boundary-contracts.test.mjs",
