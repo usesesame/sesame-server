@@ -203,7 +203,7 @@ func TestUrgentReportsWaitingCountsOnlyOpenUndecidedUrgentAbuseReports(t *testin
 	ctx := context.Background()
 	count := func() int64 {
 		t.Helper()
-		waiting, err := store.UrgentReportsWaiting(ctx)
+		waiting, _, err := store.UrgentReportsWaiting(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,39 @@ func TestUrgentReportsWaitingCountsOnlyOpenUndecidedUrgentAbuseReports(t *testin
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := store.UrgentReportsWaiting(cancelled); err == nil {
+	if _, _, err := store.UrgentReportsWaiting(cancelled); err == nil {
 		t.Fatal("a cancelled count returned a number")
 	}
+}
+
+func TestTheNewestUrgentReportTimeRisesWhenOneReportReplacesAnother(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	want := func(count, newest int64) {
+		t.Helper()
+		gotCount, gotNewest, err := store.UrgentReportsWaiting(ctx)
+		if err != nil || gotCount != count || gotNewest != newest {
+			t.Fatalf("waiting = %d, newest = %d, %v; want %d and %d", gotCount, gotNewest, err, count, newest)
+		}
+	}
+	add := func(id, priority string, arrived int64) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO sesame_support_requests (id, email, subject, message, category, priority, status, created_at)
+			VALUES ($1, '', 'Fictional', 'Fictional', 'abuse', $2, 'open', to_timestamp($3) + interval '900 milliseconds')
+		`, id, priority, arrived); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(0, 0)
+	add("urgent-first", "urgent", 1766570000)
+	want(1, 1766570000)
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_support_requests SET status = 'closed' WHERE id = 'urgent-first'`); err != nil {
+		t.Fatal(err)
+	}
+	add("urgent-second", "urgent", 1766573600)
+	add("high-later", "high", 1766577200)
+	want(1, 1766573600)
+	add("urgent-third", "urgent", 1766580800)
+	want(2, 1766580800)
 }

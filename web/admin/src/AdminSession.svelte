@@ -563,7 +563,11 @@
       if (ticketDrafts[id] !== source) return
       const loaded = await refreshQueueAfterWrite()
       if (loaded && refreshed && current()) showNotice(message)
-    } catch (reason) { if (current()) showError(reason) } finally { finishTicketWrite(source) }
+    } catch (reason) {
+      if (!current()) return
+      if (reason instanceof APIError && reason.code === 'report_not_held') await inspectTicket(id)
+      if (current()) showError(reason)
+    } finally { finishTicketWrite(source) }
   }
 
   function finishTicketWrite(source: typeof draft) {
@@ -670,8 +674,9 @@
   }
 
   async function releaseReport() {
+    const confirmation = pending
     await updateTicket('release', {}, 'Report released.')
-    cancelPending()
+    if (pending === confirmation) cancelPending()
   }
 
   function setTicketStatus(select: HTMLSelectElement) {

@@ -362,7 +362,7 @@ func main() {
 
 const urgentReportsTimeout = 2 * time.Second
 
-func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats, urgentReports func(context.Context) (int64, error)) (*http.Server, error) {
+func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats, urgentReports func(context.Context) (count, newest int64, err error)) (*http.Server, error) {
 	if address == "" {
 		return nil, nil
 	}
@@ -372,15 +372,22 @@ func startMetricsServer(address string, config *httpapi.Config, accountStats, ad
 		registry.AddPool("admin", adminStats)
 	}
 	registry.AddCounter("sesame_sync_conflict_retries_total", "Sync updates retried after a serialization conflict or deadlock.", pgstore.ConflictRetries)
-	registry.AddGauge("sesame_urgent_reports_waiting", "Open urgent abuse reports without a recorded decision.", func() (int64, bool) {
+	readUrgentReports := func() (count, newest int64, known bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), urgentReportsTimeout)
 		defer cancel()
-		waiting, err := urgentReports(ctx)
+		count, newest, err := urgentReports(ctx)
 		if err != nil {
 			slog.Warn("Sesame API could not count urgent abuse reports", "error", err)
-			return 0, false
 		}
-		return waiting, true
+		return count, newest, err == nil
+	}
+	registry.AddGauge("sesame_urgent_reports_waiting", "Open urgent abuse reports without a recorded decision.", func() (int64, bool) {
+		count, _, known := readUrgentReports()
+		return count, known
+	})
+	registry.AddGauge("sesame_urgent_report_newest_timestamp_seconds", "Unix time the newest waiting urgent abuse report arrived, or 0 when none waits.", func() (int64, bool) {
+		_, newest, known := readUrgentReports()
+		return newest, known
 	})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {

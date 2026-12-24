@@ -109,12 +109,11 @@ func staleSupportTicketIDs(ctx context.Context, db *sql.DB, statuses string, sta
 	return ids, rows.Err()
 }
 
-func (s *PostgresStore) UrgentReportsWaiting(ctx context.Context) (int64, error) {
-	var count int64
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
+func (s *PostgresStore) UrgentReportsWaiting(ctx context.Context) (count, newest int64, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(FLOOR(EXTRACT(EPOCH FROM MAX(created_at))), 0)::bigint
 		FROM sesame_support_requests
 		WHERE category = 'abuse' AND priority = 'urgent' AND status <> 'closed' AND abuse_decision_outcome IS NULL
-	`).Scan(&count)
-	return count, err
+	`).Scan(&count, &newest)
+	return count, newest, err
 }

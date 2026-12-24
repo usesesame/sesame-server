@@ -13,7 +13,7 @@ import (
 	"usesesame.app/backend/internal/httpapi"
 )
 
-func noUrgentReports(context.Context) (int64, error) { return 0, nil }
+func noUrgentReports(context.Context) (count, newest int64, err error) { return 0, 0, nil }
 
 func TestMetricsStayOffWithoutAnAddress(t *testing.T) {
 	config := httpapi.Config{}
@@ -25,7 +25,7 @@ func TestMetricsStayOffWithoutAnAddress(t *testing.T) {
 
 func TestMetricsServeOnTheirOwnListener(t *testing.T) {
 	config := httpapi.Config{}
-	server, err := startMetricsServer("127.0.0.1:0", &config, func() sql.DBStats { return sql.DBStats{MaxOpenConnections: 25} }, func() sql.DBStats { return sql.DBStats{MaxOpenConnections: 6} }, func(context.Context) (int64, error) { return 2, nil })
+	server, err := startMetricsServer("127.0.0.1:0", &config, func() sql.DBStats { return sql.DBStats{MaxOpenConnections: 25} }, func() sql.DBStats { return sql.DBStats{MaxOpenConnections: 6} }, func(context.Context) (int64, int64, error) { return 2, 1766577600, nil })
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -51,6 +51,7 @@ func TestMetricsServeOnTheirOwnListener(t *testing.T) {
 		`sesame_db_max_open_connections{pool="admin"} 6`,
 		"sesame_sync_conflict_retries_total ",
 		"# TYPE sesame_urgent_reports_waiting gauge\nsesame_urgent_reports_waiting 2\n",
+		"# TYPE sesame_urgent_report_newest_timestamp_seconds gauge\nsesame_urgent_report_newest_timestamp_seconds 1766577600\n",
 	} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("metrics lack %q:\n%s", want, body)
@@ -80,9 +81,9 @@ func metricsAddressOf(t *testing.T, server *http.Server) string {
 func TestAnUnreadableUrgentCountIsLeftOutInsteadOfReportingZero(t *testing.T) {
 	config := httpapi.Config{}
 	var bounded bool
-	server, err := startMetricsServer("127.0.0.1:0", &config, func() sql.DBStats { return sql.DBStats{} }, nil, func(ctx context.Context) (int64, error) {
+	server, err := startMetricsServer("127.0.0.1:0", &config, func() sql.DBStats { return sql.DBStats{} }, nil, func(ctx context.Context) (int64, int64, error) {
 		_, bounded = ctx.Deadline()
-		return 0, errors.New("fictional database failure")
+		return 0, 0, errors.New("fictional database failure")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +98,7 @@ func TestAnUnreadableUrgentCountIsLeftOutInsteadOfReportingZero(t *testing.T) {
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "sesame_go_goroutines ") {
 		t.Fatalf("a failed count broke the other metrics: %d", response.StatusCode)
 	}
-	if strings.Contains(string(body), "sesame_urgent_reports_waiting") {
+	if strings.Contains(string(body), "sesame_urgent_report") {
 		t.Fatalf("a failed count still reported a value:\n%s", body)
 	}
 	if !bounded {
