@@ -275,7 +275,9 @@ body.
   address that would get the link gets its current statement of reasons
   instead, or a short notice when it has none. That is decided when the mail is
   sent, so it can't be seen in the answer, and it isn't recorded as a new
-  notice. Requests are limited per
+  notice. A new request ends any earlier unused link, so a suspended person who
+  asks again needs one more request after the suspension ends. Requests are
+  limited per
   username and per username and client, and a known browser of the account
   keeps its own budget.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns

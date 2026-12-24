@@ -518,19 +518,19 @@ test('lets staff set statement of reasons source and facts', async () => {
   await fireEvent.change(reason, { target: { value: 'abuse' } })
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
   await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
-  await fireEvent.input(screen.getByLabelText('Facts for the email, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
+  await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
   const suspendReason = screen.getByLabelText('Reason') as HTMLSelectElement
   await fireEvent.change(suspendReason, { target: { value: 'abuse' } })
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
-  expect((screen.getByLabelText('Facts for the email, optional') as HTMLTextAreaElement).value).toBe('')
+  expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLSelectElement
   await fireEvent.change(pauseReasonAgain, { target: { value: 'abuse' } })
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
-  expect((screen.getByLabelText('Facts for the email, optional') as HTMLTextAreaElement).value).toBe('')
+  expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
-  await fireEvent.input(screen.getByLabelText('Facts for the email, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
+  await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', {
     reason: 'abuse',

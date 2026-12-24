@@ -1571,7 +1571,7 @@
                     <EndField bind:value={restrictionEnd} limit={FIRST_LIMIT} hint="At most 48 hours from now." />
                   {:else if suspendReason && suspendReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={suspendSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                    <label class="confirm-field">Facts for the email, optional<textarea bind:value={suspendDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
+                    <label class="confirm-field">Facts for the statement, optional<textarea bind:value={suspendDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons."></textarea></label>
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-warn'}
@@ -1585,7 +1585,7 @@
                     <EndField bind:value={restrictionEnd} limit={FIRST_LIMIT} hint="At most 48 hours from now." />
                   {:else if pauseReason && pauseReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={pauseSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                    <label class="confirm-field">Facts for the email, optional<textarea bind:value={pauseDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
+                    <label class="confirm-field">Facts for the statement, optional<textarea bind:value={pauseDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons."></textarea></label>
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-resume-mail'}
