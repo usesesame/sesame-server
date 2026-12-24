@@ -648,6 +648,9 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 	}
 	defer tx.Rollback()
 
+	if err := lockMailboxOwnerTx(ctx, tx, sender.MailboxID); err != nil {
+		return MTAHookResponse{}, err
+	}
 	var outboundEnabled bool
 	var resumedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
@@ -744,6 +747,9 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 		return FeedbackResult{}, err
 	}
 
+	if err := lockMailboxOwnerTx(ctx, tx, mailboxID); err != nil {
+		return FeedbackResult{}, err
+	}
 	var currentlyEnabled bool
 	var existingReason sql.NullString
 	var resumedAt sql.NullTime
@@ -870,6 +876,17 @@ func (s *Service) resolveMailboxIDTx(ctx context.Context, tx *sql.Tx, mailboxID,
 		return found, err
 	}
 	return "", ErrInvalidInput
+}
+
+func lockMailboxOwnerTx(ctx context.Context, tx *sql.Tx, mailboxID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		SELECT id FROM sesame_accounts
+		WHERE id = (SELECT account_id FROM sesame_mail_mailboxes WHERE id = $1)
+		FOR KEY SHARE
+	`, mailboxID); err != nil {
+		return fmt.Errorf("lock account of mailbox: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message, limit string, now time.Time) error {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"usesesame.app/backend/internal/accounts"
+	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/maildir"
 )
 
@@ -55,6 +56,33 @@ func TestAServerWithoutEmailStoresTheNoticeForEveryReason(t *testing.T) {
 				t.Fatalf("a wrong password = %d %q", code, subject)
 			}
 		})
+	}
+}
+
+func TestAConvertedRestrictionGivenAReasonWithoutEmailStoresTheStatement(t *testing.T) {
+	w := newWithheldEnv(t, "no-email-converted", func(config *Config) { config.EmailSender = nil })
+	w.convert()
+	for step, measure := range []struct{ path, action, subject string }{
+		{"mail-outbound", "mail.outbound.pause", "outgoing mail was paused"},
+		{"suspend", "user.suspend", "your Sesame account was suspended"},
+	} {
+		before := w.audited(measure.action, `{"statementEmailed":false}`)
+		w.must(w.owner, http.MethodPost, measure.path, map[string]any{"reason": "abuse"})
+		notices, err := w.accounts.ListNotices(context.Background(), w.account)
+		if err != nil || len(notices) != step+1 || !strings.Contains(notices[0].Subject, measure.subject) || !strings.Contains(notices[0].Body, statementGrounds["abuse"]) {
+			t.Fatalf("%s stored %+v %v", measure.path, notices, err)
+		}
+		if w.audited(measure.action, `{"statementEmailed":false}`) != before+1 {
+			t.Fatalf("the audit entry for %s is wrong", measure.path)
+		}
+	}
+	sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, WithheldRestrictionNews(nil, "https://account.example.invalid"))
+	if sent != 0 || failed != 0 || err != nil || w.owedStarts() != 0 {
+		t.Fatalf("pass = %d %d %v, left %d", sent, failed, err, w.owedStarts())
+	}
+	statement, found, err := w.accounts.LatestSuspensionStatement(context.Background(), w.account)
+	if err != nil || !found || !strings.Contains(statement.Body, statementGrounds["abuse"]) {
+		t.Fatalf("the statement at sign-in = %+v %v %v", statement, found, err)
 	}
 }
 

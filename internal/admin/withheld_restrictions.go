@@ -118,6 +118,11 @@ var restrictionQueries = map[Measure]restrictionSQL{
 
 func lockRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID string) (restriction, error) {
 	var current restriction
+	if measure == MeasureMailPause {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM sesame_accounts WHERE id = $1 FOR KEY SHARE`, accountID); err != nil {
+			return restriction{}, err
+		}
+	}
 	err := tx.QueryRowContext(ctx, restrictionQueries[measure].lock, accountID).Scan(&current.active, &current.stored, &current.started, &current.until, &current.extensions, &current.email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return restriction{}, ErrNotFound

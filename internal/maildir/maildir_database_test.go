@@ -1094,6 +1094,38 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	}
 }
 
+func TestDeletingAnAccountAndPausingItsMailNeverAbortEachOther(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	svc.SetPauseNotifier(func(ctx context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
+		_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: pause.AccountID, Kind: "statement-of-reasons", Subject: "Fictional pause", Body: "Fictional body."})
+		return err
+	})
+	for name, act := range map[string]func(maildir.Mailbox) error{
+		"burst": func(mb maildir.Mailbox) error {
+			_, err := burstHook(svc, mb, 31)
+			return err
+		},
+		"complaint": func(mb maildir.Mailbox) error {
+			_, err := svc.RecordDeliveryFeedback(context.Background(), maildir.DeliveryFeedback{MailboxID: mb.ID, EventType: maildir.EventComplaint, RecipientCount: 2})
+			return err
+		},
+	} {
+		id := seedAccount(t, store, "order"+name, true, true)
+		mb, _, err := openMailbox(t, svc, store, id, "order-"+name)
+		if err != nil {
+			t.Fatalf("activate %s: %v", name, err)
+		}
+		acted, deleted := testdb.RaceWithDeletion(t, store.DB(), id, func() error { return act(mb) }, func() error {
+			return store.DeleteAccount(context.Background(), id)
+		})
+		if acted != nil || deleted != nil {
+			t.Fatalf("the %s pause ended with %v and the deletion with %v", name, acted, deleted)
+		}
+	}
+}
+
 func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}

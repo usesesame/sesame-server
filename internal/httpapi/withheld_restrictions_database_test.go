@@ -15,6 +15,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/testdb"
 )
 
 var withheldMeasures = map[string]adminstore.Measure{
@@ -883,6 +884,61 @@ func TestAnAccountDeletedWhileItsEndNoticeIsSentGetsNothing(t *testing.T) {
 	}
 	if result := <-finished; result != "0 0 <nil>" || len(w.outboxRows(w.email)) != mails {
 		t.Fatalf("the pass ended with %s and %d new emails", result, len(w.outboxRows(w.email))-mails)
+	}
+}
+
+func TestDeletingAnAccountAndRestrictingItsMailNeverAbortEachOther(t *testing.T) {
+	first := newWithheldEnv(t, "held-order")
+	notices := func(w *withheldEnv) error {
+		_, _, err := adminstore.SendOwedNotices(context.Background(), w.db, w.teller())
+		return err
+	}
+	held := func(w *withheldEnv) {
+		w.must(w.owner, http.MethodPost, "mail-outbound", withheldUntil(inHours(24)))
+	}
+	answered := func(rec *httptest.ResponseRecorder) error {
+		if rec.Code != http.StatusNoContent {
+			return fmt.Errorf("%d %s", rec.Code, rec.Body.String())
+		}
+		return nil
+	}
+	for name, test := range map[string]struct {
+		prepare func(*withheldEnv)
+		act     func(*withheldEnv) error
+	}{
+		"a start notice": {func(w *withheldEnv) {
+			w.convert()
+			w.exec(`DELETE FROM sesame_owed_start_notices WHERE account_id = $1 AND measure = 'account_suspend'`, w.account)
+		}, notices},
+		"an end notice": {func(w *withheldEnv) {
+			held(w)
+			w.must(w.owner, http.MethodDelete, "mail-outbound", nil)
+		}, notices},
+		"a pause": {func(*withheldEnv) {}, func(w *withheldEnv) error {
+			return answered(w.call(w.support, http.MethodPost, "mail-outbound", map[string]any{"reason": "abuse"}))
+		}},
+		"an extension": {held, func(w *withheldEnv) error {
+			return answered(w.call(w.owner, http.MethodPost, "mail-outbound/extend", map[string]any{"endsAt": inHours(72)}))
+		}},
+		"a lift by hand": {held, func(w *withheldEnv) error {
+			return answered(w.call(w.owner, http.MethodDelete, "mail-outbound", nil))
+		}},
+		"a lift on time": {func(w *withheldEnv) {
+			held(w)
+			w.reachEnd()
+		}, func(w *withheldEnv) error {
+			_, _, err := w.lift()
+			return err
+		}},
+	} {
+		w := withheldAccount(first.syncHostEnv, "held-order-"+strings.ReplaceAll(name, " ", "-"))
+		test.prepare(w)
+		acted, deleted := testdb.RaceWithDeletion(t, w.db, w.account, func() error { return test.act(w) }, func() error {
+			return w.accounts.DeleteAccount(context.Background(), w.account)
+		})
+		if acted != nil || deleted != nil {
+			t.Fatalf("%s ended with %v and the deletion with %v", name, acted, deleted)
+		}
 	}
 }
 
