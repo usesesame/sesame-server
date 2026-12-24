@@ -597,6 +597,92 @@ func TestAnOwedEndNoticeWaitsWhileTheSameRestrictionIsBack(t *testing.T) {
 	}
 }
 
+func TestDeletingAnAccountDropsItsOwedEndNotice(t *testing.T) {
+	w := newWithheldEnv(t, "held-deleted")
+	other := withheldAccount(w.syncHostEnv, "held-deleted-other")
+	for path := range withheldMeasures {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.must(w.owner, http.MethodDelete, path, nil)
+	}
+	other.must(other.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+	other.must(other.owner, http.MethodDelete, "suspend", nil)
+	mails, audits := len(w.outboxRows(w.email)), w.audits()
+	if err := w.accounts.DeleteAccount(context.Background(), w.account); err != nil {
+		t.Fatalf("an owed notice held up the deletion: %v", err)
+	}
+	if owed := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_owed_end_notices WHERE owed_at >= $1 AND account_id = $2`, w.account); owed != 0 {
+		t.Fatalf("%d owed notices outlived the account", owed)
+	}
+	w.tell(1)
+	if len(w.outboxRows(w.email)) != mails || w.audits() != audits {
+		t.Fatal("a deleted person was told or recorded")
+	}
+	if subject, _ := other.lastMail(); !strings.Contains(subject, "no longer") {
+		t.Fatalf("the other person got %q", subject)
+	}
+}
+
+func TestAnAccountDeletedWhileItsEndNoticeIsSentGetsNothing(t *testing.T) {
+	w := newWithheldEnv(t, "held-deleting")
+	w.must(w.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+	w.must(w.owner, http.MethodDelete, "suspend", nil)
+	mails := len(w.outboxRows(w.email))
+	deleting, err := w.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleting.Rollback()
+	if _, err := deleting.ExecContext(t.Context(), `DELETE FROM sesame_accounts WHERE id = $1`, w.account); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan string, 1)
+	go func() {
+		sent, failed, err := adminstore.SendOwedEndNotices(context.Background(), w.db, w.teller())
+		finished <- fmt.Sprint(sent, failed, err)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := deleting.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-finished; result != "0 0 <nil>" || len(w.outboxRows(w.email)) != mails {
+		t.Fatalf("the pass ended with %s and %d new emails", result, len(w.outboxRows(w.email))-mails)
+	}
+}
+
+func TestOwedEndNoticesStopAtTheirDeadlineAndTakeTurns(t *testing.T) {
+	w := newWithheldEnv(t, "held-turns")
+	stuck := map[string]bool{w.account: true}
+	for _, account := range []string{"held-turns-b", "held-turns-c", "held-turns-d"} {
+		other := withheldAccount(w.syncHostEnv, account)
+		other.must(other.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+		other.must(other.owner, http.MethodDelete, "suspend", nil)
+		stuck[account] = account != "held-turns-d"
+	}
+	w.must(w.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+	w.must(w.owner, http.MethodDelete, "suspend", nil)
+	w.exec(`UPDATE sesame_owed_end_notices SET owed_at = NOW() + INTERVAL '1 hour' WHERE account_id = 'held-turns-d'`)
+	told := 0
+	for pass := 0; pass < 60 && told == 0; pass++ {
+		deadline, reachDeadline := context.WithCancel(context.Background())
+		sent, failed, err := adminstore.SendOwedEndNotices(deadline, w.db, func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) (bool, error) {
+			if stuck[accountID] {
+				reachDeadline()
+				<-ctx.Done()
+				return false, ctx.Err()
+			}
+			return w.teller()(ctx, tx, accountID, measure)
+		})
+		reachDeadline()
+		if err == nil || failed != 1 || strings.Contains(err.Error(), "held-turns") {
+			t.Fatalf("pass %d = %d %d %v", pass, sent, failed, err)
+		}
+		told += sent
+	}
+	if told != 1 {
+		t.Fatal("stuck notices kept the healthy one waiting in every pass")
+	}
+}
+
 func TestNothingWithheldIsSetWhereNothingWouldEndIt(t *testing.T) {
 	w := newWithheldEnv(t, "held-nojobs", func(config *Config) { config.LiftsEndedRestrictions = false })
 	for path := range withheldMeasures {

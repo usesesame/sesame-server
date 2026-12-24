@@ -4,6 +4,7 @@
   import PasswordField from '../lib/PasswordField.svelte'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import Icon from '../lib/Icon.svelte'
+  import StatementNotice from '../lib/StatementNotice.svelte'
   import {
     confirmEmailChange,
     confirmEmailVerification,
@@ -11,6 +12,7 @@
     requestPasswordRecovery,
     type Account,
   } from '../lib/auth'
+  import { ApiError, type AccountStatement } from '../lib/api'
   import { emailDeliveryAvailable } from '../lib/email-delivery'
   import { signInName } from '../lib/usernames'
 
@@ -27,6 +29,7 @@
   let setupRequired = false
   let passwordSet = false
   let error = ''
+  let statement: AccountStatement | null = null
   let errorElement: HTMLElement | undefined
 
   let canSendEmail: boolean | undefined
@@ -65,6 +68,7 @@
 
   async function submit(chooseNewPassword = false) {
     error = ''
+    statement = null
     if (mode === 'verify-email' && !chooseNewPassword && !verifyPassword) {
       await showError('Enter the password you chose when you signed up, or choose a new one instead.')
       return
@@ -78,7 +82,7 @@
       return
     }
     submitting = true
-    let failure = ''
+    let failure: unknown = null
     try {
       if (mode === 'forgot-password') {
         await requestPasswordRecovery(signInName(identity))
@@ -93,14 +97,19 @@
       }
       complete = true
     } catch (reason) {
-      failure = reason instanceof Error ? reason.message : 'The account service is temporarily unavailable.'
+      failure = reason
     } finally {
       newPassword = ''
       confirmPassword = ''
       verifyPassword = ''
       submitting = false
     }
-    if (failure) await showError(failure)
+    if (!failure) return
+    if (failure instanceof ApiError && failure.statement) {
+      statement = failure.statement
+      return
+    }
+    await showError(failure instanceof Error ? failure.message : 'The account service is temporarily unavailable.')
   }
 </script>
 
@@ -145,6 +154,7 @@
           {:else}
             <p>Use this link to replace the email address on your account. Your passkeys are removed.</p>
           {/if}
+          {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}
           <button class="button auth-submit" type="submit" disabled={submitting}>
             {submitting ? 'Working…' : mode === 'forgot-password' ? 'Send recovery link' : mode === 'reset-password' ? 'Set password' : mode === 'verify-email' ? 'Verify email' : 'Update email'}

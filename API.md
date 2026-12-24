@@ -264,17 +264,27 @@ body.
   `password` for an account that has none is refused the same way. Without
   `password`, `credentialSetupRequired` is true when the account has no
   password and no passkey. A password over 1024 bytes returns
-  `400 invalid_verification`.
+  `400 invalid_verification`. A valid link of a suspended account answers
+  `423 account_suspended` with the statement described under sign-in, changes
+  nothing and leaves the link usable.
 - `POST /v1/auth/password/recovery/request` with `{email}` returns `202`. Missing,
   malformed, and known emails receive the same response shape.
   With `{username}` it mails a reset link to the account's verified recovery
-  email. An unknown name, an account with no verified recovery email and a
-  suspended account get the same `202` and no link. Requests are limited per
+  email. An unknown name and an account with no verified recovery email get the
+  same `202` and no mail. A suspended account gets the same `202`, and the
+  address that would get the link gets its current statement of reasons
+  instead, or a short notice when it has none. That is decided when the mail is
+  sent, so it can't be seen in the answer, and it isn't recorded as a new
+  notice. Requests are limited per
   username and per username and client, and a known browser of the account
   keeps its own budget.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
-  linked desktop token is revoked with the old browser sessions.
+  linked desktop token is revoked with the old browser sessions. A valid link of
+  a suspended account answers `423 account_suspended` with the statement
+  described under sign-in, keeps the password and leaves the link usable. An
+  unknown, used or expired link answers `400 recovery_expired` whatever the
+  state of the account.
 - `POST /v1/auth/recovery-code/confirm` with `{username,code,newPassword}`
   returns `200 {user,recoveryCode,otherSessionsRevoked:true}` and a
   replacement session. It sets the new password, signs out every browser
@@ -1225,6 +1235,9 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   with no secret-shaped text. When mail delivery is configured, it queues one
   `statement-of-reasons` email in the same transaction as the suspension and its audit entry, or answers
   `503 email_unavailable` when the email outbox cannot join that transaction.
+  Without mail delivery the statement is stored in the account in that
+  transaction and `statementEmailed` is `false`, so a suspended person still
+  reads it at sign-in. The same holds for a pause below, also an automatic one.
   Repeating a suspension with the same reason skips sending a duplicate email.
   `DELETE` on the same path unsuspends and takes no reason.
 - `POST /v1/admin/users/{accountID}/mail-outbound` takes
@@ -1263,6 +1276,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   end. Lifting, by itself or by hand, never waits for email. It records in the
   same transaction that an end notice is owed, and the next pass sends that
   notice once. A failed lift or notice is logged and tried again every minute.
+  A pass spends at most 30 seconds on end notices, so they can't hold up the
+  next lifts for longer, and leaves the rest for the next pass. With
+  `SESAME_BACKGROUND_JOBS=off` an owed end notice waits until the server runs
+  with background jobs on, even when the restriction was lifted by hand.
   The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit entry
   marks the notice as sent.
 - `statementEmailed` in an audit entry is `true` when the notice was queued to

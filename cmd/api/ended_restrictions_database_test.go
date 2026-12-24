@@ -99,3 +99,59 @@ func TestTheRestrictionJobLiftsAtStartRetriesAndLogsNoNames(t *testing.T) {
 		t.Fatalf("the job runs only every %s", endedRestrictionsInterval)
 	}
 }
+
+func TestStuckEndNoticesDoNotHoldUpTheNextLift(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	db := store.DB()
+	remove := func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id LIKE 'ended-stuck-%'`)
+	}
+	remove()
+	t.Cleanup(remove)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO sesame_accounts (id, email, password_hash) SELECT 'ended-stuck-' || n, 'ended-stuck-' || n || '@example.invalid', 'fictional-hash' FROM generate_series(1, 9) n`)
+	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) SELECT 'ended-stuck-' || n, 'account_suspend' FROM generate_series(1, 8) n`)
+	budget := owedEndNoticesBudget
+	owedEndNoticesBudget = 50 * time.Millisecond
+	t.Cleanup(func() { owedEndNoticesBudget = budget })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	hanging, done := make(chan struct{}, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		runEndedRestrictions(ctx, db, 10*time.Millisecond, func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.Measure) (bool, error) {
+			select {
+			case hanging <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return false, ctx.Err()
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	<-hanging
+	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 day', suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 second' WHERE id = 'ended-stuck-9'`)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var held bool
+		if err := db.QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL FROM sesame_accounts WHERE id = 'ended-stuck-9'`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stuck end notices held up a lift")
+		}
+	}
+	if budget <= 0 || budget >= endedRestrictionsInterval {
+		t.Fatalf("a pass of end notices can take %s of every %s", budget, endedRestrictionsInterval)
+	}
+}

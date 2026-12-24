@@ -644,6 +644,8 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 
 const endedRestrictionsInterval = time.Minute
 
+var owedEndNoticesBudget = 30 * time.Second
+
 func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duration, tell adminstore.RestrictionTeller) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -655,7 +657,10 @@ func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duratio
 		if lifted > 0 {
 			slog.Info("lifted ended restrictions", "count", lifted)
 		}
-		if _, unsent, err := adminstore.SendOwedEndNotices(ctx, db, tell); err != nil && ctx.Err() == nil {
+		noticeContext, cancel := context.WithTimeout(ctx, owedEndNoticesBudget)
+		_, unsent, err := adminstore.SendOwedEndNotices(noticeContext, db, tell)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("Sesame API could not tell everyone that a restriction ended and will try again", "failed", unsent, "error", err)
 		}
 		select {

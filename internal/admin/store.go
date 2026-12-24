@@ -701,7 +701,7 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 			return err
 		}
 		if notice.Send != nil && !(current.active && current.reason == reason) {
-			return tellPerson(ctx, tx, accountID, detail, func() error { return notice.Send(tx, current.email) })
+			return tellPerson(ctx, tx, accountID, detail, notice.StoredOnly, func() error { return notice.Send(tx, current.email) })
 		}
 		return nil
 	})

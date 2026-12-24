@@ -96,8 +96,7 @@ func WithheldRestrictionEnded(sender EmailSender, webBaseURL string) adminstore.
 			addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
 			return len(addresses) > 0, err
 		}
-		_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: accountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body})
-		return false, err
+		return false, storedNotices{}.SendAccountEmailTx(ctx, tx, message)
 	}
 }
 

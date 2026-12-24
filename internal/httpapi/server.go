@@ -273,7 +273,7 @@ func New(config Config) http.Handler {
 		billingDeletions: make(chan struct{}, maxBillingDeletionsInFlight),
 	}
 
-	if sender, ok := config.EmailSender.(TransactionalEmailSender); ok && config.MailDir != nil {
+	if sender, ok := service.restrictionSender(); ok && config.MailDir != nil {
 		config.MailDir.SetPauseNotifier(service.queueAutomatedPauseStatement(sender))
 	}
 

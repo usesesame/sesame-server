@@ -33,6 +33,7 @@ var (
 	ErrNoWithheldToExtend  = errors.New("no restriction without a reason is active")
 	ErrNoticeRequired      = errors.New("the person cannot be told about the restriction")
 	errRestrictionNotEnded = errors.New("the restriction has not ended")
+	errEndNoticesLeft      = errors.New("some end notices wait for the next pass")
 )
 
 var SuspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, ReasonWithheld: true, "person_asked": true}
@@ -157,9 +158,12 @@ func liftRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID
 	return err
 }
 
-func tellPerson(ctx context.Context, tx *sql.Tx, accountID string, detail map[string]any, send func() error) error {
+func tellPerson(ctx context.Context, tx *sql.Tx, accountID string, detail map[string]any, storedOnly bool, send func() error) error {
 	if err := send(); err != nil {
 		return err
+	}
+	if storedOnly {
+		return nil
 	}
 	addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
 	detail["statementEmailed"] = len(addresses) > 0
@@ -198,7 +202,7 @@ func (s *Store) ExtendWithheldRestriction(ctx context.Context, actor Account, ac
 		if err := affected(tx.ExecContext(ctx, queries.extend, accountID, extension.Until.UTC())); err != nil {
 			return err
 		}
-		return tellPerson(ctx, tx, accountID, detail, func() error { return extension.Send(tx, current.started.Time) })
+		return tellPerson(ctx, tx, accountID, detail, false, func() error { return extension.Send(tx, current.started.Time) })
 	})
 }
 
@@ -283,6 +287,10 @@ func SendOwedEndNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller)
 	sent, failed := 0, 0
 	var problems []error
 	for _, notice := range owed {
+		if ctx.Err() != nil {
+			problems = append(problems, errEndNoticesLeft)
+			break
+		}
 		delivered, err := sendOwedEndNotice(ctx, db, notice, tell)
 		switch {
 		case err != nil:
@@ -298,7 +306,7 @@ func SendOwedEndNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller)
 func owedEndNotices(ctx context.Context, db *sql.DB) ([]owedEndNotice, error) {
 	listContext, cancel := context.WithTimeout(ctx, endedRestrictionLimit)
 	defer cancel()
-	rows, err := db.QueryContext(listContext, `SELECT account_id, measure FROM sesame_owed_end_notices ORDER BY owed_at, account_id, measure`)
+	rows, err := db.QueryContext(listContext, `SELECT account_id, measure FROM sesame_owed_end_notices ORDER BY random()`)
 	if err != nil {
 		return nil, err
 	}
