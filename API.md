@@ -1269,9 +1269,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   and anyone else gets `403 owner_restriction`. No email is sent, and `source`
   and `details` are not recorded.
 - Mail to a suspended account is refused as temporary for the first 48 hours
-  after the suspension, whatever its reason, and as permanent after that. The
-  person's own `/v1/mail/mailbox` answer says that outgoing mail is paused and
-  gives no reason.
+  after the suspension, whatever its reason, and as permanent after that. Suspending
+  an account ends its sessions and tokens, so the person's own
+  `/v1/mail/mailbox` request gets `401`. When only outgoing mail is paused, the
+  mailbox answer has `outboundEnabled: false` and gives no reason.
 - `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
   when the account has a mailbox.
 - `GET /v1/admin/users/{accountID}` includes

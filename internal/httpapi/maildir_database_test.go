@@ -680,9 +680,37 @@ func TestThePersonAndTheEngineNeverSeeAPauseReason(t *testing.T) {
 		}
 	}
 
+	identities := map[string]func(*http.Request){
+		"a token": func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) },
+		"a session": func(request *http.Request) {
+			request.Header.Set("Origin", "https://account.example.invalid")
+			for _, cookie := range cookies {
+				request.AddCookie(cookie)
+			}
+		},
+	}
+	person := func(identify func(*http.Request)) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+		request.RemoteAddr = prefsClientAddr(t)
+		identify(request)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	for how, identify := range identities {
+		if rec := person(identify); rec.Code != http.StatusOK {
+			t.Fatalf("active person with %s = %d %s", how, rec.Code, rec.Body.String())
+		}
+	}
 	for age, want := range map[string]int{"1 hour": http.StatusLocked, "49 hours": http.StatusNotFound} {
 		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - $2::interval, suspended_reason = 'owner_restriction' WHERE id = $1`, accountID, age); err != nil {
 			t.Fatal(err)
+		}
+		for how, identify := range identities {
+			if rec := person(identify); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "restrict") || strings.Contains(rec.Body.String(), "suspend") {
+				t.Fatalf("suspended person with %s = %d %s, want 401", how, rec.Code, rec.Body.String())
+			}
 		}
 		if rec := engine(recipient); rec.Code != want || strings.Contains(rec.Body.String(), "restrict") || strings.Contains(rec.Body.String(), "suspend") {
 			t.Fatalf("recipient lookup %s after the suspension = %d %s, want %d", age, rec.Code, rec.Body.String(), want)
