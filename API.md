@@ -504,8 +504,8 @@ refuses the sign-in instead of creating a session.
   account with a username uses its verified recovery email, and an account
   with a mailbox also uses its mailbox address. A notice is saved even when
   the account has no address, so an account without email still reads it
-  here. A server without SMTP sends and saves no notices. Notices are deleted
-  with the account.
+  here. A server without SMTP sends no notices and saves only statements of
+  reasons and recovery email changes. Notices are deleted with the account.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
   `PATCH` the same path with `{betaReleases,supportReplies,productAnnouncements}`
   returns `204`. `supportReplies` defaults to on for every account and can be
@@ -952,8 +952,8 @@ email names the limit, says the decision was automated, and explains how to
 ask for a review and the other routes to redress. Feedback or a send for a
 mailbox that is already paused queues nothing. If the statement cannot be
 queued, the pause, the event and the alert roll back and the feedback or MTA
-hook call fails. A deployment without a transactional email sender pauses
-without a statement.
+hook call fails. Without mail delivery the statement is stored in the
+account instead.
 
 ## Sesame Mail deletion
 
