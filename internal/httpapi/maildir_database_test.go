@@ -94,6 +94,11 @@ func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler,
 		apply(&config)
 	}
 	handler := New(config)
+	t.Cleanup(func() {
+		if err := forgetClientRateLimits(store.DB(), config.AdminIPPepper, "192.0.2.1:1234"); err != nil {
+			t.Error(err)
+		}
+	})
 	return handler, store, provider, mailSvc
 }
 
