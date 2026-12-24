@@ -25,12 +25,19 @@
   let resending = false
   let verificationSent = false
   let switching = false
+  let leaving = false
+  let opening = false
 
   $: validId = isValidOIDCRequestId(requestId)
   $: nextPath = validId ? `/oauth/login?id=${encodeURIComponent(requestId)}` : ''
   $: loginHref = nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'
   $: registerHref = nextPath ? `/register?next=${encodeURIComponent(nextPath)}` : '/register'
   $: appName = oidcRequest ? formatOIDCClientName(oidcRequest.clientId) : 'Sesame'
+
+  $: if (validId && authState.state === 'anonymous' && !account && !leaving) {
+    leaving = true
+    window.location.replace(loginHref)
+  }
 
   $: if (validId && authState.state === 'authenticated' && account?.ready && loadedForId !== requestId) {
     loadedForId = requestId
@@ -42,6 +49,10 @@
     error = ''
     try {
       oidcRequest = await getOIDCRequest(id)
+      if (oidcRequest.skipConfirm) {
+        opening = true
+        await approve()
+      }
     } catch (reason) {
       oidcRequest = null
       error = reason instanceof Error ? reason.message : 'This sign-in request is invalid or expired.'
@@ -56,10 +67,11 @@
     error = ''
     try {
       const redirectUrl = await approveOIDCRequest(oidcRequest.requestId)
-      window.location.assign(redirectUrl)
+      window.location.replace(redirectUrl)
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'Could not complete sign-in.'
       approving = false
+      opening = false
     }
   }
 
@@ -100,7 +112,12 @@
         <p>This app sign-in request is missing or invalid. Start sign-in again from the Sesame app.</p>
         <a class="button" href="/account">Open account</a>
       </div>
-    {:else if authState.state === 'loading'}
+    {:else if opening}
+      <h1>Opening {appName}</h1>
+      <div class="auth-form">
+        <p class="auth-loading"><span class="auth-spinner" aria-hidden="true"></span>One moment…</p>
+      </div>
+    {:else if authState.state === 'loading' || leaving}
       <h1>Continue with Sesame</h1>
       <div class="auth-form">
         <p class="auth-loading"><span class="auth-spinner" aria-hidden="true"></span>Checking your Sesame session…</p>

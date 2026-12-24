@@ -63,7 +63,49 @@ func (a *api) oidcKeys(response http.ResponseWriter, request *http.Request) {
 }
 
 func (a *api) oidcAuthorize(response http.ResponseWriter, request *http.Request) {
-	a.serveOIDCBounded(response, request, "oidc-authorize", 60)
+	if !a.allowRequest(response, request, "oidc-authorize", 60, time.Minute) {
+		return
+	}
+	if request.Body != nil {
+		request.Body = http.MaxBytesReader(response, request.Body, maxOIDCBodyBytes)
+	}
+	a.config.OIDC.Handler().ServeHTTP(response, a.withSignedInBrowser(request))
+}
+
+func (a *api) firstPartyClientID() string {
+	if a.config.MailDir == nil {
+		return ""
+	}
+	return a.config.MailDir.OIDCClientID()
+}
+
+func (a *api) withSignedInBrowser(request *http.Request) *http.Request {
+	clientID := a.firstPartyClientID()
+	if clientID == "" || request.URL.Query().Get("client_id") != clientID {
+		return request
+	}
+	store, ok := a.config.Accounts.(accounts.AccountSecurityStore)
+	if !ok {
+		return request
+	}
+	cookie, err := request.Cookie(a.sessionCookieName())
+	if err != nil || cookie.Value == "" {
+		return request
+	}
+	user, session, err := store.SessionForToken(request.Context(), accounts.HashSessionToken(cookie.Value))
+	if err != nil || !user.Ready || user.Suspended {
+		return request
+	}
+	return request.WithContext(oidcprovider.WithSignedInBrowser(request.Context(), oidcprovider.SignedInBrowser{
+		ClientID:           clientID,
+		AccountID:          user.ID,
+		SessionID:          session.ID,
+		SecurityGeneration: session.SecurityGeneration,
+		AuthTime:           session.AuthenticatedAt,
+		OnFirstApproval: func(ctx context.Context) {
+			a.recordAccountEvent(ctx, user.ID, "oidc_sign_in", browserLabel(request), nil)
+		},
+	}))
 }
 
 func (a *api) oidcToken(response http.ResponseWriter, request *http.Request) {
@@ -193,6 +235,7 @@ func (a *api) accountOIDCRequest(response http.ResponseWriter, request *http.Req
 	writeJSON(response, http.StatusOK, map[string]any{
 		"requestId":   record.ID,
 		"clientId":    record.ClientID,
+		"skipConfirm": record.ClientID == a.firstPartyClientID() && !record.NeedsConfirmation(),
 		"redirectUri": record.RedirectURI,
 		"scopes":      record.Scopes,
 		"expiresAt":   record.ExpiresAt.UTC(),
