@@ -623,16 +623,17 @@ If a stage fails, the failure is contained and recorded:
     FROM sesame_owed_start_notices
   ), current AS (
     SELECT id AS account_id, 'account_suspend' AS measure, suspended_at IS NOT NULL AS active,
-      suspended_reason AS reason, suspended_until AS ends_at
+      suspended_reason AS reason, suspended_until AS ends_at, suspension_extensions AS extensions
     FROM sesame_accounts
     UNION ALL
-    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_reason, outbound_paused_until
+    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_reason, outbound_paused_until,
+      outbound_pause_extensions
     FROM sesame_mail_mailboxes
   )
   SELECT account_id, measure, notice, started_at, CASE WHEN active THEN ends_at END AS ends_at
   FROM owed LEFT JOIN current USING (account_id, measure)
   WHERE (notice = 'ended' AND active IS NOT TRUE)
-    OR (notice = 'running' AND reason IN ('reason_withheld', 'staff_reason_withheld'))
+    OR (notice = 'running' AND extensions = 0 AND reason IN ('reason_withheld', 'staff_reason_withheld'))
   ORDER BY notice, account_id;
   ```
 
@@ -640,7 +641,8 @@ If a stage fails, the failure is contained and recorded:
   within a day, leave the rows, because it sends every notice that is still
   true. Otherwise write to each person yourself. Tell them the restriction
   ended, or when it started and when it ends, and in both cases how to ask for a
-  review. Leave the rows in place then too. The person may get the same notice
+  review. An empty `started_at` on a `running` row means the start is unknown.
+  Leave the rows in place then too. The person may get the same notice
   again after the next deployment, which is better than getting none.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
