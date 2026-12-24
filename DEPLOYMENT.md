@@ -121,8 +121,8 @@ These settings are optional or have a default:
   the desktop repository's CI. The route exists only under the `project`
   profile. Leave them empty to keep it closed.
 - `SESAME_BACKGROUND_JOBS` set to `off` stops billing maintenance, the email
-  worker, Sync and security record maintenance, and the project activity
-  refresh, while the API still serves requests. Leave it unset in production.
+  worker, Sync and security record maintenance, the job that lifts ended
+  restrictions, and the project activity refresh, while the API still serves requests. Leave it unset in production.
   The deploy tool sets it for the candidate check and the rehearsal. An empty
   value means `on`, spaces around the value are ignored, and any other value
   stops the API.

@@ -1,0 +1,101 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"usesesame.app/backend/internal/accounts"
+	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/httpapi"
+	"usesesame.app/backend/internal/testdb"
+)
+
+type syncBuffer struct {
+	mutex  sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *syncBuffer) Write(data []byte) (int, error) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *syncBuffer) String() string {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.String()
+}
+
+func TestTheRestrictionJobLiftsAtStartRetriesAndLogsNoNames(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	const id = "ended-job-account"
+	remove := func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, id)
+	}
+	remove()
+	t.Cleanup(remove)
+	if _, err := store.DB().ExecContext(t.Context(), `
+		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason, suspended_until)
+		VALUES ($1, 'ended-job@example.invalid', 'fictional-hash', NOW() - INTERVAL '2 days', 'reason_withheld', NOW() - INTERVAL '1 hour')`, id); err != nil {
+		t.Fatal(err)
+	}
+	var log syncBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	run := func(interval time.Duration, tell adminstore.RestrictionTeller) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runEndedRestrictions(ctx, store.DB(), interval, tell)
+		}()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var held bool
+			if err := store.DB().QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, id).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if !held {
+				break
+			}
+		}
+		cancel()
+		<-done
+	}
+	ended := httpapi.WithheldRestrictionEnded(nil, "https://account.example.invalid")
+	attempts := 0
+	run(20*time.Millisecond, func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) error {
+		if attempts++; attempts < 3 {
+			return errors.New("fictional outage")
+		}
+		return ended(ctx, tx, accountID, measure)
+	})
+	if attempts != 3 || strings.Count(log.String(), "could not lift every ended restriction") != 2 || !strings.Contains(log.String(), "count=1") {
+		t.Fatalf("attempts %d, log %s", attempts, log.String())
+	}
+	if strings.Contains(log.String(), "ended-job") {
+		t.Fatalf("the log names the account: %s", log.String())
+	}
+
+	if _, err := store.DB().ExecContext(t.Context(), `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 minute' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	run(time.Hour, ended)
+	notices, err := store.ListNotices(t.Context(), id)
+	if err != nil || len(notices) != 2 {
+		t.Fatalf("a restarted server did not lift at once: %+v %v", notices, err)
+	}
+	if endedRestrictionsInterval > 5*time.Minute {
+		t.Fatalf("the job runs only every %s", endedRestrictionsInterval)
+	}
+}

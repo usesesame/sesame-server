@@ -1,0 +1,537 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"usesesame.app/backend/internal/accounts"
+	adminstore "usesesame.app/backend/internal/admin"
+)
+
+var withheldMeasures = map[string]adminstore.Measure{
+	"suspend":       adminstore.MeasureSuspension,
+	"mail-outbound": adminstore.MeasureMailPause,
+}
+
+type withheldEnv struct {
+	*syncHostEnv
+	account string
+	email   string
+	owner   adminstore.Account
+	support adminstore.Account
+	started time.Time
+}
+
+func newWithheldEnv(t *testing.T, account string, options ...func(*Config)) *withheldEnv {
+	t.Helper()
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, append([]func(*Config){func(config *Config) { config.EmailSender = queued }}, options...)...)
+	queued.db = env.db
+	return withheldAccount(env, account)
+}
+
+func withheldAccount(env *syncHostEnv, account string) *withheldEnv {
+	env.t.Helper()
+	w := &withheldEnv{syncHostEnv: env, account: account, email: account + "@example.invalid", started: time.Now().UTC().Add(-time.Second)}
+	env.seedAccount(account, false)
+	env.seedMailbox(account)
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL WHERE account_id = $1`, account)
+	env.forgetOutbox(w.email)
+	env.forgetOutbox(account + "@mail.example.invalid")
+	w.owner = env.seedAdmin(account+"-owner", adminstore.RoleSuper)
+	w.support = env.seedAdmin(account+"-support", adminstore.RoleSupport)
+	return w
+}
+
+func (w *withheldEnv) exec(query string, args ...any) {
+	w.t.Helper()
+	if _, err := w.db.ExecContext(context.Background(), query, args...); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *withheldEnv) call(actor adminstore.Account, method, path string, body any) *httptest.ResponseRecorder {
+	w.t.Helper()
+	return w.adminCall(actor, time.Now().UTC(), method, "/v1/admin/users/"+w.account+"/"+path, body)
+}
+
+func (w *withheldEnv) must(actor adminstore.Account, method, path string, body any) {
+	w.t.Helper()
+	if rec := w.call(actor, method, path, body); rec.Code != http.StatusNoContent {
+		w.t.Fatalf("%s %s %v = %d %s", method, path, body, rec.Code, rec.Body.String())
+	}
+}
+
+func (w *withheldEnv) refused(actor adminstore.Account, method, path string, body any, status int, code string) {
+	w.t.Helper()
+	before, mails, audits := w.state(), len(w.outboxRows(w.email)), w.audits()
+	if rec := w.call(actor, method, path, body); rec.Code != status || errorCode(w.t, rec) != code {
+		w.t.Fatalf("%s %s %v = %d %s, want %d %s", method, path, body, rec.Code, rec.Body.String(), status, code)
+	}
+	if after := w.state(); after != before || len(w.outboxRows(w.email)) != mails || w.audits() != audits {
+		w.t.Fatalf("a refused %s %s %v changed %q to %q, or sent or recorded something", method, path, body, before, after)
+	}
+}
+
+func (w *withheldEnv) audits() int {
+	w.t.Helper()
+	return w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND target_id = $2`, w.account)
+}
+
+func (w *withheldEnv) state() string {
+	w.t.Helper()
+	var suspended, paused string
+	var until, pausedUntil sql.NullTime
+	if err := w.db.QueryRowContext(context.Background(), `
+		SELECT CASE WHEN a.suspended_at IS NULL THEN 'open' ELSE COALESCE(a.suspended_reason, 'none') END, a.suspended_until,
+			CASE WHEN m.outbound_enabled THEN 'open' ELSE COALESCE(m.outbound_paused_reason, 'none') END, m.outbound_paused_until
+		FROM sesame_accounts a JOIN sesame_mail_mailboxes m ON m.account_id = a.id
+		WHERE a.id = $1`, w.account).Scan(&suspended, &until, &paused, &pausedUntil); err != nil {
+		w.t.Fatal(err)
+	}
+	end := func(at sql.NullTime) string {
+		if !at.Valid {
+			return "-"
+		}
+		return at.Time.UTC().Format(time.RFC3339)
+	}
+	return strings.Join([]string{suspended, end(until), paused, end(pausedUntil)}, " ")
+}
+
+func (w *withheldEnv) reachEnd() {
+	w.t.Helper()
+	w.exec(`UPDATE sesame_accounts SET suspended_until = NOW() - INTERVAL '1 second' WHERE id = $1 AND suspended_until IS NOT NULL`, w.account)
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_paused_until = NOW() - INTERVAL '1 second' WHERE account_id = $1 AND outbound_paused_until IS NOT NULL`, w.account)
+}
+
+func (w *withheldEnv) lift(tell adminstore.RestrictionTeller) (int, int, error) {
+	w.t.Helper()
+	return adminstore.LiftEndedRestrictions(context.Background(), w.db, time.Now().UTC(), tell)
+}
+
+func (w *withheldEnv) teller() adminstore.RestrictionTeller {
+	return WithheldRestrictionEnded(supportQueuedEmail{db: w.db}, "https://account.example.invalid")
+}
+
+func (w *withheldEnv) lastMail() (string, string) {
+	w.t.Helper()
+	var subject, body string
+	if err := w.db.QueryRowContext(context.Background(), `SELECT subject, body FROM sesame_email_outbox WHERE to_email = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, w.email).Scan(&subject, &body); err != nil {
+		w.t.Fatal(err)
+	}
+	return subject, body
+}
+
+func withheldUntil(until time.Time) map[string]any {
+	return map[string]any{"reason": "reason_withheld", "endsAt": until.UTC().Format(time.RFC3339)}
+}
+
+func inHours(hours int) time.Time {
+	return time.Now().UTC().Add(time.Duration(hours) * time.Hour).Truncate(time.Minute)
+}
+
+func TestOnlyTheOwnerSetsExtendsChangesOrLiftsAWithheldRestriction(t *testing.T) {
+	w := newWithheldEnv(t, "held-owner")
+	stale := time.Now().UTC().Add(-time.Hour)
+	for path := range withheldMeasures {
+		w.refused(w.support, http.MethodPost, path, withheldUntil(inHours(24)), http.StatusForbidden, "owner_only_restriction")
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		later := map[string]any{"endsAt": inHours(72)}
+		w.refused(w.support, http.MethodPost, path+"/extend", later, http.StatusForbidden, "owner_only_restriction")
+		w.refused(w.support, http.MethodPost, path, map[string]any{"reason": "abuse"}, http.StatusForbidden, "owner_only_restriction")
+		w.refused(w.support, http.MethodDelete, path, nil, http.StatusForbidden, "owner_only_restriction")
+		for method, target := range map[string]string{http.MethodPost: path + "/extend", http.MethodDelete: path} {
+			before := w.state()
+			if rec := w.adminCall(w.owner, stale, method, "/v1/admin/users/"+w.account+"/"+target, later); rec.Code == http.StatusNoContent || w.state() != before {
+				t.Fatalf("%s %s without a fresh step-up = %d", method, target, rec.Code)
+			}
+		}
+		w.must(w.owner, http.MethodPost, path+"/extend", later)
+		w.must(w.owner, http.MethodDelete, path, nil)
+	}
+	if got := w.state(); got != "open - open -" {
+		t.Fatalf("state after the owner lifted both = %q", got)
+	}
+	for _, action := range []string{"user.suspend", "user.suspend.extend", "user.unsuspend", "mail.outbound.pause", "mail.outbound.extend", "mail.outbound.resume"} {
+		if got := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND target_id = $2 AND action = $3 AND admin_id = $4`, w.account, action, w.owner.ID); got != 1 {
+			t.Fatalf("%s has %d audit entries, want 1", action, got)
+		}
+	}
+}
+
+func TestAWithheldRestrictionAlwaysNeedsAnEndInRange(t *testing.T) {
+	w := newWithheldEnv(t, "held-range")
+	for path := range withheldMeasures {
+		for name, body := range map[string]map[string]any{
+			"no end":                     {"reason": "reason_withheld"},
+			"a past end":                 withheldUntil(inHours(-1)),
+			"over 48 hours":              withheldUntil(time.Now().Add(48*time.Hour + 2*time.Minute)),
+			"another reason with an end": {"reason": "abuse", "endsAt": inHours(24)},
+		} {
+			t.Logf("%s with %s", path, name)
+			w.refused(w.owner, http.MethodPost, path, body, http.StatusBadRequest, "invalid_restriction_end")
+		}
+		for _, extra := range []string{"source", "details"} {
+			body := withheldUntil(inHours(24))
+			body[extra] = "notice"
+			w.refused(w.owner, http.MethodPost, path, body, http.StatusBadRequest, "invalid_statement_details")
+		}
+		w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(24)}, http.StatusConflict, "nothing_to_extend")
+
+		first := inHours(47)
+		w.must(w.owner, http.MethodPost, path, withheldUntil(first))
+		w.refused(w.owner, http.MethodPost, path, withheldUntil(inHours(46)), http.StatusConflict, "restriction_active")
+		for name, until := range map[string]time.Time{"the same end": first, "an earlier end": inHours(24), "over 30 days": time.Now().Add(30*24*time.Hour + 2*time.Minute)} {
+			t.Logf("extend %s to %s", path, name)
+			w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": until}, http.StatusBadRequest, "invalid_restriction_end")
+		}
+		w.must(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(30*24 - 1)})
+		w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(31 * 24)}, http.StatusBadRequest, "invalid_restriction_end")
+		w.reachEnd()
+		w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(24)}, http.StatusConflict, "nothing_to_extend")
+	}
+}
+
+func TestAWithheldReasonNeverCoversAnotherRestriction(t *testing.T) {
+	w := newWithheldEnv(t, "held-other")
+	for path := range withheldMeasures {
+		w.must(w.support, http.MethodPost, path, map[string]any{"reason": "abuse"})
+		w.refused(w.owner, http.MethodPost, path, withheldUntil(inHours(24)), http.StatusConflict, "restriction_active")
+		w.refused(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(24)}, http.StatusConflict, "nothing_to_extend")
+	}
+	if got := w.state(); got != "abuse - staff_abuse -" {
+		t.Fatalf("state = %q", got)
+	}
+}
+
+func TestThePersonIsToldWhenAWithheldRestrictionStartsIsExtendedAndEnds(t *testing.T) {
+	w := newWithheldEnv(t, "held-told")
+	for path, words := range map[string][3]string{
+		"suspend":       {"We have suspended your Sesame account", "extended the suspension of your Sesame account", "The suspension of your Sesame account has ended"},
+		"mail-outbound": {"We have paused outgoing mail from your Sesame Mail address. Mail sent to you still arrives.", "extended the pause on outgoing mail", "The pause on outgoing mail from your Sesame Mail address has ended"},
+	} {
+		told := func(step int, until time.Time) string {
+			t.Helper()
+			subject, body := w.lastMail()
+			wants := []string{words[step], "ask for a review", "Sesame support at the link below", "Communications Regulatory Authority of the Republic of Lithuania (RRT)", "judicial redress before a competent court"}
+			if step < 2 {
+				end := until.Format("2 January 2006 at 15:04 UTC")
+				wants = append(wants, "ends by itself on "+end+".", "applies worldwide", "A person made this decision, and we can't give you the reason now. A reason is sometimes withheld for a security check, someone's safety or a legal duty.")
+				if !strings.HasSuffix(subject, "until "+end) {
+					t.Fatalf("subject = %q, want the end %s", subject, end)
+				}
+			}
+			for _, want := range wants {
+				if !strings.Contains(body, want) {
+					t.Fatalf("%s step %d is missing %q: %s", path, step, want, body)
+				}
+			}
+			for _, hint := range []string{"order", "police", "prosecutor", "investigat", "authorities", "confidential"} {
+				if strings.Contains(strings.ToLower(subject+" "+body), hint) {
+					t.Fatalf("%s step %d hints at a cause with %q: %s", path, step, hint, body)
+				}
+			}
+			return subject + "\n" + body
+		}
+		before := len(w.outboxRows(w.email))
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		told(0, inHours(24))
+		w.must(w.owner, http.MethodPost, path+"/extend", map[string]any{"endsAt": inHours(200)})
+		told(1, inHours(200))
+		if path == "suspend" {
+			if statement, found, err := w.accounts.LatestSuspensionStatement(context.Background(), w.account); err != nil || !found || !strings.Contains(statement.Body, words[1]) {
+				t.Fatalf("the statement at sign-in = %+v %v %v", statement, found, err)
+			}
+		}
+		w.must(w.owner, http.MethodDelete, path, nil)
+		early := told(2, time.Time{})
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.reachEnd()
+		if lifted, failed, err := w.lift(w.teller()); lifted != 1 || failed != 0 || err != nil {
+			t.Fatalf("lift = %d %d %v", lifted, failed, err)
+		}
+		if onTime := told(2, time.Time{}); onTime != early {
+			t.Fatalf("an early end reads differently from a planned one:\n%s\n%s", early, onTime)
+		}
+		if got := len(w.outboxRows(w.email)) - before; got != 5 {
+			t.Fatalf("%s sent %d emails, want 5", path, got)
+		}
+	}
+}
+
+func TestSomeoneWhoGetsNoEmailTheyCanReadSeesTheWithheldNoticeAtSignIn(t *testing.T) {
+	for name, account := range map[string]struct {
+		id         string
+		hasMailbox bool
+	}{
+		"only a username":               {"held-nameonly", false},
+		"only their own Sesame mailbox": {"held-ownmail", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWithheldEnv(t, account.id)
+			const word = "fictional held passphrase 2026"
+			hash, err := accounts.HashPassword(word)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.exec(`UPDATE sesame_accounts SET email = NULL, username = $1, password_hash = $2 WHERE id = $1`, w.account, hash)
+			mailed := 1
+			if !account.hasMailbox {
+				w.exec(`DELETE FROM sesame_mail_mailboxes WHERE account_id = $1`, w.account)
+				mailed = 0
+			}
+			signIn := func(username, password string) *httptest.ResponseRecorder {
+				t.Helper()
+				return w.web(http.MethodPost, "/v1/auth/login", "", map[string]any{"username": username, "password": password})
+			}
+			reads := func(until time.Time) {
+				t.Helper()
+				rec := signIn(w.account, word)
+				var answer struct {
+					Error     struct{ Code string }
+					Statement accounts.Notice
+				}
+				decodeBody(t, rec, &answer)
+				if rec.Code != http.StatusLocked || answer.Error.Code != "account_suspended" {
+					t.Fatalf("sign-in = %d %s", rec.Code, rec.Body.String())
+				}
+				end := until.Format("2 January 2006 at 15:04 UTC")
+				if !strings.HasSuffix(answer.Statement.Subject, "until "+end) {
+					t.Fatalf("subject = %q, want the end %s", answer.Statement.Subject, end)
+				}
+				for _, want := range []string{"ends by itself on " + end + ".", "we can't give you the reason now", "contact Sesame support at the link below to ask for a review", "Communications Regulatory Authority of the Republic of Lithuania (RRT)", "judicial redress before a competent court"} {
+					if !strings.Contains(answer.Statement.Body, want) {
+						t.Fatalf("the notice at sign-in is missing %q: %s", want, answer.Statement.Body)
+					}
+				}
+			}
+			strangerLearnsNothing := func() {
+				t.Helper()
+				wrong, unknown := signIn(w.account, "a stranger's wrong guess"), signIn(w.account+"-nobody", "a stranger's wrong guess")
+				if wrong.Code != http.StatusUnauthorized || wrong.Code != unknown.Code || errorBody(t, wrong) != errorBody(t, unknown) {
+					t.Fatalf("a wrong password = %d %s, an unknown name = %d %s", wrong.Code, wrong.Body.String(), unknown.Code, unknown.Body.String())
+				}
+				if strings.Contains(wrong.Body.String(), "statement") || strings.Contains(wrong.Body.String(), "suspend") {
+					t.Fatalf("a wrong password reveals the restriction: %s", wrong.Body.String())
+				}
+			}
+
+			w.must(w.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+			if sent := w.outboxRows(w.account + "@mail.example.invalid"); len(sent) != mailed {
+				t.Fatalf("their Sesame Mail address got %d emails, want %d", len(sent), mailed)
+			}
+			reads(inHours(24))
+			strangerLearnsNothing()
+			w.must(w.owner, http.MethodPost, "suspend/extend", map[string]any{"endsAt": inHours(24 * 20)})
+			reads(inHours(24 * 20))
+			strangerLearnsNothing()
+			w.exec(`UPDATE sesame_accounts SET suspended_until = NOW() - INTERVAL '1 second' WHERE id = $1`, w.account)
+			if lifted, _, err := w.lift(w.teller()); lifted != 1 || err != nil {
+				t.Fatalf("lift = %d %v", lifted, err)
+			}
+			if rec := signIn(w.account, word); rec.Code != http.StatusOK {
+				t.Fatalf("sign-in after the end = %d %s", rec.Code, rec.Body.String())
+			}
+			notices, err := w.accounts.ListNotices(context.Background(), w.account)
+			if err != nil || !strings.Contains(fmt.Sprint(notices), "no longer suspended") {
+				t.Fatalf("notices = %+v %v", notices, err)
+			}
+		})
+	}
+}
+
+func errorBody(t *testing.T, recorder *httptest.ResponseRecorder) string {
+	t.Helper()
+	var answer struct {
+		Error struct{ Code, Message string }
+	}
+	decodeBody(t, recorder, &answer)
+	return answer.Error.Code + " " + answer.Error.Message
+}
+
+func TestAWithheldRestrictionIsRefusedWhenThePersonCannotBeTold(t *testing.T) {
+	for name, sender := range map[string]EmailSender{"no sender": nil, "non-transactional": &workEmails{}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWithheldEnv(t, "held-untold", func(config *Config) { config.EmailSender = sender })
+			for path := range withheldMeasures {
+				w.refused(w.owner, http.MethodPost, path, withheldUntil(inHours(24)), http.StatusServiceUnavailable, "email_unavailable")
+			}
+			w.exec(`UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, w.account)
+			w.must(w.owner, http.MethodDelete, "suspend", nil)
+			notices, err := w.accounts.ListNotices(context.Background(), w.account)
+			if err != nil || len(notices) != 1 || !strings.Contains(notices[0].Subject, "no longer suspended") {
+				t.Fatalf("notices after a lift without email = %+v %v", notices, err)
+			}
+		})
+	}
+	w := newWithheldEnv(t, "held-failing", func(config *Config) { config.EmailSender = supportFailingEmail{} })
+	for path := range withheldMeasures {
+		w.refused(w.owner, http.MethodPost, path, withheldUntil(inHours(24)), http.StatusServiceUnavailable, "admin_action_unavailable")
+	}
+}
+
+func TestEndedWithheldRestrictionsLiftByThemselves(t *testing.T) {
+	w := newWithheldEnv(t, "held-ended")
+	for path := range withheldMeasures {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+	}
+	held := w.state()
+	if lifted, failed, err := w.lift(w.teller()); lifted != 0 || failed != 0 || err != nil || w.state() != held {
+		t.Fatalf("a pass before the end = %d %d %v, state %q", lifted, failed, err, w.state())
+	}
+	w.reachEnd()
+	mails := len(w.outboxRows(w.email))
+	var group sync.WaitGroup
+	totals := make([]int, 4)
+	for i := range totals {
+		group.Go(func() { totals[i], _, _ = w.lift(w.teller()) })
+	}
+	group.Wait()
+	if sum := totals[0] + totals[1] + totals[2] + totals[3]; sum != 2 || w.state() != "open - open -" {
+		t.Fatalf("four passes at once lifted %v, state %q", totals, w.state())
+	}
+	if got := len(w.outboxRows(w.email)) - mails; got != 2 {
+		t.Fatalf("four passes sent %d emails, want 2", got)
+	}
+	for _, action := range []string{"user.unsuspend", "mail.outbound.resume"} {
+		if got := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND target_id = $2 AND action = $3 AND admin_id IS NULL AND admin_email = ''`, w.account, action); got != 1 {
+			t.Fatalf("%s has %d entries by the system, want 1", action, got)
+		}
+	}
+	if got := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_mail_mailboxes WHERE outbound_resumed_at >= $1 AND account_id = $2`, w.account); got != 1 {
+		t.Fatal("the sending limits still count mail from before the pause")
+	}
+}
+
+func TestTheEndNeverLiftsALaterRestriction(t *testing.T) {
+	w := newWithheldEnv(t, "held-later")
+	for path := range withheldMeasures {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.must(w.owner, http.MethodPost, path, map[string]any{"reason": "abuse"})
+	}
+	if _, body := w.lastMail(); !strings.Contains(body, "Ground: Sesame Terms of Use") {
+		t.Fatalf("the later reason was not sent: %s", body)
+	}
+	later := "abuse - staff_abuse -"
+	if got := w.state(); got != later {
+		t.Fatalf("a later reason kept the old end: %q", got)
+	}
+	w.exec(`UPDATE sesame_accounts SET suspended_until = NOW() - INTERVAL '1 hour' WHERE id = $1`, w.account)
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_paused_until = NOW() - INTERVAL '1 hour' WHERE account_id = $1`, w.account)
+	if lifted, failed, err := w.lift(w.teller()); lifted != 0 || failed != 0 || err != nil {
+		t.Fatalf("lift = %d %d %v", lifted, failed, err)
+	}
+	if got := strings.Fields(w.state()); got[0] != "abuse" || got[2] != "staff_abuse" {
+		t.Fatalf("the end lifted a later restriction: %v", got)
+	}
+}
+
+func TestAnExtensionMadeWhileThePassRunsWins(t *testing.T) {
+	w := newWithheldEnv(t, "held-race")
+	for path, change := range map[string]string{
+		"suspend":       `UPDATE sesame_accounts SET suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`,
+		"mail-outbound": `UPDATE sesame_mail_mailboxes SET outbound_paused_until = NOW() + INTERVAL '1 day' WHERE account_id = $1`,
+	} {
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+		w.reachEnd()
+		tx, err := w.db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(context.Background(), change, w.account); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan string, 1)
+		go func() {
+			lifted, failed, err := w.lift(w.teller())
+			done <- fmt.Sprint(lifted, failed, err)
+		}()
+		waiting := 0
+		for deadline := time.Now().Add(4 * time.Second); waiting == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err := w.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if waiting == 0 {
+			t.Fatal("the pass never waited for the change")
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-done; got != "0 0 <nil>" {
+			t.Fatalf("%s pass = %s", path, got)
+		}
+		if strings.HasPrefix(w.state(), "open") && path == "suspend" {
+			t.Fatalf("state = %q", w.state())
+		}
+		w.must(w.owner, http.MethodDelete, path, nil)
+	}
+}
+
+func TestAFailedLiftIsRetriedAndDoesNotHoldUpOthers(t *testing.T) {
+	w := newWithheldEnv(t, "held-retry")
+	other := withheldAccount(w.syncHostEnv, "held-retry-other")
+	for _, env := range []*withheldEnv{w, other} {
+		env.must(env.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
+		env.reachEnd()
+	}
+	held, mails, audits := w.state(), len(w.outboxRows(w.email)), w.audits()
+	broken := func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) error {
+		if err := w.teller()(ctx, tx, accountID, measure); err != nil || accountID != w.account {
+			return err
+		}
+		return errors.New("fictional outage")
+	}
+	lifted, failed, err := w.lift(broken)
+	if lifted != 1 || failed != 1 || err == nil || strings.Contains(err.Error(), "held-retry") {
+		t.Fatalf("lift = %d %d %v", lifted, failed, err)
+	}
+	if w.state() != held || len(w.outboxRows(w.email)) != mails || w.audits() != audits || !strings.HasPrefix(other.state(), "open") {
+		t.Fatalf("after a failed lift = %q, the other account = %q", w.state(), other.state())
+	}
+	if lifted, failed, err := w.lift(w.teller()); lifted != 1 || failed != 0 || err != nil || !strings.HasPrefix(w.state(), "open") {
+		t.Fatalf("the next pass = %d %d %v, state %q", lifted, failed, err, w.state())
+	}
+}
+
+func TestOldReasonsReadAsWithheldAndNothingNamesThem(t *testing.T) {
+	w := newWithheldEnv(t, "held-old")
+	auditor := w.seedAdmin("held-old-auditor", adminstore.RoleReadonly)
+	for path, code := range map[string]string{"suspend": "invalid_suspend_reason", "mail-outbound": "invalid_pause_reason"} {
+		w.refused(w.owner, http.MethodPost, path, map[string]any{"reason": "legal_order", "endsAt": inHours(24)}, http.StatusBadRequest, code)
+		w.must(w.owner, http.MethodPost, path, withheldUntil(inHours(24)))
+	}
+	w.exec(`
+		INSERT INTO sesame_admin_audit_log (admin_id, admin_email, action, target_type, target_id, detail, ip_hash)
+		VALUES ($1, $1 || '@example.invalid', 'mail.outbound.pause', 'account', $2, '{"reason":"legal_order","previous_reason":"","paused":true}', ''),
+			($1, $1 || '@example.invalid', 'mail.outbound.resume', 'account', $2, '{"previous_reason":"staff_legal_order","paused":false}', ''),
+			($1, $1 || '@example.invalid', 'user.suspend', 'account', $2, '{"suspended":true,"reason":"legal_order"}', '')`, w.owner.ID, w.account)
+	from := "?from=" + w.started.Format(time.RFC3339)
+	for path, want := range map[string]string{
+		"/v1/admin/audit" + from:             `"previous_reason":"staff_reason_withheld"`,
+		"/v1/admin/audit/export" + from:      "reason_withheld",
+		"/v1/admin/users/" + w.account:       `"suspendedUntil":"` + inHours(24).Local().Format(time.RFC3339) + `"`,
+		"/v1/admin/users/" + w.account + "?": `"outboundPausedUntil":"` + inHours(24).Local().Format(time.RFC3339) + `"`,
+	} {
+		rec := w.adminCall(auditor, time.Now().UTC(), http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("%s = %d %s, want %s", path, rec.Code, rec.Body.String(), want)
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte("legal_order")) {
+			t.Fatalf("%s names the old reason: %s", path, rec.Body.String())
+		}
+	}
+	if got := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND target_id = $2 AND detail->>'reason' = 'reason_withheld' AND detail->>'endsAt' = $3 AND detail->>'statementEmailed' = 'true'`, w.account, inHours(24).Format(time.RFC3339)); got != 2 {
+		t.Fatalf("%d audit entries carry the end, want 2", got)
+	}
+}

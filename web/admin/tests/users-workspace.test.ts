@@ -166,7 +166,7 @@ test('suspends with a reason from the list after the inline confirmation and uns
   expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
   expect(reason.tagName).toBe('SELECT')
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'legal_order', 'person_asked'])
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
   await fireEvent.change(reason, { target: { value: 'payment_fraud' } })
@@ -490,7 +490,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(screen.getByText('Sending')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'legal_order', 'person_asked'])
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'person_asked'])
   await fireEvent.change(reason, { target: { value: 'abuse' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
@@ -504,7 +504,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined)
 })
 
-test('lets staff set statement of reasons source and facts and suppresses email for legal orders', async () => {
+test('lets staff set statement of reasons source and facts', async () => {
   mockApp((path) => {
     if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
     if (path === '/v1/admin/users/user-test') return { user: user({ mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: true } }) }
@@ -515,9 +515,6 @@ test('lets staff set statement of reasons source and facts and suppresses email 
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(reason, { target: { value: 'legal_order' } })
-  expect(screen.getByText(/No email is sent for a legal order/)).toBeTruthy()
-  expect(screen.queryByLabelText('How this was found')).toBeNull()
   await fireEvent.change(reason, { target: { value: 'abuse' } })
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
   await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
@@ -540,6 +537,98 @@ test('lets staff set statement of reasons source and facts and suppresses email 
     source: 'notice',
     details: 'Sent phishing links to external recipients.',
   })
+})
+
+const owner: Partial<AdminAccount> = { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] }
+
+function localMinute(hours: number) {
+  const at = new Date(Math.floor(Date.now() / 60000) * 60000 + hours * 3600000)
+  return { iso: at.toISOString(), field: new Date(at.getTime() - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
+}
+
+test.each([
+  ['Suspend', 'Suspend account', 'suspend', /Suspend tester@example\.invalid\? Every website session ends now\. The person will be told, and it ends by itself\.$/],
+  ['Pause outgoing mail', 'Pause outgoing mail', 'mail-outbound', /Mail to them still arrives\. The person will be told, and it ends by itself\.$/],
+])('the owner withholds a reason only with an end within 48 hours: %s', async (open, confirm, path, warning) => {
+  mockApp((route) => {
+    if (route.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
+    if (route === '/v1/admin/users/user-test') return { user: user({ mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: true } }) }
+    return {}
+  }, owner)
+  api.mutate.mockResolvedValue({})
+  render(App)
+  await findUser()
+  await fireEvent.click(await screen.findByRole('button', { name: open }))
+  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'reason_withheld' } })
+  expect(screen.getByText(warning)).toBeTruthy()
+  expect(screen.getByText('At most 48 hours from now.')).toBeTruthy()
+  expect(screen.queryByLabelText('How this was found')).toBeNull()
+  const button = () => screen.getAllByRole('button', { name: confirm }).at(-1) as HTMLButtonElement
+  const end = screen.getByLabelText('Ends') as HTMLInputElement
+  expect(button().disabled).toBe(true)
+  for (const hours of [-1, 49]) {
+    await fireEvent.input(end, { target: { value: localMinute(hours).field } })
+    expect(button().disabled).toBe(true)
+  }
+  const chosen = localMinute(24)
+  await fireEvent.input(end, { target: { value: chosen.field } })
+  expect(button().disabled).toBe(false)
+  await fireEvent.click(button())
+  expect(api.mutate).toHaveBeenCalledWith(`/v1/admin/users/user-test/${path}`, 'POST', { reason: 'reason_withheld', endsAt: chosen.iso })
+})
+
+function withheldUser() {
+  return user({
+    suspendedAt: '2026-08-02T00:00:00Z', suspendedReason: 'reason_withheld', suspendedUntil: localMinute(24).iso,
+    mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedUntil: localMinute(30).iso },
+  })
+}
+
+function mockWithheld(overrides: Partial<AdminAccount> = {}) {
+  const held = withheldUser()
+  mockApp((route) => {
+    if (route.startsWith('/v1/admin/users?')) return { users: [held], total: 1 }
+    if (route === '/v1/admin/users/user-test') return { user: held }
+    return {}
+  }, overrides)
+  api.mutate.mockResolvedValue({})
+}
+
+test('the owner sees when a withheld restriction ends, extends it and lifts it', async () => {
+  mockWithheld(owner)
+  render(App)
+  await findUser()
+  expect(await screen.findByText('Reason withheld')).toBeTruthy()
+  expect(screen.getByText('Paused by staff, Reason withheld')).toBeTruthy()
+  expect(screen.getAllByText(/^Ends .+\d/)).toHaveLength(2)
+  for (const [name, path, tooEarly] of [['Extend suspension', 'suspend', 23], ['Extend mail pause', 'mail-outbound', 29]] as const) {
+    await fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByText(/It now ends .+\. The person will be told the new end\./)).toBeTruthy()
+    const confirm = () => screen.getAllByRole('button', { name }).at(-1) as HTMLButtonElement
+    const end = screen.getByLabelText('Ends')
+    for (const hours of [tooEarly, 30 * 24 + 1]) {
+      await fireEvent.input(end, { target: { value: localMinute(hours).field } })
+      expect(confirm().disabled).toBe(true)
+    }
+    const chosen = localMinute(29 * 24)
+    await fireEvent.input(end, { target: { value: chosen.field } })
+    await fireEvent.click(confirm())
+    expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso })
+    await waitFor(() => expect(screen.queryByLabelText('Ends')).toBeNull())
+  }
+  await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+})
+
+test('other staff see the end of a withheld restriction and no way to change it', async () => {
+  mockWithheld()
+  render(App)
+  await findUser()
+  expect(await screen.findByText('Reason withheld')).toBeTruthy()
+  expect(screen.getAllByText(/^Ends .+\d/)).toHaveLength(2)
+  for (const name of ['Unsuspend', 'Extend suspension', 'Resume outgoing mail', 'Extend mail pause']) {
+    expect(screen.queryByRole('button', { name })).toBeNull()
+  }
 })
 
 test('a username account shows its name, its recovery email state and portal notices', async () => {

@@ -8,7 +8,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
+| `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code and, when the reason is withheld, its end. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
 | `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
@@ -57,7 +57,7 @@ The server stores only mail directory metadata, verified OpenPGP public keys, ab
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state | While the mailbox exists | Yes |
+| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state with its end when the reason is withheld | While the mailbox exists | Yes |
 | `sesame_mail_aliases` | Email aliases, domains, Web Key Directory hashes and active flags | While the mailbox exists | Yes |
 | `sesame_mail_custom_domains` | Claimed custom domains, DNS verification tokens, DKIM selector and public key, verification status and pending expiry | Pending claims for 7 days; verified domains while configured | Yes |
 | `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |

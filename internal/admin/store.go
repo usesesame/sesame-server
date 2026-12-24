@@ -507,9 +507,9 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	var user UserDetail
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at,
-			COALESCE(suspended_reason, ''), created_at
+			COALESCE(suspended_reason, ''), CASE WHEN suspended_reason = $2 THEN suspended_until END, created_at
 		FROM sesame_accounts WHERE id = $1
-	`, id).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.CreatedAt)
+	`, id, ReasonWithheld).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.SuspendedUntil, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserDetail{}, ErrNotFound
 	}
@@ -518,9 +518,10 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 	}
 	var mailbox UserMailbox
 	err = s.db.QueryRowContext(ctx, `
-		SELECT primary_address, outbound_enabled, COALESCE(outbound_paused_reason, '')
+		SELECT primary_address, outbound_enabled, COALESCE(outbound_paused_reason, ''),
+			CASE WHEN outbound_paused_reason = $2 THEN outbound_paused_until END
 		FROM sesame_mail_mailboxes WHERE account_id = $1
-	`, id).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason)
+	`, id, staffReasonPrefix+ReasonWithheld).Scan(&mailbox.Address, &mailbox.OutboundEnabled, &mailbox.OutboundPausedReason, &mailbox.OutboundPausedUntil)
 	switch {
 	case err == nil:
 		user.Mailbox = &mailbox
@@ -672,41 +673,37 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 		detail["statementEmailed"] = false
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		if suspended {
-			var alreadySuspended bool
-			var previousReason string
-			var email string
-			if err := tx.QueryRowContext(ctx, `
-				SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), COALESCE(email, '')
-				FROM sesame_accounts
-				WHERE id = $1
-				FOR UPDATE
-			`, accountID).Scan(&alreadySuspended, &previousReason, &email); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return ErrNotFound
-				}
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE sesame_accounts
-				SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, security_generation = security_generation + 1
-				WHERE id = $1
-			`, accountID, reason); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
-				return err
-			}
-			if err := accounts.RevokeOIDCForAccountTx(ctx, tx, accountID); err != nil {
-				return err
-			}
-			if notice.Send != nil && !(alreadySuspended && previousReason == reason) {
-				detail["statementEmailed"] = true
-				return notice.Send(tx, email)
-			}
-			return nil
+		current, err := lockRestriction(ctx, tx, MeasureSuspension, accountID)
+		if err != nil {
+			return err
 		}
-		return affected(tx.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NULL, suspended_reason = NULL WHERE id = $1`, accountID))
+		if err := checkRestrictionChange(actor, current, reason, notice, time.Now().UTC()); err != nil {
+			return err
+		}
+		if !suspended {
+			return liftRestriction(ctx, tx, MeasureSuspension, accountID, current, detail, notice)
+		}
+		if reason == ReasonWithheld {
+			detail["endsAt"] = notice.Until.UTC().Format(time.RFC3339)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sesame_accounts
+			SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, suspended_until = $3, security_generation = security_generation + 1
+			WHERE id = $1
+		`, accountID, reason, restrictionUntil(reason, notice)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
+			return err
+		}
+		if err := accounts.RevokeOIDCForAccountTx(ctx, tx, accountID); err != nil {
+			return err
+		}
+		if notice.Send != nil && !(current.active && current.reason == reason) {
+			detail["statementEmailed"] = true
+			return notice.Send(tx, current.email)
+		}
+		return nil
 	})
 }
 
@@ -988,6 +985,7 @@ func (s *Store) Audit(ctx context.Context, actor Account, all bool, filter Audit
 		if err := json.Unmarshal(detail, &entry.Detail); err != nil {
 			return nil, 0, err
 		}
+		entry.Detail = withoutRetiredReasons(entry.Detail)
 		entries = append(entries, entry)
 	}
 	return entries, total, rows.Err()

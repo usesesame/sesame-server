@@ -318,6 +318,9 @@ func main() {
 	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}})
+	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
+		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval, httpapi.WithheldRestrictionEnded(emailSender, webOrigin))
+	}})
 	if backgroundJobsOn {
 		maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}
@@ -634,6 +637,27 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 			return
 		case <-ticker.C:
 			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+		}
+	}
+}
+
+const endedRestrictionsInterval = time.Minute
+
+func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duration, tell adminstore.RestrictionTeller) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		lifted, failed, err := adminstore.LiftEndedRestrictions(ctx, db, time.Now().UTC(), tell)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Sesame API could not lift every ended restriction and will try again", "failed", failed, "error", err)
+		}
+		if lifted > 0 {
+			slog.Info("lifted ended restrictions", "count", lifted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

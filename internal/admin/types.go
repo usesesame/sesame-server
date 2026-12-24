@@ -132,6 +132,7 @@ type UserLicence struct {
 type UserDetail struct {
 	UserSummary
 	SuspendedReason string        `json:"suspendedReason,omitempty"`
+	SuspendedUntil  *time.Time    `json:"suspendedUntil,omitempty"`
 	Sessions        []Session     `json:"sessions"`
 	Devices         []Device      `json:"devices"`
 	Licences        []UserLicence `json:"licences"`
@@ -139,9 +140,10 @@ type UserDetail struct {
 }
 
 type UserMailbox struct {
-	Address              string `json:"address"`
-	OutboundEnabled      bool   `json:"outboundEnabled"`
-	OutboundPausedReason string `json:"outboundPausedReason,omitempty"`
+	Address              string     `json:"address"`
+	OutboundEnabled      bool       `json:"outboundEnabled"`
+	OutboundPausedReason string     `json:"outboundPausedReason,omitempty"`
+	OutboundPausedUntil  *time.Time `json:"outboundPausedUntil,omitempty"`
 }
 
 type FeatureFlag struct {
