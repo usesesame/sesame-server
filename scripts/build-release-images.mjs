@@ -33,6 +33,7 @@ build('web/account/Dockerfile', accountImage, [
   'SESAME_SOURCE_URL', config.sourceURL,
   'VITE_SESAME_API_URL', config.apiOrigin,
   'VITE_SESAME_SITE_ORIGIN', config.siteOrigin,
+  'VITE_SESAME_HOSTED', 'true',
   'VITE_SESAME_CAPABILITY_PUBLIC_KEY', config.capabilityPublicKey,
 ])
 build('web/admin/Dockerfile', adminImage, [

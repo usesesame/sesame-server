@@ -20,7 +20,7 @@ vi.mock('../src/lib/support', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/support')>()
   return { ...actual, ...support }
 })
-vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: 'https://api.test.invalid' }))
+vi.mock('../src/lib/runtime-config', () => ({ hostedBySesame: false, siteOrigin: 'https://website.test.invalid', apiBaseURL: 'https://api.test.invalid' }))
 
 import App from '../src/App.svelte'
 

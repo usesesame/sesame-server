@@ -34,3 +34,5 @@ export const apiBaseURL = configuredOrigin('VITE_SESAME_API_URL', import.meta.en
 
 /** Where the public site lives. The portal only ever links out to it. */
 export const siteOrigin = configuredOrigin('VITE_SESAME_SITE_ORIGIN', import.meta.env.VITE_SESAME_SITE_ORIGIN)
+
+export const hostedBySesame = import.meta.env.VITE_SESAME_HOSTED === 'true'

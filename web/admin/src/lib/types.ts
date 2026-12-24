@@ -115,7 +115,7 @@ export type SavedReply = {
 }
 
 export type TicketDetail = TicketSummary & {
-  accountId?: string; diagnosticReportCode?: string; abuseDecisionOutcome?: string; abuseDecidedAt?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
+  accountId?: string; diagnosticReportCode?: string; abuseDecisionOutcome?: string; abuseDecidedAt?: string; abuseReleasedAt?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
 }
 
 export type DiagnosticsEvent = { timestamp: number; session: string; operation: string; code: string; level: 'error' | 'warn' | 'info'; crashSite?: string }
