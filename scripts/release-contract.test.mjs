@@ -240,3 +240,13 @@ test('requires a passing Server CI run before the verify job does any other work
     assert.ok(verify.indexOf(work) > gate, `${work} must run after the CI run check`)
   }
 })
+
+test('only the release images mark the portal as the hosted service', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.match(read('./build-release-images.mjs'), /build\('web\/account\/Dockerfile'[^\]]*'VITE_SESAME_HOSTED', 'true'/)
+  assert.match(read('../web/account/Dockerfile'), /^ARG VITE_SESAME_HOSTED=false$/m)
+  assert.match(read('../web/account/Dockerfile'), /VITE_SESAME_HOSTED=\$VITE_SESAME_HOSTED/)
+  for (const path of ['../deploy/compose/compose.yaml', '../deploy/selfhost/compose.mail.yaml.tmpl', '../deploy/selfhost/compose.mail-accounts.yaml.tmpl', './build-selfhost-images.mjs']) {
+    assert.doesNotMatch(read(path), /VITE_SESAME_HOSTED/, path)
+  }
+})

@@ -327,7 +327,7 @@ func main() {
 	if adminService != nil {
 		adminStats = adminService.PoolStats
 	}
-	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats)
+	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats, store.UrgentReportsWaiting)
 	if err != nil {
 		slog.Error("Sesame API metrics could not start", "error", err)
 		os.Exit(1)
@@ -360,7 +360,9 @@ func main() {
 	<-shutdownDone
 }
 
-func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats) (*http.Server, error) {
+const urgentReportsTimeout = 2 * time.Second
+
+func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats, urgentReports func(context.Context) (int64, error)) (*http.Server, error) {
 	if address == "" {
 		return nil, nil
 	}
@@ -370,6 +372,16 @@ func startMetricsServer(address string, config *httpapi.Config, accountStats, ad
 		registry.AddPool("admin", adminStats)
 	}
 	registry.AddCounter("sesame_sync_conflict_retries_total", "Sync updates retried after a serialization conflict or deadlock.", pgstore.ConflictRetries)
+	registry.AddGauge("sesame_urgent_reports_waiting", "Open urgent abuse reports without a recorded decision.", func() (int64, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), urgentReportsTimeout)
+		defer cancel()
+		waiting, err := urgentReports(ctx)
+		if err != nil {
+			slog.Warn("Sesame API could not count urgent abuse reports", "error", err)
+			return 0, false
+		}
+		return waiting, true
+	})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, err

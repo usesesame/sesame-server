@@ -1,9 +1,10 @@
 import { API_ROUTES, apiRequest, responseError } from './api'
 import { proveWork } from './workproof'
 
-export type AbuseKind = 'spam' | 'phishing' | 'malware' | 'harassment' | 'child_abuse' | 'other'
+export type AbuseKind = 'danger' | 'spam' | 'phishing' | 'malware' | 'harassment' | 'child_abuse' | 'other'
 
 export const ABUSE_KINDS: Array<{ value: AbuseKind; label: string }> = [
+  { value: 'danger', label: 'Someone is in danger' },
   { value: 'spam', label: 'Spam' },
   { value: 'phishing', label: 'Phishing' },
   { value: 'malware', label: 'Malware' },

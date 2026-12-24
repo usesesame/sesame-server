@@ -50,7 +50,7 @@ func lockedRetiredSupportTicketIDs(ctx context.Context, tx *sql.Tx, retireBefore
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id
 		FROM sesame_support_requests
-		WHERE status = 'closed' AND closed_at IS NOT NULL AND closed_at <= $1
+		WHERE status = 'closed' AND closed_at IS NOT NULL AND GREATEST(closed_at, abuse_released_at) <= $1 AND `+support.NotHeld+`
 		ORDER BY id
 		FOR UPDATE
 	`, retireBefore)
@@ -93,7 +93,7 @@ func closeStaleSupportRequests(ctx context.Context, db *sql.DB, statuses string,
 }
 
 func staleSupportTicketIDs(ctx context.Context, db *sql.DB, statuses string, staleBefore time.Time) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id FROM sesame_support_requests WHERE `+statuses+` AND updated_at <= $1 AND COALESCE(abuse_decision_outcome, '') <> 'referred'`, staleBefore)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM sesame_support_requests WHERE `+statuses+` AND updated_at <= $1 AND `+support.NotHeld, staleBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -107,4 +107,14 @@ func staleSupportTicketIDs(ctx context.Context, db *sql.DB, statuses string, sta
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (s *PostgresStore) UrgentReportsWaiting(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM sesame_support_requests
+		WHERE category = 'abuse' AND priority = 'urgent' AND status <> 'closed' AND abuse_decision_outcome IS NULL
+	`).Scan(&count)
+	return count, err
 }

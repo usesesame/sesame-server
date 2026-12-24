@@ -27,15 +27,17 @@ type abuseReportInput struct {
 }
 
 var abuseKinds = map[string]struct {
-	label    string
-	priority adminstore.TicketPriority
+	label         string
+	priority      adminstore.TicketPriority
+	emailOptional bool
 }{
-	"spam":        {"Spam", adminstore.PriorityNormal},
-	"phishing":    {"Phishing", adminstore.PriorityHigh},
-	"malware":     {"Malware", adminstore.PriorityHigh},
-	"harassment":  {"Harassment", adminstore.PriorityHigh},
-	"child_abuse": {"Child sexual abuse material", adminstore.PriorityUrgent},
-	"other":       {"Other", adminstore.PriorityNormal},
+	"danger":      {"Someone is in danger", adminstore.PriorityUrgent, true},
+	"spam":        {"Spam", adminstore.PriorityNormal, false},
+	"phishing":    {"Phishing", adminstore.PriorityHigh, false},
+	"malware":     {"Malware", adminstore.PriorityHigh, false},
+	"harassment":  {"Harassment", adminstore.PriorityHigh, false},
+	"child_abuse": {"Child sexual abuse material", adminstore.PriorityUrgent, true},
+	"other":       {"Other", adminstore.PriorityNormal, false},
 }
 
 const (
@@ -76,7 +78,7 @@ func (a *api) createAbuseReport(response http.ResponseWriter, request *http.Requ
 	email := ""
 	validEmail := false
 	if rawEmail == "" {
-		validEmail = kindKey == "child_abuse"
+		validEmail = kind.emailOptional
 	} else {
 		email, validEmail = normalizedEmail(rawEmail)
 	}
@@ -86,7 +88,7 @@ func (a *api) createAbuseReport(response http.ResponseWriter, request *http.Requ
 	detailsLength := utf8.RuneCountInString(details)
 	hasNul := strings.ContainsRune(details, '\x00') || strings.ContainsRune(headers, '\x00')
 	if !validName || !validEmail || !validReported || !knownKind || !input.BonaFide || hasNul || detailsLength < abuseDetailsMin || detailsLength > abuseDetailsMax || utf8.RuneCountInString(headers) > abuseHeadersMax {
-		writeError(response, http.StatusBadRequest, "invalid_abuse_report", "Confirm the good-faith statement and add the address you are reporting, what happened, 10 to 4,000 characters of details, and your email unless reporting child sexual abuse material. Name can be up to 120 characters and headers up to 3,500 characters.")
+		writeError(response, http.StatusBadRequest, "invalid_abuse_report", "Confirm the good-faith statement and add the address you are reporting, what happened, 10 to 4,000 characters of details, and your email unless someone is in danger or you are reporting child sexual abuse material. Name can be up to 120 characters and headers up to 3,500 characters.")
 		return
 	}
 	if !a.spendWorkProof(response, request, "abuse-report", input.Work) {

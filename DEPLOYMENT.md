@@ -829,6 +829,9 @@ The counters are:
   rising wait count means requests are queueing for a database connection.
 - `sesame_sync_conflict_retries_total`, the Sync updates retried after a
   serialization conflict or deadlock
+- `sesame_urgent_reports_waiting`, a gauge of open urgent abuse reports with
+  no recorded decision. It's missing when the database can't be read, so an
+  alert should also fire when the value is absent.
 - `sesame_go_goroutines`, `sesame_go_heap_bytes` and `sesame_go_memory_bytes`
 
 The hourly maintenance run logs `purged delivered email outbox records` and
