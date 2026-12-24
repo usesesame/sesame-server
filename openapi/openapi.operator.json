@@ -59,7 +59,7 @@
     },
     {
       "name": "mail-internal",
-      "description": "Internal Sesame Mail directory, app-password verification, MTA hook, and delivery feedback endpoints for the mail engine. Off until configured."
+      "description": "Internal Sesame Mail directory, app-password verification, MTA hook, delivery feedback, and mail deletion endpoints for the mail engine. Off until configured."
     },
     {
       "name": "wkd",
@@ -5463,6 +5463,130 @@
         "x-sesame-registration-pattern": "/v1/downloads/{ticket}"
       }
     },
+    "/v1/internal/mail/deletions": {
+      "get": {
+        "operationId": "getV1InternalMailDeletions",
+        "summary": "GET mail internal list deletions",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "required": false,
+            "name": "after",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            },
+            "description": "Id of the last deletion on the page before. Leave it out for the first page."
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalListDeletions",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions"
+      }
+    },
+    "/v1/internal/mail/deletions/{deletionID}": {
+      "delete": {
+        "operationId": "deleteV1InternalMailDeletionsDeletionID",
+        "summary": "DELETE mail internal forget deletion",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "deletionID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque deletion id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalForgetDeletion",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions/{deletionID}"
+      }
+    },
+    "/v1/internal/mail/deletions/leftovers": {
+      "post": {
+        "operationId": "postV1InternalMailDeletionsLeftovers",
+        "summary": "POST mail internal count leftovers",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalCountLeftovers",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions/leftovers"
+      }
+    },
     "/v1/internal/mail/directory/app-password/verify": {
       "post": {
         "operationId": "postV1InternalMailDirectoryAppPasswordVerify",
@@ -7566,5 +7690,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 189
+  "x-sesame-operation-count": 192
 }

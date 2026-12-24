@@ -147,6 +147,9 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/directory/app-password/verify", a.mailInternalVerifyAppPassword)
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/mta-hook", a.mailInternalMTAHook)
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/feedback", a.mailInternalFeedback)
+	a.mailRoute(mux, mailInternal, "GET /v1/internal/mail/deletions", a.mailInternalListDeletions)
+	a.mailRoute(mux, mailInternal, "DELETE /v1/internal/mail/deletions/{deletionID}", a.mailInternalForgetDeletion)
+	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/deletions/leftovers", a.mailInternalCountLeftovers)
 
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/policy", a.mailWKDPolicy)
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/{first}/{second}", a.mailWKDTwoSegment)
