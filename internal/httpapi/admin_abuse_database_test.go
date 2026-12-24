@@ -488,7 +488,7 @@ func TestAdminAbuseDecisionAndCloseRaceRespectsRowLock(t *testing.T) {
 	}
 }
 
-func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T) {
+func TestAdminPauseAndSuspendSendStatementOfReasonsExceptOwnerRestriction(t *testing.T) {
 	queued := &lateQueuedEmail{}
 	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
 	queued.db = env.db
@@ -573,14 +573,15 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 		t.Fatalf("statement shown after the unsuspension = %+v %v %v", statement, found, err)
 	}
 
-	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-		t.Fatalf("legal_order pause = %d %s", rec.Code, rec.Body.String())
+	owner := env.seedAdmin("dsa-owner", adminstore.RoleSuper)
+	if rec := env.adminCall(owner, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{"reason": "owner_restriction"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("owner_restriction pause = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-		t.Fatalf("legal_order suspend = %d %s", rec.Code, rec.Body.String())
+	if rec := env.adminCall(owner, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{"reason": "owner_restriction"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("owner_restriction suspend = %d %s", rec.Code, rec.Body.String())
 	}
 	if len(env.outboxRows(email)) != 2 {
-		t.Fatalf("legal_order should queue no email, got %d rows", len(env.outboxRows(email)))
+		t.Fatalf("owner_restriction should queue no email, got %d rows", len(env.outboxRows(email)))
 	}
 	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || found {
 		t.Fatalf("an older statement shown for a later suspension = %+v %v %v", statement, found, err)
@@ -595,10 +596,10 @@ func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
 	env.seedAccount("dsa-current", false)
 	env.seedMailbox("dsa-current")
 	env.forgetOutbox("dsa-current@example.invalid")
-	support := env.seedAdmin("dsa-current-admin", adminstore.RoleSupport)
+	owner := env.seedAdmin("dsa-current-admin", adminstore.RoleSuper)
 	act := func(measure, reason string) {
 		t.Helper()
-		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-current/"+measure, map[string]any{"reason": reason}); rec.Code != http.StatusNoContent {
+		if rec := env.adminCall(owner, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-current/"+measure, map[string]any{"reason": reason}); rec.Code != http.StatusNoContent {
 			t.Fatalf("%s %s = %d %s", measure, reason, rec.Code, rec.Body.String())
 		}
 	}
@@ -634,9 +635,9 @@ func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
 	if _, found := shown(); !found {
 		t.Fatal("a repeated suspension with the same reason lost its statement")
 	}
-	act("suspend", "legal_order")
+	act("suspend", "owner_restriction")
 	if statement, found := shown(); found {
-		t.Fatalf("the abuse statement shown after the reason changed to legal_order = %+v", statement)
+		t.Fatalf("the abuse statement shown after the reason changed to owner_restriction = %+v", statement)
 	}
 }
 

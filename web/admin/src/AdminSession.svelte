@@ -13,7 +13,7 @@
   import ConfirmRow from './lib/ConfirmRow.svelte'
   import { desktopLabel } from './lib/projectNumbers'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
-  import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
+  import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, OWNER_RESTRICTION, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, choosableReasons, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
   import { reportAccountMismatch, reportCodeCounts, reportEventsNewestFirst, reportPlatform, reportTieSentence } from './lib/diagnostics'
   import { TICKET_CATEGORY_LABELS, deliveryReasonLabel } from './lib/types'
   import type { AdminAccount, InviteCreation, ProjectNumbers, AuditEntry, ChromeListingState, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Overview, Plan, Release, Role, SavedReply, SupportMailState, SyncLicence, SystemMailConfig, TicketDetail, TicketNote, TicketSummary, TicketStatus, TicketPriority, User } from './lib/types'
@@ -662,7 +662,7 @@
 
   function restrictionPayload(reason: string, source: string, details: string) {
     const payload: Record<string, string> = { reason }
-    if (reason !== 'legal_order' && reason !== 'person_asked') {
+    if (reason !== OWNER_RESTRICTION && reason !== 'person_asked') {
       if (source && source !== 'own_initiative') payload.source = source
       if (details.trim()) payload.details = details.trim()
     }
@@ -1528,9 +1528,9 @@
               {#if pending === 'user-sessions'}
                 <ConfirmRow message={`Sign ${accountName(selectedUser)} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sessions', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'user-suspend'}
-                <ConfirmRow message={`Suspend ${accountName(selectedUser)}? Every website session ends now, and the account stays suspended until someone unsuspends it. ${suspendReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'suspend')}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(SUSPEND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                  {#if suspendReason && suspendReason !== 'legal_order' && suspendReason !== 'person_asked'}
+                <ConfirmRow message={`Suspend ${accountName(selectedUser)}? Every website session ends now, and the account stays suspended until someone unsuspends it. ${suspendReason === OWNER_RESTRICTION ? 'No email is sent.' : statementDelivery(selectedUser, 'suspend')}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each choosableReasons(SUSPEND_REASON_LABELS, me.role) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                  {#if suspendReason && suspendReason !== OWNER_RESTRICTION && suspendReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={suspendSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                     <label class="confirm-field">Facts for the email, optional<textarea bind:value={suspendDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
                   {/if}
@@ -1540,9 +1540,9 @@
                   <label class="confirm-field">Reason, shown in the warning<select bind:value={warnReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(WARNING_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                 </ConfirmRow>
               {:else if pending === 'user-pause-mail'}
-                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}? Mail to them still arrives. ${pauseReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'pause')}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== ''} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason<select bind:value={pauseReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(OUTBOUND_PAUSE_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                  {#if pauseReason && pauseReason !== 'legal_order' && pauseReason !== 'person_asked'}
+                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}? Mail to them still arrives. ${pauseReason === OWNER_RESTRICTION ? 'No email is sent.' : statementDelivery(selectedUser, 'pause')}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== ''} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason<select bind:value={pauseReason}><option value="" disabled>Choose a reason</option>{#each choosableReasons(OUTBOUND_PAUSE_REASON_LABELS, me.role) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                  {#if pauseReason && pauseReason !== OWNER_RESTRICTION && pauseReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={pauseSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                     <label class="confirm-field">Facts for the email, optional<textarea bind:value={pauseDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
                   {/if}

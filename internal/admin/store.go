@@ -672,21 +672,24 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 		detail["statementEmailed"] = false
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		if suspended {
-			var alreadySuspended bool
-			var previousReason string
-			var email string
-			if err := tx.QueryRowContext(ctx, `
-				SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), COALESCE(email, '')
-				FROM sesame_accounts
-				WHERE id = $1
-				FOR UPDATE
-			`, accountID).Scan(&alreadySuspended, &previousReason, &email); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return ErrNotFound
-				}
-				return err
+		var alreadySuspended bool
+		var previousReason string
+		var email string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT suspended_at IS NOT NULL, COALESCE(suspended_reason, ''), COALESCE(email, '')
+			FROM sesame_accounts
+			WHERE id = $1
+			FOR UPDATE
+		`, accountID).Scan(&alreadySuspended, &previousReason, &email); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
 			}
+			return err
+		}
+		if err := checkOwnerRestriction(actor, previousReason, reason); err != nil {
+			return err
+		}
+		if suspended {
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE sesame_accounts
 				SET suspended_at = COALESCE(suspended_at, NOW()), suspended_reason = $2, security_generation = security_generation + 1
@@ -988,6 +991,7 @@ func (s *Store) Audit(ctx context.Context, actor Account, all bool, filter Audit
 		if err := json.Unmarshal(detail, &entry.Detail); err != nil {
 			return nil, 0, err
 		}
+		entry.Detail = withoutRetiredReasons(entry.Detail)
 		entries = append(entries, entry)
 	}
 	return entries, total, rows.Err()

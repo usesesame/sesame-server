@@ -67,7 +67,7 @@ func TestAutomaticPauseQueuesAnAutomatedStatementOfReasons(t *testing.T) {
 	}
 }
 
-func TestAdminReasonChangeFromLegalOrderSendsAStatement(t *testing.T) {
+func TestAdminReasonChangeFromAnOwnerRestrictionSendsAStatement(t *testing.T) {
 	queued := &lateQueuedEmail{}
 	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
 	queued.db = env.db
@@ -75,22 +75,22 @@ func TestAdminReasonChangeFromLegalOrderSendsAStatement(t *testing.T) {
 	env.seedMailbox("dsa-change")
 	email := "dsa-change@example.invalid"
 	env.forgetOutbox(email)
-	support := env.seedAdmin("dsa-change-admin", adminstore.RoleSupport)
+	owner := env.seedAdmin("dsa-change-admin", adminstore.RoleSuper)
 
 	for _, path := range []string{"/v1/admin/users/dsa-change/mail-outbound", "/v1/admin/users/dsa-change/suspend"} {
 		before := len(env.outboxRows(email))
-		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-			t.Fatalf("%s legal_order = %d %s", path, rec.Code, rec.Body.String())
+		if rec := env.adminCall(owner, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "owner_restriction"}); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s owner_restriction = %d %s", path, rec.Code, rec.Body.String())
 		}
 		if got := len(env.outboxRows(email)); got != before {
-			t.Fatalf("%s legal_order queued %d emails", path, got-before)
+			t.Fatalf("%s owner_restriction queued %d emails", path, got-before)
 		}
-		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse"}); rec.Code != http.StatusNoContent {
+		if rec := env.adminCall(owner, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse"}); rec.Code != http.StatusNoContent {
 			t.Fatalf("%s abuse = %d %s", path, rec.Code, rec.Body.String())
 		}
 		sent := env.outboxRows(email)
 		if len(sent) != before+1 || !strings.HasPrefix(sent[len(sent)-1], "statement-of-reasons ") {
-			t.Fatalf("%s reason change from legal_order to abuse queued %v", path, sent)
+			t.Fatalf("%s reason change from owner_restriction to abuse queued %v", path, sent)
 		}
 	}
 }

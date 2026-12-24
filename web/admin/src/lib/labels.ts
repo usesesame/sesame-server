@@ -64,19 +64,25 @@ export function formatCount(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
 
+export const OWNER_RESTRICTION = 'owner_restriction'
+
 export const SUSPEND_REASON_LABELS: Record<string, string> = {
   abuse: 'Abuse of the service',
   account_takeover: 'Account looks taken over',
   payment_fraud: 'Payment fraud',
-  legal_order: 'Legal order',
+  [OWNER_RESTRICTION]: 'Restricted by the owner',
   person_asked: 'The person asked',
 }
 
 export const OUTBOUND_PAUSE_REASON_LABELS: Record<string, string> = {
   abuse: 'Abuse of the service',
   account_takeover: 'Account looks taken over',
-  legal_order: 'Legal order',
+  [OWNER_RESTRICTION]: 'Restricted by the owner',
   person_asked: 'The person asked',
+}
+
+export function choosableReasons(labels: Record<string, string>, role: string): [string, string][] {
+  return Object.entries(labels).filter(([value]) => value !== OWNER_RESTRICTION || role === 'super')
 }
 
 export const WARNING_REASON_LABELS: Record<string, string> = {
@@ -100,6 +106,7 @@ export const STATEMENT_SOURCE_LABELS: Record<string, string> = {
 
 export function outboundState(enabled: boolean, reason = ''): string {
   if (enabled) return 'Sending'
+  if (reason === `staff_${OWNER_RESTRICTION}`) return OUTBOUND_PAUSE_REASON_LABELS[OWNER_RESTRICTION]
   if (reason.startsWith('staff_')) return `Paused by staff, ${OUTBOUND_PAUSE_REASON_LABELS[reason.slice(6)] ?? 'other reason'}`
   if (reason) return 'Paused by the sending limits'
   return 'Paused'

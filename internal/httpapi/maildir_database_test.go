@@ -639,3 +639,53 @@ func TestTheMailboxSaysWhetherBillingIsOn(t *testing.T) {
 		})
 	}
 }
+
+func TestThePersonAndTheEngineNeverSeeAPauseReason(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	ctx := context.Background()
+	accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailquiet")
+	cleanupPrefsAccounts(t, store, accountID)
+	token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET username = 'mail-quiet' WHERE id = $1`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postMailboxActivation(t, handler, token, `{}`); rec.Code != http.StatusCreated {
+		t.Fatalf("activation = %d %s", rec.Code, rec.Body.String())
+	}
+	engine := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set(mailInternalAuthHeader, testMailInternalSecret)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	recipient := "/v1/internal/mail/directory/recipient?address=mail-quiet%40mail.example.test"
+	for _, reason := range []string{"staff_owner_restriction", "staff_abuse", "complaint_threshold_exceeded"} {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW() WHERE account_id = $1`, accountID, reason); err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+		request.RemoteAddr = prefsClientAddr(t)
+		request.Header.Set("Authorization", "Bearer "+token)
+		read := httptest.NewRecorder()
+		handler.ServeHTTP(read, request)
+		for who, rec := range map[string]*httptest.ResponseRecorder{"person reads": read, "person opens": postMailboxActivation(t, handler, token, `{}`), "engine": engine(recipient)} {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"outboundEnabled":false`) {
+				t.Fatalf("%s with %s = %d %s", who, reason, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), reason) || strings.Contains(rec.Body.String(), "Reason") {
+				t.Fatalf("%s learns the reason %s: %s", who, reason, rec.Body.String())
+			}
+		}
+	}
+
+	for age, want := range map[string]int{"1 hour": http.StatusLocked, "49 hours": http.StatusNotFound} {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - $2::interval, suspended_reason = 'owner_restriction' WHERE id = $1`, accountID, age); err != nil {
+			t.Fatal(err)
+		}
+		if rec := engine(recipient); rec.Code != want || strings.Contains(rec.Body.String(), "restrict") || strings.Contains(rec.Body.String(), "suspend") {
+			t.Fatalf("recipient lookup %s after the suspension = %d %s, want %d", age, rec.Code, rec.Body.String(), want)
+		}
+	}
+}

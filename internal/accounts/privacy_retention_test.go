@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
@@ -210,6 +211,48 @@ func TestTheForgetMigrationClearsTypedSuspensionReasons(t *testing.T) {
 		}
 		if reason != want || !suspended {
 			t.Fatalf("%s = reason %v suspended %v, want %v and still suspended", id, reason, suspended, want)
+		}
+	}
+}
+
+func TestTheOwnerRestrictionMigrationForgetsLegalOrders(t *testing.T) {
+	_, db := lifecycleTestStore(t)
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason) VALUES
+			('account-legal', 'legal@example.invalid', 'fictional-hash', NOW(), 'legal_order'),
+			('account-fraud', 'fraud@example.invalid', 'fictional-hash', NOW(), 'payment_fraud')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes, outbound_enabled, outbound_paused_reason, outbound_paused_at) VALUES
+			('mb_legal_fixture0000', 'account-legal', 'sub-legal-fixture', 'legal@mail.example.invalid', 1000, FALSE, 'staff_legal_order', NOW()),
+			('mb_fraud_fixture0000', 'account-fraud', 'sub-fraud-fixture', 'fraud@mail.example.invalid', 1000, FALSE, 'staff_abuse', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(migrations, func(m migration) bool { return m.version == "0085_owner_restriction" })
+	if index < 0 {
+		t.Fatal("migration 0085 was not found")
+	}
+	if _, err := tx.ExecContext(ctx, migrations[index].sql); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"account-legal": "owner_restriction staff_owner_restriction", "account-fraud": "payment_fraud staff_abuse"} {
+		var got string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT a.suspended_reason || ' ' || m.outbound_paused_reason
+			FROM sesame_accounts a JOIN sesame_mail_mailboxes m ON m.account_id = a.id
+			WHERE a.id = $1 AND a.suspended_at IS NOT NULL AND NOT m.outbound_enabled`, id).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s = %q %v, want %q", id, got, err, want)
 		}
 	}
 }

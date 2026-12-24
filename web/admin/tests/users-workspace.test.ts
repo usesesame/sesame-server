@@ -166,7 +166,7 @@ test('suspends with a reason from the list after the inline confirmation and uns
   expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
   expect(reason.tagName).toBe('SELECT')
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'legal_order', 'person_asked'])
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
   await fireEvent.change(reason, { target: { value: 'payment_fraud' } })
@@ -490,7 +490,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(screen.getByText('Sending')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'legal_order', 'person_asked'])
+  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'person_asked'])
   await fireEvent.change(reason, { target: { value: 'abuse' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
@@ -504,19 +504,34 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined)
 })
 
-test('lets staff set statement of reasons source and facts and suppresses email for legal orders', async () => {
+test('staff see that the owner restricted an account and nothing about why', async () => {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
+    if (path === '/v1/admin/users/user-test') return { user: user({ suspendedAt: '2026-08-02T00:00:00Z', suspendedReason: 'owner_restriction', mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_owner_restriction' } }) }
+    return {}
+  })
+  render(App)
+  await findUser()
+  expect(await screen.findByText('Restricted by the owner')).toBeTruthy()
+  api.mutate.mockRejectedValue(new APIError('Only the owner can set, change or lift this restriction.', 403, 'owner_restriction'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
+  expect(await screen.findByText('Only the owner can set, change or lift this restriction.')).toBeTruthy()
+  expect(document.body.textContent).not.toMatch(/legal|order/i)
+})
+
+test('lets staff set statement of reasons source and facts and lets only the owner restrict without an email', async () => {
   mockApp((path) => {
     if (path.startsWith('/v1/admin/users?')) return { users: [user()], total: 1 }
     if (path === '/v1/admin/users/user-test') return { user: user({ mailbox: { address: 'tester@mail.example.invalid', outboundEnabled: true } }) }
     return {}
-  })
+  }, { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] })
   api.mutate.mockResolvedValue({})
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(reason, { target: { value: 'legal_order' } })
-  expect(screen.getByText(/No email is sent for a legal order/)).toBeTruthy()
+  await fireEvent.change(reason, { target: { value: 'owner_restriction' } })
+  expect(screen.getByText(/Mail to them still arrives\. No email is sent\./)).toBeTruthy()
   expect(screen.queryByLabelText('How this was found')).toBeNull()
   await fireEvent.change(reason, { target: { value: 'abuse' } })
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()

@@ -384,6 +384,78 @@ func TestSuspensionBlocksEveryPathWithNoSelfReactivation(t *testing.T) {
 	}
 }
 
+func TestMailToASuspendedAccountIsRetriedForTwoDaysWhateverTheReason(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	ctx := context.Background()
+	for _, reason := range []string{"owner_restriction", "abuse"} {
+		clock := &fakeClock{now: time.Now().UTC()}
+		svc := newTestService(t, store, clock, newFakeDNS())
+		open := func(label string) maildir.Mailbox {
+			t.Helper()
+			accountID := seedAccount(t, store, label, true, false)
+			mb, _, err := openMailbox(t, svc, store, accountID, label+"-"+strings.ReplaceAll(reason, "_", "-"))
+			if err != nil {
+				t.Fatalf("activate %s: %v", label, err)
+			}
+			if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+				t.Fatalf("register key for %s: %v", label, err)
+			}
+			mb.AccountID = accountID
+			return mb
+		}
+		held, sender := open("held"), open("sender")
+		answers := func() (maildir.MTAHookResponse, maildir.MTAHookResponse, error) {
+			t.Helper()
+			to := []maildir.MTAHookAddress{{Address: held.PrimaryAddress}}
+			outside, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+				Context:  maildir.MTAHookContext{Stage: "RCPT"},
+				Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: "outside@partner.test"}, To: to},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			local, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+				Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: sender.OIDCSub}},
+				Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: sender.PrimaryAddress}, To: to},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, lookup := svc.LookupDirectoryByRecipient(ctx, held.PrimaryAddress)
+			return outside, local, lookup
+		}
+		expect := func(when string, status int, recent bool) {
+			t.Helper()
+			outside, local, lookup := answers()
+			for from, answer := range map[string]maildir.MTAHookResponse{"outside": outside, "local": local} {
+				if answer.Action != "reject" || answer.Response == nil || answer.Response.Status != status {
+					t.Fatalf("%s, %s, from %s = %+v, want %d", reason, when, from, answer.Response, status)
+				}
+			}
+			if !errors.Is(lookup, maildir.ErrAccountSuspended) || errors.Is(lookup, maildir.ErrRecentlySuspended) != recent {
+				t.Fatalf("%s, %s, lookup = %v, want recent %v", reason, when, lookup, recent)
+			}
+		}
+		if outside, local, lookup := answers(); outside.Action != "accept" || local.Action != "accept" || lookup != nil {
+			t.Fatalf("before the suspension = %+v %+v %v", outside, local, lookup)
+		}
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = $2, suspended_reason = $3 WHERE id = $1`, held.AccountID, clock.Now(), reason); err != nil {
+			t.Fatal(err)
+		}
+		expect("at once", 451, true)
+		clock.Advance(48*time.Hour - time.Second)
+		expect("just before two days", 451, true)
+		clock.Advance(time.Second)
+		expect("after two days", 550, false)
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NULL, suspended_reason = NULL WHERE id = $1`, held.AccountID); err != nil {
+			t.Fatal(err)
+		}
+		if outside, local, lookup := answers(); outside.Action != "accept" || local.Action != "accept" || lookup != nil {
+			t.Fatalf("after the suspension = %+v %+v %v", outside, local, lookup)
+		}
+	}
+}
+
 func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}

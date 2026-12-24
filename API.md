@@ -1219,25 +1219,25 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   Both sign-up paths check the pause again inside the database transaction.
 - `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
-  `legal_order` or `person_asked`. Any other reason answers
+  `owner_restriction` or `person_asked`. Any other reason answers
   `400 invalid_suspend_reason`, so no free text reaches the audit log. `source`
   is `own_initiative` or `notice`, and `details` is up to 1,500 characters
   with no secret-shaped text. When mail delivery is configured and `reason` is
-  not `legal_order`, it queues one `statement-of-reasons` email in the same
+  not `owner_restriction`, it queues one `statement-of-reasons` email in the same
   transaction as the suspension and its audit entry, or answers
   `503 email_unavailable` when the email outbox cannot join that transaction.
   Repeating a suspension with the same reason skips sending a duplicate email.
   `DELETE` on the same path unsuspends and takes no reason.
 - `POST /v1/admin/users/{accountID}/mail-outbound` takes
   `{reason,source?,details?}`, where `reason` is one of `abuse`,
-  `account_takeover`, `legal_order` or `person_asked`, and pauses the
+  `account_takeover`, `owner_restriction` or `person_asked`, and pauses the
   mailbox's outgoing mail. Incoming mail still arrives. When mail delivery is
-  configured and `reason` is not `legal_order`, it queues one
+  configured and `reason` is not `owner_restriction`, it queues one
   `statement-of-reasons` email in the same transaction as the pause and its
   audit entry, or answers `503 email_unavailable` when the email outbox cannot
   join that transaction. Repeating a pause with the same staff reason skips
   sending a duplicate email. Changing the reason, for example from
-  `legal_order` to `abuse`, sends a fresh statement. `DELETE` on the same path
+  `owner_restriction` to `abuse`, sends a fresh statement. `DELETE` on the same path
   resumes it, including after an automatic pause, and the sending, bounce and
   complaint limits then count only mail after the resume. The audit entry keeps the reason it replaced
   or cleared. An account without a mailbox answers `404`. Both need step-up and
@@ -1264,6 +1264,14 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   in the same transaction as its audit entry. It answers `503` when the email
   outbox cannot take part in that transaction. It needs step-up and
   `users:manage`.
+- `owner_restriction` means the owner restricted the account and keeps the
+  reason outside the server. Only a `super` admin can set, change or lift it,
+  and anyone else gets `403 owner_restriction`. No email is sent, and `source`
+  and `details` are not recorded.
+- Mail to a suspended account is refused as temporary for the first 48 hours
+  after the suspension, whatever its reason, and as permanent after that. The
+  person's own `/v1/mail/mailbox` answer says that outgoing mail is paused and
+  gives no reason.
 - `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
   when the account has a mailbox.
 - `GET /v1/admin/users/{accountID}` includes

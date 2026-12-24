@@ -188,7 +188,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				if !decodeAdminJSON(response, request, &input) {
 					return
 				}
-				if !suspendReasons[input.Reason] {
+				if !adminstore.SuspendReasons[input.Reason] {
 					writeError(response, http.StatusBadRequest, "invalid_suspend_reason", "Choose a reason from the list.")
 					return
 				}
@@ -285,8 +285,6 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 	}
 }
 
-var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
-
 func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
 	source := strings.TrimSpace(rawSource)
 	if !statementSources[source] {
@@ -302,6 +300,9 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this statement of reasons.")
 		return adminstore.RestrictionNotice{}, false
 	}
+	if reason == adminstore.OwnerRestriction {
+		return adminstore.RestrictionNotice{}, true
+	}
 	if source == "" {
 		source = "own_initiative"
 	}
@@ -312,7 +313,7 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 		Source:     source,
 		HasDetails: details != "",
 	}
-	if reason == "legal_order" || a.config.EmailSender == nil {
+	if a.config.EmailSender == nil {
 		return notice, true
 	}
 	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)

@@ -490,6 +490,10 @@ func adminStoreError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusNotFound, "admin_record_not_found", "That record does not exist.")
 		return
 	}
+	if errors.Is(err, adminstore.ErrOwnerRestriction) {
+		writeError(response, http.StatusForbidden, "owner_restriction", "Only the owner can set, change or lift this restriction.")
+		return
+	}
 	if errors.Is(err, adminstore.ErrNotAllowed) {
 		writeError(response, http.StatusConflict, "admin_action_not_allowed", "That admin action is not allowed.")
 		return

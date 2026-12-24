@@ -4,15 +4,26 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 var (
 	ErrNotAbuseTicket          = errors.New("ticket is not an abuse report")
 	ErrTicketClosed            = errors.New("ticket is closed")
 	ErrDecisionAlreadyRecorded = errors.New("abuse decision already recorded")
+	ErrOwnerRestriction        = errors.New("only the owner can set, change or lift this restriction")
 )
 
-var MailOutboundPauseReasons = map[string]bool{"abuse": true, "account_takeover": true, "legal_order": true, "person_asked": true}
+const (
+	OwnerRestriction      = "owner_restriction"
+	staffReasonPrefix     = "staff_"
+	retiredLegalReason    = "legal_order"
+	retiredLegalPauseCode = staffReasonPrefix + retiredLegalReason
+)
+
+var SuspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, OwnerRestriction: true, "person_asked": true}
+
+var MailOutboundPauseReasons = map[string]bool{"abuse": true, "account_takeover": true, OwnerRestriction: true, "person_asked": true}
 
 var WarningReasons = map[string]bool{"spam": true, "phishing": true, "malware": true, "harassment": true, "terms": true}
 
@@ -22,6 +33,26 @@ type RestrictionNotice struct {
 	Source     string
 	HasDetails bool
 	Send       func(tx *sql.Tx, email string) error
+}
+
+func checkOwnerRestriction(actor Account, current, next string) error {
+	if actor.Role != RoleSuper && (current == OwnerRestriction || next == OwnerRestriction) {
+		return ErrOwnerRestriction
+	}
+	return nil
+}
+
+func withoutRetiredReasons(detail map[string]any) map[string]any {
+	if detail["reason"] == retiredLegalReason {
+		detail["reason"] = OwnerRestriction
+		detail["hasDetails"] = false
+		detail["statementEmailed"] = false
+		delete(detail, "source")
+	}
+	if detail["previous_reason"] == retiredLegalPauseCode {
+		detail["previous_reason"] = staffReasonPrefix + OwnerRestriction
+	}
+	return detail
 }
 
 func (s *Store) SetMailOutboundPaused(ctx context.Context, actor Account, accountID string, paused bool, reason, ipHash string) error {
@@ -56,9 +87,12 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 		if err != nil {
 			return err
 		}
+		if err := checkOwnerRestriction(actor, strings.TrimPrefix(previous, staffReasonPrefix), reason); err != nil {
+			return err
+		}
 		detail["previous_reason"] = previous
 		if paused {
-			staffReason := "staff_" + reason
+			staffReason := staffReasonPrefix + reason
 			alreadyPausedSameReason := !currentlyEnabled && previous == staffReason
 			if err := affected(tx.ExecContext(ctx, `
 				UPDATE sesame_mail_mailboxes
