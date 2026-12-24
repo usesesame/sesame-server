@@ -16,6 +16,7 @@ import {
 } from './selfhost-client.mjs'
 import { containerLogs, docker, dockerAllowFailure, mustRun, waitUntil } from './selfhost-docker.mjs'
 import { repositoryRoot, replaceOnce } from './selfhost-doc.mjs'
+import { startOnFreePort } from './selfhost-proxy-port.mjs'
 import { redactSensitiveLog } from './selfhost-recovery.mjs'
 
 const imageRepository = 'ghcr.io/usesesame/sesame-server-selfhost'
@@ -191,7 +192,14 @@ async function main() {
   const trusted = options.proxy === 'traefik' ? traefikNetwork : composeNetwork
 
   await check(`${options.proxy} starts in front of an empty port`, async () => {
-    startProxy()
+    if (options.proxy === 'traefik') return startProxy()
+    await startOnFreePort({
+      port: options.httpsPort,
+      start: startProxy,
+      remove: () => docker(['rm', '--force', proxyContainer]),
+      isRunning: () => docker(['inspect', '--format', '{{.State.Running}}', proxyContainer]).stdout.trim() === 'true',
+      logs: () => containerLogs(proxyContainer),
+    })
   })
 
   await check('the server starts from the compose file in the repository', async () => {

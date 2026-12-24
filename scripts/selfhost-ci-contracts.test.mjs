@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import './mail-network.test.mjs'
+import { startOnFreePort } from './selfhost-proxy-port.mjs'
 import { readSelfHostingDocument, repositoryRoot, replaceOnce, sectionBlocks } from './selfhost-doc.mjs'
 import {
   approvalArguments,
@@ -289,6 +290,56 @@ test('the proxy check images are pinned by digest', () => {
   const bases = [...dockerfile.matchAll(/^FROM (\S+) AS (\w+)$/gm)]
   assert.deepEqual(bases.map((match) => match[2]).sort(), ['caddy', 'nginx', 'traefik'])
   for (const [, image] of bases) assert.match(image, /@sha256:[0-9a-f]{64}$/)
+})
+
+function proxyStart({ holders = [], outcomes = [], ...options }) {
+  const events = []
+  const reports = []
+  let current = null
+  const promise = startOnFreePort({
+    port: 443,
+    seconds: 0.2,
+    interval: 1,
+    settle: 5,
+    holders: () => (holders.length > 1 ? holders.shift() : holders[0] ?? ''),
+    start: () => {
+      current = outcomes.shift() ?? { running: true, logs: '' }
+      events.push('start')
+    },
+    remove: () => events.push('remove'),
+    isRunning: () => current.running,
+    logs: () => current.logs,
+    report: (line) => reports.push(line),
+    ...options,
+  })
+  return { promise, events, reports }
+}
+
+const portTaken = { running: false, logs: 'listening on :443: listen tcp :443: bind: address already in use' }
+
+test('the proxy check waits for a free port and names what held it', async () => {
+  const run = proxyStart({ holders: ['LISTEN 0 1 *:443 other-program', 'LISTEN 0 1 *:443 other-program', ''] })
+  await run.promise
+  assert.deepEqual(run.events, ['start'])
+  assert.deepEqual(run.reports, ['port 443 is taken, waiting:\nLISTEN 0 1 *:443 other-program'])
+})
+
+test('the proxy check starts the proxy again when the port was taken during the start', async () => {
+  const run = proxyStart({ outcomes: [portTaken] })
+  await run.promise
+  assert.deepEqual(run.events, ['start', 'remove', 'start'])
+  assert.match(run.reports[0], /^port 443 was taken while the proxy started/)
+})
+
+test('the proxy check fails when the port stays taken or the proxy stops for another reason', async () => {
+  const held = proxyStart({ holders: ['LISTEN other-program'] })
+  await assert.rejects(held.promise, /stayed taken for 0\.2 seconds by:\nLISTEN other-program/)
+  assert.deepEqual(held.events, [])
+  const always = proxyStart({ outcomes: Array.from({ length: 1000 }, () => portTaken) })
+  await assert.rejects(always.promise, /was taken at every start/)
+  const broken = proxyStart({ outcomes: [{ running: false, logs: 'unknown directive' }] })
+  await assert.rejects(broken.promise, /stopped right after it started:\nunknown directive/)
+  assert.deepEqual(broken.events, ['start'])
 })
 
 test('pull requests build and run the release image, the quick start, the upgrade and every proxy recipe', () => {
