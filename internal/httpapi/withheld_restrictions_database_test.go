@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -625,6 +626,44 @@ func (w *withheldEnv) owedStarts() int {
 	return w.countSince(w.started, `SELECT COUNT(*) FROM sesame_owed_start_notices WHERE owed_at >= $1 AND account_id = $2`, w.account)
 }
 
+func (w *withheldEnv) guideNotices() (int, int) {
+	w.t.Helper()
+	guide, err := os.ReadFile("../../DEPLOYMENT.md")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	const opening, ending = "WITH owed AS (", "ORDER BY notice, account_id;"
+	_, rest, opened := strings.Cut(string(guide), opening)
+	query, _, closed := strings.Cut(rest, ending)
+	if !opened || !closed {
+		w.t.Fatal("DEPLOYMENT.md has no query for the owed notices")
+	}
+	rows, err := w.db.Query(opening + query + ending)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer rows.Close()
+	ended, running := 0, 0
+	for rows.Next() {
+		var account, measure, notice string
+		var started, ends sql.NullTime
+		if err := rows.Scan(&account, &measure, &notice, &started, &ends); err != nil {
+			w.t.Fatal(err)
+		}
+		switch {
+		case account != w.account:
+		case notice == "ended":
+			ended++
+		default:
+			running++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		w.t.Fatal(err)
+	}
+	return ended, running
+}
+
 func (w *withheldEnv) wantStartNotices(started, until time.Time) {
 	w.t.Helper()
 	notices, err := w.accounts.ListNotices(context.Background(), w.account)
@@ -774,7 +813,13 @@ func TestNobodyIsToldOfAStartThatNoLongerHolds(t *testing.T) {
 	} {
 		w.exec(`DELETE FROM sesame_owed_end_notices WHERE account_id = $1`, w.account)
 		w.convert()
+		if ended, running := w.guideNotices(); ended != 0 || running != 2 {
+			t.Fatalf("%s: before it the guide lists %d ended and %d running, want 0 and 2", name, ended, running)
+		}
 		test.change()
+		if ended, running := w.guideNotices(); ended != test.ends || running != 0 {
+			t.Fatalf("%s: the guide lists %d ended and %d running, want %d and 0", name, ended, running, test.ends)
+		}
 		w.exec(`DELETE FROM sesame_account_notices WHERE account_id = $1`, w.account)
 		mails := len(w.outboxRows(w.email))
 		w.tell(test.ends)
@@ -822,6 +867,9 @@ func TestAPauseWithoutAKnownStartNamesNone(t *testing.T) {
 	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_paused_at = NULL WHERE account_id = $1`, w.account)
 	w.exec(`DELETE FROM sesame_owed_start_notices WHERE account_id = $1 AND measure = 'account_suspend'`, w.account)
 	w.exec(`UPDATE sesame_owed_start_notices SET started_at = NULL WHERE account_id = $1`, w.account)
+	if ended, running := w.guideNotices(); ended != 0 || running != 1 {
+		t.Fatalf("the guide lists %d ended and %d running, want 0 and 1", ended, running)
+	}
 	w.tell(1)
 	if _, body := w.lastMail(); !strings.Contains(body, "is paused, and we have no record of when that started. This restriction") {
 		t.Fatalf("notice = %s", body)
