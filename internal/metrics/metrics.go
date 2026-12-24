@@ -34,11 +34,18 @@ type counter struct {
 	value func() uint64
 }
 
+type gauge struct {
+	name  string
+	help  string
+	value func() (int64, bool)
+}
+
 type Registry struct {
 	mutex    sync.Mutex
 	requests map[requestKey]*requestStat
 	pools    []pool
 	counters []counter
+	gauges   []gauge
 }
 
 func New() *Registry {
@@ -78,6 +85,12 @@ func (r *Registry) AddCounter(name, help string, value func() uint64) {
 	r.counters = append(r.counters, counter{name: name, help: help, value: value})
 }
 
+func (r *Registry) AddGauge(name, help string, value func() (int64, bool)) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.gauges = append(r.gauges, gauge{name: name, help: help, value: value})
+}
+
 func statusClass(status int) string {
 	if status < 100 || status > 599 {
 		return "other"
@@ -95,6 +108,7 @@ func (r *Registry) WriteTo(w io.Writer) (int64, error) {
 	}
 	pools := append([]pool(nil), r.pools...)
 	counters := append([]counter(nil), r.counters...)
+	gauges := append([]gauge(nil), r.gauges...)
 	r.mutex.Unlock()
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].route != keys[j].route {
@@ -130,6 +144,13 @@ func (r *Registry) WriteTo(w io.Writer) (int64, error) {
 	}
 	for _, c := range counters {
 		fmt.Fprintf(&out, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", c.name, c.help, c.name, c.name, c.value())
+	}
+	for _, g := range gauges {
+		value, known := g.value()
+		if !known {
+			continue
+		}
+		fmt.Fprintf(&out, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", g.name, g.help, g.name, g.name, value)
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)

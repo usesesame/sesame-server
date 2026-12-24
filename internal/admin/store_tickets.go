@@ -117,7 +117,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	var d TicketDetail
 	var now time.Time
 	var accountID, assigned, abuseOutcome sql.NullString
-	var firstResponse, closedAt, abuseDecidedAt sql.NullTime
+	var firstResponse, closedAt, abuseDecidedAt, abuseReleasedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
 		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
 		       request.diagnostic_code, request.browser_integration, request.request_id,
@@ -126,13 +126,13 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		         SELECT t.id, ROW_NUMBER() OVER (ORDER BY `+activeQueueOrder+`) AS position
 		         FROM sesame_support_requests t WHERE `+notClosedTicketCondition+`
 		       ) queue WHERE queue.id = request.id), 0),
-		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at,
+		       COALESCE(report.report_code, ''), request.abuse_decision_outcome, request.abuse_decided_at, request.abuse_released_at,
 		       COALESCE(account.username, '')
 		FROM sesame_support_requests request
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
 		LEFT JOIN sesame_accounts account ON account.id = request.account_id
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &d.AccountUsername)
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &abuseReleasedAt, &d.AccountUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}
@@ -176,6 +176,10 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	if abuseDecidedAt.Valid {
 		ad := abuseDecidedAt.Time
 		d.AbuseDecidedAt = &ad
+	}
+	if abuseReleasedAt.Valid {
+		released := abuseReleasedAt.Time
+		d.AbuseReleasedAt = &released
 	}
 	d.setFirstReplyDeadline(now)
 
