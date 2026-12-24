@@ -21,6 +21,7 @@ const (
 	hardBounceRatioMinSent    int64 = 10
 	hardBounceRatioPercent    int64 = 5
 	outboundFeedbackWindow          = 24 * time.Hour
+	suspensionRetryWindow           = 48 * time.Hour
 )
 
 func (s *Service) LookupDirectoryBySubject(ctx context.Context, subjectOrAddress string) (DirectoryRecord, error) {
@@ -111,6 +112,9 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	state, err := s.loadAccountState(ctx, s.db, accountID, now)
 	if err != nil {
 		return DirectoryRecord{}, err
+	}
+	if state.RecentlySuspended && state.Ready {
+		return DirectoryRecord{}, ErrRecentlySuspended
 	}
 	if state.Suspended {
 		return DirectoryRecord{}, ErrAccountSuspended
@@ -253,6 +257,7 @@ type recipientMailState struct {
 	MailboxID       string
 	AccountID       string
 	Suspended       bool
+	SuspendedLately bool
 	Ready           bool
 	PaidMail        bool
 	HasPGPKey       bool
@@ -265,14 +270,14 @@ type recipientMailState struct {
 
 func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, address string, now time.Time) (recipientMailState, bool, error) {
 	var st recipientMailState
-	var pgpExpires sql.NullTime
+	var pgpExpires, suspendedAt sql.NullTime
 	var aliasDomain string
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			mb.id,
 			mb.account_id,
 			al.domain,
-			a.suspended_at IS NOT NULL,
+			a.suspended_at,
 			a.ready,
 			EXISTS (
 				SELECT 1 FROM sesame_licences l
@@ -294,7 +299,7 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 		WHERE lower(al.address) = $1 AND al.active = TRUE
 		LIMIT 1
 	`, address, accounts.MailProduct, now).Scan(
-		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.Ready, &st.PaidMail,
+		&st.MailboxID, &st.AccountID, &aliasDomain, &suspendedAt, &st.Ready, &st.PaidMail,
 		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -303,6 +308,8 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 	if err != nil {
 		return recipientMailState{}, false, fmt.Errorf("lookup recipient mail state: %w", err)
 	}
+	st.Suspended = suspendedAt.Valid
+	st.SuspendedLately = recentlySuspended(suspendedAt, now)
 	if !s.isSystemDomain(aliasDomain) {
 		var verified bool
 		if err := q.QueryRowContext(ctx, `
@@ -439,8 +446,8 @@ func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, rec
 		if err != nil {
 			return MTAHookResponse{}, err
 		}
-		if !found || st.Suspended || !st.Ready {
-			return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+		if resp, blocked := checkRecipientAvailable(st, found); blocked {
+			return resp, nil
 		}
 		if resp, blocked := s.checkRecipientEncryptionAndQuota(st, stage, msgSize, now); blocked {
 			return resp, nil
@@ -499,8 +506,8 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 			return MTAHookResponse{}, err
 		}
 		if isLocal {
-			if localRec.Suspended || !localRec.Ready {
-				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+			if resp, blocked := checkRecipientAvailable(localRec, true); blocked {
+				return resp, nil
 			}
 			if resp, blocked := s.checkRecipientEncryptionAndQuota(localRec, stage, msgSize, now); blocked {
 				return resp, nil
@@ -592,6 +599,20 @@ func headerSenderAddresses(message *MTAHookMessage) ([]string, string) {
 		return nil, "Message sender header is invalid"
 	}
 	return addresses, ""
+}
+
+func recentlySuspended(suspendedAt sql.NullTime, now time.Time) bool {
+	return suspendedAt.Valid && now.Sub(suspendedAt.Time) < suspensionRetryWindow
+}
+
+func checkRecipientAvailable(rec recipientMailState, found bool) (MTAHookResponse, bool) {
+	if found && rec.Ready && rec.SuspendedLately {
+		return tempFailHook(451, "4.2.1", "Recipient mailbox unavailable, try again later"), true
+	}
+	if !found || rec.Suspended || !rec.Ready {
+		return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), true
+	}
+	return MTAHookResponse{}, false
 }
 
 func (s *Service) checkRecipientEncryptionAndQuota(rec recipientMailState, stage string, msgSize int64, now time.Time) (MTAHookResponse, bool) {

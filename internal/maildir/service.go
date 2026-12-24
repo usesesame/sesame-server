@@ -52,6 +52,7 @@ type accountState struct {
 	Username           string
 	Ready              bool
 	Suspended          bool
+	RecentlySuspended  bool
 	SecurityGeneration int64
 	PaidMail           bool
 	CreatedAt          time.Time
@@ -237,13 +238,14 @@ func planTierString(paid bool) string {
 
 func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID string, now time.Time) (accountState, error) {
 	var state accountState
+	var suspendedAt sql.NullTime
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			a.id,
 			COALESCE(a.username, ''),
 			a.ready,
 			a.email_verified_at IS NOT NULL,
-			a.suspended_at IS NOT NULL,
+			a.suspended_at,
 			a.security_generation,
 			a.created_at,
 			EXISTS (
@@ -262,7 +264,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		&state.Username,
 		&state.Ready,
 		&state.EmailVerified,
-		&state.Suspended,
+		&suspendedAt,
 		&state.SecurityGeneration,
 		&state.CreatedAt,
 		&state.PaidMail,
@@ -273,6 +275,8 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 	if err != nil {
 		return accountState{}, fmt.Errorf("load account mail state: %w", err)
 	}
+	state.Suspended = suspendedAt.Valid
+	state.RecentlySuspended = recentlySuspended(suspendedAt, now)
 	return state, nil
 }
 
