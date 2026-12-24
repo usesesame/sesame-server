@@ -121,8 +121,9 @@ These settings are optional or have a default:
   the desktop repository's CI. The route exists only under the `project`
   profile. Leave them empty to keep it closed.
 - `SESAME_BACKGROUND_JOBS` set to `off` stops billing maintenance, the email
-  worker, Sync and security record maintenance, the job that lifts ended
-  restrictions, and the project activity refresh, while the API still serves requests. Leave it unset in production.
+  worker, Sync and security record maintenance, the jobs that lift ended
+  restrictions and send owed restriction notices, and the project activity
+  refresh, while the API still serves requests. Leave it unset in production.
   The deploy tool sets it for the candidate check and the rehearsal. An empty
   value means `on`, spaces around the value are ignored, and any other value
   stops the API.
@@ -609,6 +610,38 @@ If a stage fails, the failure is contained and recorded:
 
   Lift each one at its end, not before. The older release sends no notice when
   you do, so write to the person yourself.
+
+  That release also keeps the notices that are already owed and sends none of
+  them. List them once, right after the rollback:
+
+  ```sql
+  WITH owed AS (
+    SELECT account_id, measure, 'ended' AS notice, NULL::timestamptz AS started_at
+    FROM sesame_owed_end_notices
+    UNION ALL
+    SELECT account_id, measure, 'running', started_at
+    FROM sesame_owed_start_notices
+  ), current AS (
+    SELECT id AS account_id, 'account_suspend' AS measure, suspended_at IS NOT NULL AS active,
+      suspended_reason AS reason, suspended_until AS ends_at
+    FROM sesame_accounts
+    UNION ALL
+    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_reason, outbound_paused_until
+    FROM sesame_mail_mailboxes
+  )
+  SELECT account_id, measure, notice, started_at, CASE WHEN active THEN ends_at END AS ends_at
+  FROM owed LEFT JOIN current USING (account_id, measure)
+  WHERE (notice = 'ended' AND active IS NOT TRUE)
+    OR (notice = 'running' AND reason IN ('reason_withheld', 'staff_reason_withheld'))
+  ORDER BY notice, account_id;
+  ```
+
+  If a release with migration 0085 will run again with background jobs on
+  within a day, leave the rows, because it sends every notice that is still
+  true. Otherwise write to each person yourself. Tell them the restriction
+  ended, or when it started and when it ends, and in both cases how to ask for a
+  review. Leave the rows in place then too. The person may get the same notice
+  again after the next deployment, which is better than getting none.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
