@@ -287,7 +287,7 @@ test('the nginx recipe keeps small bodies by default and lets Sync carry a vault
 
 test('the Caddy and nginx checks listen on this machine only and change nothing else in the recipes', () => {
   const caddy = read('deploy', 'selfhost', 'Caddyfile')
-  assert.deepEqual(caddyOnLoopback(caddy).split('\n').filter((line) => !caddy.split('\n').includes(line)), ['\tbind 127.0.0.1 [::1]'])
+  assert.equal(replaceOnce(caddyOnLoopback(caddy), '\tbind 127.0.0.1 [::1]\n', '', 'the bind line'), caddy)
   const nginx = read('deploy', 'selfhost', 'nginx.conf')
   const listens = nginxOnLoopback(nginx).split('\n').filter((line) => /^\s*listen /.test(line)).map((line) => line.trim())
   assert.deepEqual(listens, ['listen 127.0.0.1:80;', 'listen [::1]:80;', 'listen 127.0.0.1:443 ssl;', 'listen [::1]:443 ssl;'])
@@ -295,6 +295,7 @@ test('the Caddy and nginx checks listen on this machine only and change nothing 
   assert.deepEqual(rest(nginxOnLoopback(nginx)), rest(nginx))
   const check = read('scripts', 'selfhost-proxy-check.mjs')
   assert.match(check, /writeFileSync\(file, caddyOnLoopback\(/)
+  assert.ok(check.includes('`${file}:/etc/caddy/Caddyfile:ro`, proxyImages.caddy'), 'Caddy must read the rewritten recipe')
   assert.match(check, /let config = nginxOnLoopback\(/)
 })
 
