@@ -467,6 +467,19 @@ test('delete account opens the typed confirmation and keeps the password and DEL
   expect(auth.deleteAccount).not.toHaveBeenCalled()
 })
 
+test('delete account says when the mail and its backups go, only with a mailbox', async () => {
+  const promise = 'Mail is gone within a day. Backups expire later.'
+  mockAccess(bootstrap({ mail: { url: 'https://mail.example.invalid/', hasMailbox: true } }))
+  const withMail = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  expect(await screen.findByText(promise)).toBeTruthy()
+  withMail.unmount()
+
+  mockAccess(bootstrap({ mail: { url: 'https://mail.example.invalid/', hasMailbox: false } }))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  await screen.findByText('No mailbox yet')
+  expect(screen.queryByText(promise)).toBeNull()
+})
+
 async function openPasskeyDelete(onSignedOut = vi.fn()) {
   mockAccess(passkeyOnlyBootstrap())
   render(AccountPage, { account, authState: authenticated, onSignedOut })

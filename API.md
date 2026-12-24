@@ -517,7 +517,10 @@ refuses the sign-in instead of creating a session.
   `503 account_delete_unavailable` and changes nothing when the synced vault
   cannot be deleted. That includes a server that holds synced vaults while its
   `SESAME_SYNC_OWNER_PEPPER` is missing, too short or different from the value
-  the vaults were saved with.
+  the vaults were saved with. When the account had a mailbox, the same
+  transaction records that its mail has to go, as
+  [Sesame Mail deletion](#sesame-mail-deletion) describes. A staff deletion
+  does the same.
 - `GET /v1/account/sync-vault` returns
   `{available,hasVault,approvedDevices,updatedAt?}`. `available` is false when
   this server has no Sync store, and the response never holds ciphertext,
@@ -951,6 +954,32 @@ mailbox that is already paused queues nothing. If the statement cannot be
 queued, the pause, the event and the alert roll back and the feedback or MTA
 hook call fails. A deployment without a transactional email sender pauses
 without a statement.
+
+## Sesame Mail deletion
+
+Deleting an account records a deletion for its mailbox in the same
+transaction, for a person and for staff alike. The record holds an id, the
+primary address, the aliases and the time. An account without a mailbox records
+nothing, and a deletion that rolls back records nothing.
+
+Three private routes serve the mail engine with the `X-Sesame-Mail-Secret`
+header.
+
+- `GET /v1/internal/mail/deletions` returns
+  `{deletions:[{id,address,aliases,deletedAt}],withheld}`, at most 10 in id
+  order. `after` takes the last id of a page and returns the next one. A
+  deletion whose primary address belongs to a mailbox again is left out and
+  counted in `withheld`, so nobody loses mail to an older deletion.
+- `DELETE /v1/internal/mail/deletions/{deletionID}` forgets the record and its
+  addresses. The engine calls it once the mailbox, the waiting messages and the
+  stored bodies are gone. It answers `204`, also for an id that is already gone.
+- `POST /v1/internal/mail/deletions/leftovers` takes `{addresses}`, at most
+  500, and returns `{leftover,waiting}`. `leftover` counts the addresses with no
+  mailbox and no deletion, `waiting` the ones a deletion still covers. It never
+  returns an address, and a suspended account's mailbox counts as neither.
+
+The engine starts within a minute or two of the deletion and finishes in a few
+hours. Backups made before that keep the mail until they expire.
 
 ## Sync (off until the operator turns it on)
 

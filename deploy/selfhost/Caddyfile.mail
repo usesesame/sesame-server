@@ -58,6 +58,27 @@ https://api.{$SESAME_MAIL_PRIMARY_DOMAIN}:9443 {
   handle @directory {
     reverse_proxy mail-api:8787
   }
+  @listDeletions {
+    method GET
+    path /v1/internal/mail/deletions
+  }
+  handle @listDeletions {
+    reverse_proxy mail-api:8787
+  }
+  @finishDeletion {
+    method DELETE
+    path_regexp ^/v1/internal/mail/deletions/[A-Za-z0-9_-]+$
+  }
+  handle @finishDeletion {
+    reverse_proxy mail-api:8787
+  }
+  @countLeftovers {
+    method POST
+    path /v1/internal/mail/deletions/leftovers
+  }
+  handle @countLeftovers {
+    reverse_proxy mail-api:8787
+  }
   respond 404
 }
 https://mx1.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
