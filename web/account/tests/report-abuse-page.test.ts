@@ -162,3 +162,31 @@ test('allows an anonymous child abuse report without an email and resets the bon
   await fireEvent.click(screen.getByRole('button', { name: 'Send another report' }))
   expect((screen.getByLabelText(/I confirm in good faith/) as HTMLInputElement).checked).toBe(false)
 })
+
+test('tells someone in danger to call 112 before sending an urgent report', async () => {
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.endsWith('/v1/auth/csrf')) return jsonResponse({ token: 'csrf-test' })
+    if (url.endsWith('/v1/auth/work-challenge')) return jsonResponse({ required: false })
+    return jsonResponse({ reference: 'ticket-danger' }, 202)
+  })
+  render(ReportAbusePage)
+  const emailField = screen.getByLabelText('Your email') as HTMLInputElement
+  expect(screen.queryByText(/112/)).toBeNull()
+  expect(emailField.required).toBe(true)
+  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'danger' } })
+  const notice = screen.getByText(/Call 112 first/)
+  expect(notice.closest('[aria-live="polite"]')).not.toBeNull()
+  expect(notice.compareDocumentPosition(screen.getByLabelText('Details')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(emailField.required).toBe(false)
+  expect(fetchMock).not.toHaveBeenCalled()
+  await fireEvent.input(screen.getByLabelText('Address you are reporting'), { target: { value: 'sender@mail.example.invalid' } })
+  await fireEvent.input(screen.getByLabelText('Details'), { target: { value: 'This person wrote that they will hurt someone.' } })
+  await fireEvent.click(screen.getByLabelText(/I confirm in good faith/))
+  await fireEvent.click(screen.getByRole('button', { name: 'Send report' }))
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Report ticket-danger received' })).toBeTruthy())
+  expect(screen.getByText('If someone is still in danger, call 112.')).toBeTruthy()
+  const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/abuse/reports'))!
+  const body = JSON.parse(String(init.body))
+  expect(body.kind).toBe('danger')
+  expect(body.email).toBeUndefined()
+})

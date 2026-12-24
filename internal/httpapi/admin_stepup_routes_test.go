@@ -51,6 +51,7 @@ var adminMutatingRoutes = []adminMutatingRoute{
 	{http.MethodPatch, "/v1/admin/admins/{adminID}", true},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/reply", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/decision", false},
+	{http.MethodPost, "/v1/admin/support/{ticketID}/release", true},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/notes", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/assign", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/status", false},

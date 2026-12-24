@@ -563,7 +563,11 @@
       if (ticketDrafts[id] !== source) return
       const loaded = await refreshQueueAfterWrite()
       if (loaded && refreshed && current()) showNotice(message)
-    } catch (reason) { if (current()) showError(reason) } finally { finishTicketWrite(source) }
+    } catch (reason) {
+      if (!current()) return
+      if (reason instanceof APIError && reason.code === 'report_not_held') await inspectTicket(id)
+      if (current()) showError(reason)
+    } finally { finishTicketWrite(source) }
   }
 
   function finishTicketWrite(source: typeof draft) {
@@ -667,6 +671,12 @@
       if (details.trim()) payload.details = details.trim()
     }
     return payload
+  }
+
+  async function releaseReport() {
+    const confirmation = pending
+    await updateTicket('release', {}, 'Report released.')
+    if (pending === confirmation) cancelPending()
   }
 
   function setTicketStatus(select: HTMLSelectElement) {
@@ -1466,6 +1476,16 @@
                   <h3>Abuse decision</h3>
                   {#if selectedTicket.abuseDecisionOutcome}
                     <p class="empty">Decision recorded: {ABUSE_DECISION_OUTCOME_LABELS[selectedTicket.abuseDecisionOutcome] ?? selectedTicket.abuseDecisionOutcome}{#if selectedTicket.abuseDecidedAt} · {date(selectedTicket.abuseDecidedAt)}{/if}.</p>
+                    {#if selectedTicket.abuseDecisionOutcome === 'referred'}
+                      {#if selectedTicket.abuseReleasedAt}
+                        <p class="empty">Released {date(selectedTicket.abuseReleasedAt)}.</p>
+                      {:else if pending === `release-report:${selectedTicket.id}`}
+                        <ConfirmRow message="Release this report? It's deleted 90 days after it's closed or released, whichever is later, or when its reporter deletes their account. You can't hold it again." action="Release report" busy={draft.posting} onConfirm={releaseReport} onCancel={cancelPending} />
+                      {:else}
+                        <p class="empty">Kept until staff release it.</p>
+                        {#if canSupport}<button disabled={draft.posting} onclick={() => { cancelPending(); pending = `release-report:${selectedTicket!.id}` }}>Release report</button>{/if}
+                      {/if}
+                    {/if}
                   {:else if canSupport && selectedTicket.status !== 'closed'}
                     <div class="reply-composer">
                       <label>Outcome<select aria-label="Abuse decision outcome" disabled={draft.posting} bind:value={draft.outcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>

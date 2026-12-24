@@ -684,17 +684,17 @@ normal authorization failure and must link again.
   same allowlist.
 - `POST /v1/abuse/reports` takes
   `{name?,email?,reportedAddress,kind,details,headers?,bonaFide,work?}` and returns
-  `202 {reference}`. `kind` is `spam`, `phishing`, `malware`, `harassment`,
+  `202 {reference}`. `kind` is `danger`, `spam`, `phishing`, `malware`, `harassment`,
   `child_abuse` or `other`. `name` is optional, up to 120 characters with no
   line breaks or control characters. `email` is required except when `kind` is
-  `child_abuse`, where it may be omitted to submit anonymously, though a
-  non-empty email is still validated. `bonaFide` must be `true`. `details` is
+  `child_abuse` or `danger`, where it may be omitted to submit anonymously,
+  though a non-empty email is still validated. `bonaFide` must be `true`. `details` is
   10 to 4,000 characters and `headers` up to 3,500. The report becomes a
   support ticket in the `abuse` category, with `urgent` priority for
-  `child_abuse`, `high` for phishing, malware and harassment, and `normal`
+  `child_abuse` and `danger`, `high` for phishing, malware and harassment, and `normal`
   otherwise. One client can send 5 reports an hour, and 5 a day for one
   reporter email from one client. One email gets at most 5 receipts a day;
-  anonymous child abuse reports queue no receipt email.
+  reports without an email queue no receipt.
   The support form cannot file `abuse` tickets.
 - `GET /v1/account/support` lists requests owned by the signed-in account,
   including unread staff-reply counts and close/reopen eligibility.
@@ -735,7 +735,10 @@ one; the 30-day reopen window is unchanged, and no email is sent for that
 close. Scheduled maintenance deletes a closed request and its linked email
 outbox rows 90 days after closure. Open, in-progress, and waiting requests are
 never deleted by retention, and a request with recent activity is never closed
-automatically.
+automatically. An abuse report referred to the authorities is kept until staff
+release it. A released report is deleted 90 days after closing or release,
+whichever is later, or at once if its reporter deletes their account after the
+release.
 
 Guest and signed-in intake returns the reference and, when SMTP is configured,
 queues a receipt to the requester that carries only the reference and the
@@ -1280,14 +1283,21 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   transaction, or answers `503 email_unavailable` when mail delivery is not
   configured. It answers `400 not_abuse_ticket` for non-abuse tickets,
   `409 ticket_closed` for closed tickets, and `409 decision_already_recorded`
-  when a decision was already recorded. Tickets recorded as `referred` are
-  exempt from automatic closing until staff closes them. It returns
+  when a decision was already recorded. A `referred` report is held.
+  It isn't closed or deleted automatically, even after staff close it or its
+  reporter deletes their account, until staff release it. It returns
   `200 {ticket,emailSent}`. Replying through
   `POST /v1/admin/support/{ticketID}/reply` to an anonymous abuse ticket with
   no reporter email answers `409 anonymous_ticket`. A reply to a ticket from a
   signed-in account with no email is posted in the support portal and sends no
   email. Support tickets carry `accountUsername?` when the requester's account
   has a username, and the ticket list `query` also matches that username.
+- `POST /v1/admin/support/{ticketID}/release` ends the hold on a `referred`
+  report with an audit entry and returns `204`. It needs step-up and
+  `support:manage`. The report is then deleted 90 days after it was closed or
+  released, whichever is later, or at once if its reporter deletes their
+  account. It answers `409 report_not_held` when the
+  report was never referred or is already released.
 - `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
   `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
   in the same transaction as its audit entry. It answers `503` when the email
