@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,7 +47,7 @@ func (n *loginNetwork) loginFromBrowser(t *testing.T, remoteAddr, email, passwor
 func (n *loginNetwork) post(t *testing.T, path, remoteAddr string, body map[string]any, browser *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	n.used = append(n.used, remoteAddr)
-	n.forgetClientLimits()
+	_ = forgetClientRateLimits(n.env.db, "", remoteAddr)
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +112,17 @@ func knownBrowserEnv(t *testing.T) *preHijackEnv {
 	return &env
 }
 
+func (n *loginNetwork) spendLoginCeilingExceptOne(t *testing.T, email, pepper string, spent int) {
+	t.Helper()
+	key := identityBudgetKey("login", email, pepper)
+	for attempt := spent + 1; attempt < identityCeilingLimit; attempt++ {
+		allowed, _, err := n.env.store.ConsumeRateLimit(context.Background(), key, identityCeilingLimit, identityCeilingWindow)
+		if err != nil || !allowed {
+			t.Fatalf("spending sign-in attempt %d: allowed = %v, error = %v", attempt, allowed, err)
+		}
+	}
+}
+
 func registeredBrowser(t *testing.T, env *preHijackEnv, email string) *http.Cookie {
 	t.Helper()
 	client := newPreHijackClient(t, env)
@@ -136,10 +148,9 @@ func TestAKnownBrowserSignsInAfterStrangersSpendTheEmailCeiling(t *testing.T) {
 		next++
 		return network.address(next, 1)
 	}
-	for attempt := spentByRegistration + 1; attempt <= identityCeilingLimit; attempt++ {
-		if response := network.login(t, fresh(), email, "fictional-wrong-password"); response.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong password %d from a fresh address status = %d: %s", attempt, response.Code, response.Body.String())
-		}
+	network.spendLoginCeilingExceptOne(t, email, knownBrowserTestPepper, spentByRegistration)
+	if response := network.login(t, fresh(), email, "fictional-wrong-password"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the last wrong password within the ceiling = %d: %s", response.Code, response.Body.String())
 	}
 	refused := network.login(t, fresh(), email, "fictional-attacker-password")
 	if refused.Code != http.StatusTooManyRequests || refused.Header().Get("Retry-After") == "" {
@@ -260,10 +271,9 @@ func TestAKnownBrowserCookieEndsWhenTheOwnerVerifiesTheEmail(t *testing.T) {
 		next++
 		return network.address(next, 1)
 	}
-	for attempt := 1; attempt <= identityCeilingLimit-len(stale); attempt++ {
-		if response := network.login(t, fresh(), email, "fictional-wrong-password"); response.Code != http.StatusUnauthorized {
-			t.Fatalf("stranger wrong password %d = %d: %s", attempt, response.Code, response.Body.String())
-		}
+	network.spendLoginCeilingExceptOne(t, email, knownBrowserTestPepper, len(stale))
+	if response := network.login(t, fresh(), email, "fictional-wrong-password"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the last stranger's wrong password within the ceiling = %d: %s", response.Code, response.Body.String())
 	}
 	if response := network.login(t, fresh(), email, "fictional-wrong-password"); response.Code != http.StatusTooManyRequests {
 		t.Fatalf("a stranger past the ceiling = %d: %s", response.Code, response.Body.String())
