@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import './mail-network.test.mjs'
-import { startOnFreePort } from './selfhost-proxy-port.mjs'
+import { portHolders, proxySettleMilliseconds, startOnFreePort } from './selfhost-proxy-port.mjs'
 import { readSelfHostingDocument, repositoryRoot, replaceOnce, sectionBlocks } from './selfhost-doc.mjs'
 import {
   approvalArguments,
@@ -307,7 +307,7 @@ function proxyStart({ holders = [], outcomes = [], ...options }) {
       events.push('start')
     },
     remove: () => events.push('remove'),
-    isRunning: () => current.running,
+    isRunning: () => (current.polls > 0 ? Boolean(current.polls--) : current.running),
     logs: () => current.logs,
     report: (line) => reports.push(line),
     ...options,
@@ -316,6 +316,12 @@ function proxyStart({ holders = [], outcomes = [], ...options }) {
 }
 
 const portTaken = { running: false, logs: 'listening on :443: listen tcp :443: bind: address already in use' }
+
+const nginxGaveUp = {
+  running: false,
+  polls: 3,
+  logs: 'nginx: [emerg] bind() to 0.0.0.0:443 failed (98: Address already in use)\n[notice] 1#1: try again to bind() after 500ms\nnginx: [emerg] still could not bind()',
+}
 
 test('the proxy check waits for a free port and names what held it', async () => {
   const run = proxyStart({ holders: ['LISTEN 0 1 *:443 other-program', 'LISTEN 0 1 *:443 other-program', ''] })
@@ -331,15 +337,46 @@ test('the proxy check starts the proxy again when the port was taken during the 
   assert.match(run.reports[0], /^port 443 was taken while the proxy started/)
 })
 
+test('the proxy check outwaits the retries nginx makes before it gives up', async () => {
+  const holders = ['', '', 'LISTEN other-program', '']
+  const run = proxyStart({ holders, outcomes: [nginxGaveUp], settle: 200 })
+  await run.promise
+  assert.deepEqual(run.events, ['start', 'remove', 'start'])
+  assert.deepEqual(run.reports, ['port 443 was taken while the proxy started:\nLISTEN other-program'])
+  assert.ok(proxySettleMilliseconds >= 5000, 'nginx retries for about 2.5 seconds, so the check has to watch it for longer')
+})
+
+test('the port holder is found without sudo and a closed connection is not one', () => {
+  const calls = []
+  const plain = { status: 0, stdout: 'LISTEN other-program\n', stderr: '' }
+  for (const refuse of [() => { throw new Error('spawnSync sudo ENOENT') }, () => ({ status: 1, stdout: '', stderr: 'a password is required' })]) {
+    const found = portHolders(443, (command, args) => {
+      calls.push([command, ...args])
+      return command === 'sudo' ? refuse() : plain
+    })
+    assert.equal(found, 'LISTEN other-program')
+  }
+  assert.deepEqual(calls[0], ['sudo', '-n', 'ss', '-Hantp', 'exclude', 'time-wait', 'sport = :443'])
+  assert.deepEqual(calls[1], ['ss', '-Hantp', 'exclude', 'time-wait', 'sport = :443'])
+  assert.throws(() => portHolders(443, () => ({ status: 255, stdout: '', stderr: 'bad filter' })), /ss exited 255: bad filter/)
+})
+
+test('the Caddy and nginx checks start on a free port and the Traefik one does not wait', () => {
+  const check = read('scripts', 'selfhost-proxy-check.mjs')
+  assert.match(check, /if \(options\.proxy === 'traefik'\) return startProxy\(\)\n\s+await startOnFreePort\(\{\n\s+port: options\.httpsPort,\n\s+start: startProxy,/)
+})
+
 test('the proxy check fails when the port stays taken or the proxy stops for another reason', async () => {
   const held = proxyStart({ holders: ['LISTEN other-program'] })
   await assert.rejects(held.promise, /stayed taken for 0\.2 seconds by:\nLISTEN other-program/)
   assert.deepEqual(held.events, [])
   const always = proxyStart({ outcomes: Array.from({ length: 1000 }, () => portTaken) })
-  await assert.rejects(always.promise, /was taken at every start/)
+  await assert.rejects(always.promise, /was taken for 0\.2 seconds, the last time while the proxy started/)
   const broken = proxyStart({ outcomes: [{ running: false, logs: 'unknown directive' }] })
   await assert.rejects(broken.promise, /stopped right after it started:\nunknown directive/)
   assert.deepEqual(broken.events, ['start'])
+  const other = proxyStart({ outcomes: [{ running: false, logs: 'listening on :80: listen tcp :80: bind: address already in use' }] })
+  await assert.rejects(other.promise, /stopped right after it started/)
 })
 
 test('pull requests build and run the release image, the quick start, the upgrade and every proxy recipe', () => {
