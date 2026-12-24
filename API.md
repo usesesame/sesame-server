@@ -1295,6 +1295,10 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   ends and both counts are present only for `reason_withheld`, and a count is
   left out until the first extension. The person's own mailbox answer and the engine's directory answer never carry a
   pause reason.
+- Mail to a suspended account is refused as temporary for the first 48 hours
+  after the suspension, whatever its reason, and as permanent after that. In
+  those 48 hours the recipient lookup answers `423 recipient_unavailable`, and
+  after them `404 directory_entry_not_found`.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is

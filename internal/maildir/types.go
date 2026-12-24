@@ -3,6 +3,7 @@ package maildir
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -41,6 +42,7 @@ const (
 var (
 	ErrNotFound              = errors.New("mail resource not found")
 	ErrAccountSuspended      = errors.New("sesame account is suspended")
+	ErrRecentlySuspended     = fmt.Errorf("%w since less than two days ago", ErrAccountSuspended)
 	ErrEmailUnverified       = errors.New("account email address is not verified")
 	ErrPaidPlanRequired      = errors.New("paid mail plan is required")
 	ErrInvalidLocalPart      = errors.New("email local part is invalid")

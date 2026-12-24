@@ -696,6 +696,10 @@ func (a *api) mailInternalLookupRecipient(response http.ResponseWriter, request 
 	address := strings.TrimSpace(request.URL.Query().Get("address"))
 	rec, err := a.config.MailDir.LookupDirectoryByRecipient(request.Context(), address)
 	if err != nil {
+		if errors.Is(err, maildir.ErrRecentlySuspended) {
+			writeError(response, http.StatusLocked, "recipient_unavailable", "Mail for this recipient can't be accepted right now. Try again later.")
+			return
+		}
 		if errors.Is(err, maildir.ErrNotFound) || errors.Is(err, maildir.ErrAccountSuspended) || errors.Is(err, maildir.ErrEmailUnverified) {
 			writeError(response, http.StatusNotFound, "directory_entry_not_found", "Recipient directory entry was not found.")
 			return
