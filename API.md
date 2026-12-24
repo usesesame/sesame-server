@@ -1249,31 +1249,65 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   A stale or unchanged setting returns `409 registration_changed`. Public
   registration is unavailable even if a stored setting says otherwise.
   Both sign-up paths check the pause again inside the database transaction.
-- `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
+- `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?,endsAt?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
-  `legal_order` or `person_asked`. Any other reason answers
+  `reason_withheld` or `person_asked`. Any other reason answers
   `400 invalid_suspend_reason`, so no free text reaches the audit log. `source`
   is `own_initiative` or `notice`, and `details` is up to 1,500 characters
-  with no secret-shaped text. When mail delivery is configured and `reason` is
-  not `legal_order`, it queues one `statement-of-reasons` email in the same
-  transaction as the suspension and its audit entry, or answers
+  with no secret-shaped text. When mail delivery is configured, it queues one
+  `statement-of-reasons` email in the same transaction as the suspension and its audit entry, or answers
   `503 email_unavailable` when the email outbox cannot join that transaction.
   Repeating a suspension with the same reason skips sending a duplicate email.
   `DELETE` on the same path unsuspends and takes no reason.
 - `POST /v1/admin/users/{accountID}/mail-outbound` takes
-  `{reason,source?,details?}`, where `reason` is one of `abuse`,
-  `account_takeover`, `legal_order` or `person_asked`, and pauses the
+  `{reason,source?,details?,endsAt?}`, where `reason` is one of `abuse`,
+  `account_takeover`, `reason_withheld` or `person_asked`, and pauses the
   mailbox's outgoing mail. Incoming mail still arrives. When mail delivery is
-  configured and `reason` is not `legal_order`, it queues one
+  configured, it queues one
   `statement-of-reasons` email in the same transaction as the pause and its
   audit entry, or answers `503 email_unavailable` when the email outbox cannot
   join that transaction. Repeating a pause with the same staff reason skips
   sending a duplicate email. Changing the reason, for example from
-  `legal_order` to `abuse`, sends a fresh statement. `DELETE` on the same path
+  `abuse` to `account_takeover`, sends a fresh statement. `DELETE` on the same path
   resumes it, including after an automatic pause, and the sending, bounce and
   complaint limits then count only mail after the resume. The audit entry keeps the reason it replaced
   or cleared. An account without a mailbox answers `404`. Both need step-up and
   `users:manage`.
+- `reason_withheld` is a suspension or pause whose reason the owner can't give
+  yet. Only a `super` admin can set, change, extend or lift it, and anyone else
+  gets `403 owner_only_restriction`. It needs `endsAt`, an RFC 3339 time at most
+  48 hours away, rounded down to the minute, and takes no `source` or
+  `details`. A missing or later end, or an `endsAt` with any other reason,
+  answers `400 invalid_restriction_end`. An account that already has that
+  restriction answers `409 restriction_active`.
+  `POST /v1/admin/users/{accountID}/suspend/extend` and
+  `POST /v1/admin/users/{accountID}/mail-outbound/extend` take `{endsAt}`, a
+  later end at most 30 days from now, and answer `409 nothing_to_extend` when
+  no such restriction is running.
+- The person is told when a `reason_withheld` restriction starts and is
+  extended, in the same transaction as the change and its audit entry. The text
+  gives the end and the ways to contest it, and it is the same whatever the
+  cause. An extension also names the start and says that there is no fixed total
+  limit. Without a transactional email sender, setting or extending answers
+  `503 email_unavailable`, and with `SESAME_BACKGROUND_JOBS=off` it answers
+  `503 background_jobs_off`, because nothing would lift the restriction.
+- A `reason_withheld` restriction lifts by itself within about a minute of its
+  end. Lifting, by itself or by hand, never waits for email. It records in the
+  same transaction that an end notice is owed, and a separate job sends that
+  notice once. Both jobs run every minute, and a failed lift or notice is logged
+  and tried again. A pass of notices takes at most 30 seconds and never holds up
+  a lift. The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit
+  entry marks the notice as sent.
+- Migration 0085 gives every older `legal_order` restriction the reason
+  `reason_withheld` and an end 48 hours later, and records that its start notice
+  is owed. The same job sends it once, with the real start if it is known and
+  the end, and `user.suspend.notice` or `mail.outbound.pause.notice` marks it as
+  sent. If the restriction was lifted, extended or changed first, no start
+  notice is sent.
+- With `SESAME_BACKGROUND_JOBS=off` owed notices are kept and wait until the
+  server runs with background jobs on.
+- `statementEmailed` in an audit entry is `true` when the notice was queued to
+  at least one address, and `false` when it was only stored in the account.
 - `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,
   where `outcome` is `action_taken`, `no_action` or `referred` and `summary`
   is 10 to 2,000 characters with no secret-shaped text. It requires
@@ -1303,8 +1337,12 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   in the same transaction as its audit entry. It answers `503` when the email
   outbox cannot take part in that transaction. It needs step-up and
   `users:manage`.
-- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
-  when the account has a mailbox.
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedAt?,outboundPausedUntil?,outboundPauseExtensions?}`
+  when the account has a mailbox, and `suspendedUntil?` and
+  `suspensionExtensions?` beside `suspendedReason?`. The start of a pause, both
+  ends and both counts are present only for `reason_withheld`, and a count is
+  left out until the first extension. The person's own mailbox answer and the engine's directory answer never carry a
+  pause reason.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is

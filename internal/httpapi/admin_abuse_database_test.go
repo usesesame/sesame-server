@@ -494,7 +494,7 @@ func TestAdminAbuseDecisionAndCloseRaceRespectsRowLock(t *testing.T) {
 	}
 }
 
-func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T) {
+func TestAdminPauseAndSuspendSendStatementOfReasons(t *testing.T) {
 	queued := &lateQueuedEmail{}
 	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
 	queued.db = env.db
@@ -578,19 +578,6 @@ func TestAdminPauseAndSuspendSendStatementOfReasonsExceptLegalOrder(t *testing.T
 	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || found {
 		t.Fatalf("statement shown after the unsuspension = %+v %v %v", statement, found, err)
 	}
-
-	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/mail-outbound", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-		t.Fatalf("legal_order pause = %d %s", rec.Code, rec.Body.String())
-	}
-	if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, "/v1/admin/users/dsa-user/suspend", map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-		t.Fatalf("legal_order suspend = %d %s", rec.Code, rec.Body.String())
-	}
-	if len(env.outboxRows(email)) != 2 {
-		t.Fatalf("legal_order should queue no email, got %d rows", len(env.outboxRows(email)))
-	}
-	if statement, found, err := env.accounts.LatestSuspensionStatement(context.Background(), "dsa-user"); err != nil || found {
-		t.Fatalf("an older statement shown for a later suspension = %+v %v %v", statement, found, err)
-	}
 }
 
 func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
@@ -640,9 +627,11 @@ func TestTheShownStatementBelongsToTheCurrentSuspension(t *testing.T) {
 	if _, found := shown(); !found {
 		t.Fatal("a repeated suspension with the same reason lost its statement")
 	}
-	act("suspend", "legal_order")
+	if _, err := env.db.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_reason = 'payment_fraud' WHERE id = 'dsa-current'`); err != nil {
+		t.Fatal(err)
+	}
 	if statement, found := shown(); found {
-		t.Fatalf("the abuse statement shown after the reason changed to legal_order = %+v", statement)
+		t.Fatalf("the abuse statement shown after the reason changed = %+v", statement)
 	}
 }
 

@@ -70,6 +70,10 @@ func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]st
 	if inserted, _ := result.RowsAffected(); inserted == 0 {
 		return nil, ErrNotFound
 	}
+	return NoticeAddresses(ctx, tx, accountID)
+}
+
+func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT email FROM sesame_accounts
 		WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
