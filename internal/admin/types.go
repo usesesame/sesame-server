@@ -460,6 +460,7 @@ type TicketDetail struct {
 	DiagnosticReportCode string          `json:"diagnosticReportCode,omitempty"`
 	AbuseDecisionOutcome string          `json:"abuseDecisionOutcome,omitempty"`
 	AbuseDecidedAt       *time.Time      `json:"abuseDecidedAt,omitempty"`
+	AbuseReleasedAt      *time.Time      `json:"abuseReleasedAt,omitempty"`
 	LinkedDevices        []Device        `json:"linkedDevices,omitempty"`
 	Messages             []TicketMessage `json:"messages"`
 	Notes                []TicketNote    `json:"notes"`
