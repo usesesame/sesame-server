@@ -176,6 +176,27 @@ func TestStuckNoticesNeverHoldUpALift(t *testing.T) {
 	})
 }
 
+func TestAPassOfNoticesEndsWithItsBudget(t *testing.T) {
+	store, exec, _ := restrictionFixtures(t, "ended-budget", 1)
+	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) VALUES ('ended-budget-1', 'account_suspend')`)
+	const budget = 200 * time.Millisecond
+	left := make(chan time.Duration, 1)
+	startRestrictionJobs(t, true, store.DB(), time.Hour, budget, func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.RestrictionNews) (bool, error) {
+		deadline, _ := ctx.Deadline()
+		left <- time.Until(deadline)
+		<-ctx.Done()
+		return false, ctx.Err()
+	})
+	select {
+	case remaining := <-left:
+		if remaining > budget {
+			t.Fatalf("a notice could still take %s of a pass of %s", remaining, budget)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no notice was tried")
+	}
+}
+
 func TestALiftOutwaitsAStuckNoticeForTheSamePerson(t *testing.T) {
 	store, exec, holds := restrictionFixtures(t, "ended-same", 1)
 	exec(`INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes, outbound_enabled, outbound_paused_reason, outbound_paused_at, outbound_paused_until)
