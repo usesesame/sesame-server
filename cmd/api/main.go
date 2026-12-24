@@ -320,7 +320,10 @@ func main() {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}})
 	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
-		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval, httpapi.WithheldRestrictionEnded(emailSender, webOrigin))
+		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)
+	}})
+	jobs = append(jobs, backgroundJob{name: "restriction notices", run: func(ctx context.Context) {
+		runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, webOrigin))
 	}})
 	if backgroundJobsOn {
 		maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
@@ -661,11 +664,12 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 	}
 }
 
-const endedRestrictionsInterval = time.Minute
+const (
+	endedRestrictionsInterval = time.Minute
+	restrictionNoticesBudget  = 30 * time.Second
+)
 
-var owedEndNoticesBudget = 30 * time.Second
-
-func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duration, tell adminstore.RestrictionTeller) {
+func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -676,11 +680,23 @@ func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duratio
 		if lifted > 0 {
 			slog.Info("lifted ended restrictions", "count", lifted)
 		}
-		noticeContext, cancel := context.WithTimeout(ctx, owedEndNoticesBudget)
-		_, unsent, err := adminstore.SendOwedEndNotices(noticeContext, db, tell)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runRestrictionNotices(ctx context.Context, db *sql.DB, interval, budget time.Duration, tell adminstore.RestrictionTeller) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		passContext, cancel := context.WithTimeout(ctx, budget)
+		_, unsent, err := adminstore.SendOwedNotices(passContext, db, tell)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("Sesame API could not tell everyone that a restriction ended and will try again", "failed", unsent, "error", err)
+			slog.Warn("Sesame API could not send every owed restriction notice and will try again", "failed", unsent, "error", err)
 		}
 		select {
 		case <-ctx.Done():

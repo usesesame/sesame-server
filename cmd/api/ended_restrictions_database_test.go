@@ -34,124 +34,187 @@ func (b *syncBuffer) String() string {
 	return b.buffer.String()
 }
 
-func TestTheRestrictionJobLiftsAtStartRetriesAndLogsNoNames(t *testing.T) {
+func startRestrictionJobs(t *testing.T, enabled bool, db *sql.DB, interval, budget time.Duration, tell adminstore.RestrictionTeller) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var group sync.WaitGroup
+	startBackgroundJobs(ctx, &group, enabled, []backgroundJob{
+		{name: "ended restrictions", run: func(ctx context.Context) { runEndedRestrictions(ctx, db, interval) }},
+		{name: "restriction notices", run: func(ctx context.Context) { runRestrictionNotices(ctx, db, interval, budget, tell) }},
+	})
+	stop := sync.OnceFunc(func() {
+		cancel()
+		group.Wait()
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+func restrictionFixtures(t *testing.T, prefix string, count int) (*accounts.PostgresStore, func(string), func(string) bool) {
+	t.Helper()
 	store := testdb.Open(t, accounts.Open)
-	const id = "ended-job-account"
 	remove := func() {
-		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, id)
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id LIKE $1`, prefix+"-%")
 	}
 	remove()
 	t.Cleanup(remove)
-	if _, err := store.DB().ExecContext(t.Context(), `
-		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason, suspended_until)
-		VALUES ($1, 'ended-job@example.invalid', 'fictional-hash', NOW() - INTERVAL '2 days', 'reason_withheld', NOW() - INTERVAL '1 hour')`, id); err != nil {
+	if _, err := store.DB().ExecContext(t.Context(), `INSERT INTO sesame_accounts (id, email, password_hash) SELECT $1 || '-' || n, $1 || '-' || n || '@example.invalid', 'fictional-hash' FROM generate_series(1, $2::int) n`, prefix, count); err != nil {
 		t.Fatal(err)
 	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(query string) bool {
+		t.Helper()
+		var result bool
+		if err := store.DB().QueryRowContext(t.Context(), query).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	return store, exec, holds
+}
+
+func waitUntil(t *testing.T, limit time.Duration, problem string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(problem)
+		}
+	}
+}
+
+func TestTheRestrictionJobsStartAtOnceRetryAndLogNoNames(t *testing.T) {
+	store, exec, holds := restrictionFixtures(t, "ended-job", 1)
+	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '2 days', suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 hour' WHERE id = 'ended-job-1'`)
 	var log syncBuffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	run := func(interval time.Duration, tell adminstore.RestrictionTeller) {
-		t.Helper()
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runEndedRestrictions(ctx, store.DB(), interval, tell)
-		}()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			var held bool
-			if err := store.DB().QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL OR EXISTS (SELECT 1 FROM sesame_owed_end_notices WHERE account_id = $1) FROM sesame_accounts WHERE id = $1`, id).Scan(&held); err != nil {
-				t.Fatal(err)
-			}
-			if !held {
-				break
-			}
-		}
-		cancel()
-		<-done
-	}
-	ended := httpapi.WithheldRestrictionEnded(nil, "https://account.example.invalid")
+	news := httpapi.WithheldRestrictionNews(nil, "https://account.example.invalid")
 	attempts := 0
-	run(20*time.Millisecond, func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) (bool, error) {
+	stop := startRestrictionJobs(t, true, store.DB(), 20*time.Millisecond, time.Minute, func(ctx context.Context, tx *sql.Tx, accountID string, told adminstore.RestrictionNews) (bool, error) {
 		if attempts++; attempts < 3 {
 			return false, errors.New("fictional outage")
 		}
-		return ended(ctx, tx, accountID, measure)
+		return news(ctx, tx, accountID, told)
 	})
-	if attempts != 3 || strings.Count(log.String(), "could not tell everyone that a restriction ended") != 2 || !strings.Contains(log.String(), "count=1") {
+	waitUntil(t, 10*time.Second, "the restriction was not lifted and told", func() bool {
+		return holds(`SELECT suspended_at IS NULL AND NOT EXISTS (SELECT 1 FROM sesame_owed_end_notices WHERE account_id = a.id) FROM sesame_accounts a WHERE id = 'ended-job-1'`)
+	})
+	stop()
+	if attempts != 3 || strings.Count(log.String(), "could not send every owed restriction notice") != 2 || !strings.Contains(log.String(), "count=1") {
 		t.Fatalf("attempts %d, log %s", attempts, log.String())
 	}
 	if strings.Contains(log.String(), "ended-job") {
 		t.Fatalf("the log names the account: %s", log.String())
 	}
 
-	if _, err := store.DB().ExecContext(t.Context(), `UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 minute' WHERE id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	run(time.Hour, ended)
-	notices, err := store.ListNotices(t.Context(), id)
-	if err != nil || len(notices) != 2 {
-		t.Fatalf("a restarted server did not lift at once: %+v %v", notices, err)
-	}
-	if endedRestrictionsInterval > 5*time.Minute {
-		t.Fatalf("the job runs only every %s", endedRestrictionsInterval)
+	exec(`UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 minute' WHERE id = 'ended-job-1'`)
+	stop = startRestrictionJobs(t, true, store.DB(), time.Hour, time.Minute, news)
+	waitUntil(t, 10*time.Second, "a restarted server did not lift at once", func() bool {
+		return holds(`SELECT suspended_at IS NULL FROM sesame_accounts WHERE id = 'ended-job-1'`)
+	})
+	stop()
+	stop = startRestrictionJobs(t, true, store.DB(), time.Hour, time.Minute, news)
+	waitUntil(t, 10*time.Second, "a restarted server did not tell the person at once", func() bool {
+		return holds(`SELECT COUNT(*) = 2 FROM sesame_account_notices WHERE account_id = 'ended-job-1'`)
+	})
+	stop()
+	if endedRestrictionsInterval > 5*time.Minute || restrictionNoticesBudget <= 0 || restrictionNoticesBudget >= endedRestrictionsInterval {
+		t.Fatalf("notices can take %s of every %s", restrictionNoticesBudget, endedRestrictionsInterval)
 	}
 }
 
-func TestStuckEndNoticesDoNotHoldUpTheNextLift(t *testing.T) {
-	store := testdb.Open(t, accounts.Open)
-	db := store.DB()
-	remove := func() {
-		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id LIKE 'ended-stuck-%'`)
+func TestAServerWithoutBackgroundJobsKeepsConvertedRestrictionsOwed(t *testing.T) {
+	store, exec, holds := restrictionFixtures(t, "ended-canary", 1)
+	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '9 days', suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '2 days' WHERE id = 'ended-canary-1'`)
+	exec(`INSERT INTO sesame_owed_start_notices (account_id, measure, started_at) SELECT id, 'account_suspend', suspended_at FROM sesame_accounts WHERE id = 'ended-canary-1'`)
+	news := httpapi.WithheldRestrictionNews(nil, "https://account.example.invalid")
+	stop := startRestrictionJobs(t, false, store.DB(), 5*time.Millisecond, time.Minute, news)
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	if !holds(`SELECT EXISTS (SELECT 1 FROM sesame_owed_start_notices WHERE account_id = 'ended-canary-1') AND NOT EXISTS (SELECT 1 FROM sesame_account_notices WHERE account_id = 'ended-canary-1')`) {
+		t.Fatal("a server without background jobs sent or lost an owed notice")
 	}
-	remove()
-	t.Cleanup(remove)
-	exec := func(query string) {
-		t.Helper()
-		if _, err := db.ExecContext(t.Context(), query); err != nil {
-			t.Fatal(err)
+	startRestrictionJobs(t, true, store.DB(), time.Hour, time.Minute, news)
+	waitUntil(t, 10*time.Second, "the notice was not stored once background jobs were on", func() bool {
+		return holds(`SELECT NOT EXISTS (SELECT 1 FROM sesame_owed_start_notices WHERE account_id = 'ended-canary-1') AND (SELECT COUNT(*) FROM sesame_account_notices WHERE account_id = 'ended-canary-1') = 1`)
+	})
+}
+
+func TestMainRunsTheLiftsAndTheNoticesAsSeparateJobs(t *testing.T) {
+	source := readMainSource(t)
+	for name, call := range map[string]string{"ended restrictions": "runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)", "restriction notices": "runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, webOrigin))"} {
+		if !strings.Contains(source, `jobs = append(jobs, backgroundJob{name: "`+name+`", run: func(ctx context.Context) {`+"\n\t\t"+call+"\n\t}})") {
+			t.Fatalf("main has no background job of its own for %s", name)
 		}
 	}
-	exec(`INSERT INTO sesame_accounts (id, email, password_hash) SELECT 'ended-stuck-' || n, 'ended-stuck-' || n || '@example.invalid', 'fictional-hash' FROM generate_series(1, 9) n`)
-	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) SELECT 'ended-stuck-' || n, 'account_suspend' FROM generate_series(1, 8) n`)
-	budget := owedEndNoticesBudget
-	owedEndNoticesBudget = 50 * time.Millisecond
-	t.Cleanup(func() { owedEndNoticesBudget = budget })
+}
 
-	ctx, cancel := context.WithCancel(t.Context())
+func TestStuckNoticesNeverHoldUpALift(t *testing.T) {
+	store, exec, holds := restrictionFixtures(t, "ended-stuck", 9)
+	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) SELECT 'ended-stuck-' || n, 'account_suspend' FROM generate_series(1, 8) n`)
+	hanging, release := make(chan struct{}, 1), make(chan struct{})
+	startRestrictionJobs(t, true, store.DB(), 10*time.Millisecond, time.Minute, func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.RestrictionNews) (bool, error) {
+		select {
+		case hanging <- struct{}{}:
+		default:
+		}
+		<-release
+		return false, errors.New("fictional outage")
+	})
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	<-hanging
+	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 day', suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 second' WHERE id = 'ended-stuck-9'`)
+	waitUntil(t, 10*time.Second, "a stuck notice held up a lift", func() bool {
+		return holds(`SELECT suspended_at IS NULL FROM sesame_accounts WHERE id = 'ended-stuck-9'`)
+	})
+}
+
+func TestAPassOfNoticesEndsWithItsBudget(t *testing.T) {
+	store, exec, _ := restrictionFixtures(t, "ended-budget", 1)
+	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) VALUES ('ended-budget-1', 'account_suspend')`)
+	const budget = 200 * time.Millisecond
+	left := make(chan time.Duration, 1)
+	startRestrictionJobs(t, true, store.DB(), time.Hour, budget, func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.RestrictionNews) (bool, error) {
+		deadline, _ := ctx.Deadline()
+		left <- time.Until(deadline)
+		<-ctx.Done()
+		return false, ctx.Err()
+	})
+	select {
+	case remaining := <-left:
+		if remaining > budget {
+			t.Fatalf("a notice could still take %s of a pass of %s", remaining, budget)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no notice was tried")
+	}
+}
+
+func TestALiftOutwaitsAStuckNoticeForTheSamePerson(t *testing.T) {
+	store, exec, holds := restrictionFixtures(t, "ended-same", 1)
+	exec(`INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes, outbound_enabled, outbound_paused_reason, outbound_paused_at, outbound_paused_until)
+		VALUES ('mb_ended_same_fixture', 'ended-same-1', 'sub-ended-same', 'ended-same@mail.example.invalid', 1000, FALSE, 'staff_reason_withheld', NOW() - INTERVAL '1 day', NOW() - INTERVAL '1 second')`)
+	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) VALUES ('ended-same-1', 'account_suspend')`)
 	hanging, done := make(chan struct{}, 1), make(chan struct{})
 	go func() {
 		defer close(done)
-		runEndedRestrictions(ctx, db, 10*time.Millisecond, func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.Measure) (bool, error) {
-			select {
-			case hanging <- struct{}{}:
-			default:
-			}
+		_, _, _ = adminstore.SendOwedNotices(t.Context(), store.DB(), func(ctx context.Context, _ *sql.Tx, _ string, _ adminstore.RestrictionNews) (bool, error) {
+			hanging <- struct{}{}
 			<-ctx.Done()
 			return false, ctx.Err()
 		})
 	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
 	<-hanging
-	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '1 day', suspended_reason = 'reason_withheld', suspended_until = NOW() - INTERVAL '1 second' WHERE id = 'ended-stuck-9'`)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		var held bool
-		if err := db.QueryRowContext(t.Context(), `SELECT suspended_at IS NOT NULL FROM sesame_accounts WHERE id = 'ended-stuck-9'`).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		if !held {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("stuck end notices held up a lift")
-		}
-	}
-	if budget <= 0 || budget >= endedRestrictionsInterval {
-		t.Fatalf("a pass of end notices can take %s of every %s", budget, endedRestrictionsInterval)
+	lifted, failed, err := adminstore.LiftEndedRestrictions(t.Context(), store.DB(), time.Now().UTC())
+	<-done
+	if lifted != 1 || failed != 0 || err != nil || !holds(`SELECT outbound_enabled FROM sesame_mail_mailboxes WHERE account_id = 'ended-same-1'`) {
+		t.Fatalf("lift = %d %d %v", lifted, failed, err)
 	}
 }

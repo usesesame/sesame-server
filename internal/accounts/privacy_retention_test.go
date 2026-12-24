@@ -231,13 +231,13 @@ func TestTheWithheldMigrationRenamesOldReasonsAndGivesThemAnEnd(t *testing.T) {
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_accounts (id, email, password_hash, suspended_at, suspended_reason) VALUES
-			('account-legal', 'legal@example.invalid', 'fictional-hash', NOW(), 'legal_order'),
+			('account-legal', 'legal@example.invalid', 'fictional-hash', NOW() - INTERVAL '9 days', 'legal_order'),
 			('account-fraud', 'fraud@example.invalid', 'fictional-hash', NOW(), 'payment_fraud')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes, outbound_enabled, outbound_paused_reason, outbound_paused_at) VALUES
-			('mb_legal_fixture0000', 'account-legal', 'sub-legal-fixture', 'legal@mail.example.invalid', 1000, FALSE, 'staff_legal_order', NOW()),
+			('mb_legal_fixture0000', 'account-legal', 'sub-legal-fixture', 'legal@mail.example.invalid', 1000, FALSE, 'staff_legal_order', NOW() - INTERVAL '8 days'),
 			('mb_fraud_fixture0000', 'account-fraud', 'sub-fraud-fixture', 'fraud@mail.example.invalid', 1000, FALSE, 'staff_abuse', NOW())`); err != nil {
 		t.Fatal(err)
 	}
@@ -255,11 +255,17 @@ func TestTheWithheldMigrationRenamesOldReasonsAndGivesThemAnEnd(t *testing.T) {
 	for id, want := range map[string]string{"account-legal": "reason_withheld staff_reason_withheld t t", "account-fraud": "payment_fraud staff_abuse f f"} {
 		var got string
 		if err := tx.QueryRowContext(ctx, `
-			SELECT a.suspended_reason || ' ' || m.outbound_paused_reason || ' ' || left((a.suspended_until IS NOT DISTINCT FROM NOW() + INTERVAL '48 hours')::text, 1) || ' ' || left((m.outbound_paused_until IS NOT DISTINCT FROM NOW() + INTERVAL '48 hours')::text, 1)
+			SELECT a.suspended_reason || ' ' || m.outbound_paused_reason || ' ' || left((a.suspended_until IS NOT DISTINCT FROM date_trunc('minute', NOW() + INTERVAL '48 hours'))::text, 1) || ' ' || left((m.outbound_paused_until IS NOT DISTINCT FROM date_trunc('minute', NOW() + INTERVAL '48 hours'))::text, 1)
 			FROM sesame_accounts a JOIN sesame_mail_mailboxes m ON m.account_id = a.id
 			WHERE a.id = $1 AND a.suspended_at IS NOT NULL AND NOT m.outbound_enabled`, id).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s = %q %v, want %q", id, got, err, want)
 		}
+	}
+	var owed string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT string_agg(account_id || ' ' || measure || ' ' || extract(day FROM NOW() - started_at)::int, ', ' ORDER BY measure)
+		FROM sesame_owed_start_notices WHERE account_id IN ('account-legal', 'account-fraud')`).Scan(&owed); err != nil || owed != "account-legal account_suspend 9, account-legal mail_outbound_pause 8" {
+		t.Fatalf("owed start notices = %q %v", owed, err)
 	}
 	for _, statement := range []string{
 		`UPDATE sesame_accounts SET suspended_until = NULL WHERE id = 'account-legal'`,

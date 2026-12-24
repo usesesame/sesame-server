@@ -34,6 +34,7 @@ const (
 
 type withheldCopy struct {
 	startSubject, startBody   string
+	runningBody, undatedBody  string
 	extendSubject, extendBody string
 	endSubject, endBody       string
 }
@@ -42,16 +43,20 @@ var withheldCopies = map[adminstore.Measure]withheldCopy{
 	adminstore.MeasureSuspension: {
 		startSubject:  "Your Sesame account is suspended until ",
 		startBody:     "We have suspended your Sesame account and ended its active website sessions. This restriction applies worldwide and ends by itself on ",
+		runningBody:   "We suspended your Sesame account on ",
+		undatedBody:   "Your Sesame account is suspended, and we have no record of when that started",
 		extendSubject: "Your Sesame account stays suspended until ",
-		extendBody:    "We have extended the suspension of your Sesame account. This restriction applies worldwide and started on ",
+		extendBody:    "We have extended the suspension of your Sesame account. This restriction applies worldwide",
 		endSubject:    "Your Sesame account is no longer suspended",
 		endBody:       "The suspension of your Sesame account has ended, and you can sign in again.",
 	},
 	adminstore.MeasureMailPause: {
 		startSubject:  "Outgoing mail on your Sesame account is paused until ",
 		startBody:     "We have paused outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide and ends by itself on ",
+		runningBody:   "Mail sent to you still arrives, but we paused outgoing mail from your Sesame Mail address on ",
+		undatedBody:   "Mail sent to you still arrives, but outgoing mail from your Sesame Mail address is paused, and we have no record of when that started",
 		extendSubject: "Outgoing mail on your Sesame account stays paused until ",
-		extendBody:    "We have extended the pause on outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide and started on ",
+		extendBody:    "We have extended the pause on outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide",
 		endSubject:    "Outgoing mail on your Sesame account is no longer paused",
 		endBody:       "The pause on outgoing mail from your Sesame Mail address has ended.",
 	},
@@ -76,9 +81,22 @@ func withheldStartEmail(measure adminstore.Measure, until time.Time, webBaseURL 
 	return withheldEmail(text.startSubject+end, webBaseURL, text.startBody+end+". If it has to last longer, we will tell you the new end.", withheldDecision, withheldContest)
 }
 
+func withheldRunningEmail(measure adminstore.Measure, started, until time.Time, webBaseURL string) AccountEmail {
+	text, end := withheldCopies[measure], withheldEndText(until)
+	running := text.undatedBody
+	if !started.IsZero() {
+		running = text.runningBody + withheldEndText(started)
+	}
+	return withheldEmail(text.startSubject+end, webBaseURL, running+". This restriction applies worldwide and ends by itself on "+end+". If it has to last longer, we will tell you the new end.", withheldDecision, withheldContest)
+}
+
 func withheldExtendedEmail(measure adminstore.Measure, started, until time.Time, webBaseURL string) AccountEmail {
 	text, end := withheldCopies[measure], withheldEndText(until)
-	return withheldEmail(text.extendSubject+end, webBaseURL, text.extendBody+withheldEndText(started)+". It now ends by itself on "+end+". We can extend it more than once, and there is no fixed total limit.", withheldDecision, withheldContest)
+	extended := text.extendBody
+	if !started.IsZero() {
+		extended += " and started on " + withheldEndText(started)
+	}
+	return withheldEmail(text.extendSubject+end, webBaseURL, extended+". It now ends by itself on "+end+". We can extend it more than once, and there is no fixed total limit.", withheldDecision, withheldContest)
 }
 
 func withheldEndedEmail(measure adminstore.Measure, webBaseURL string) AccountEmail {
@@ -86,9 +104,12 @@ func withheldEndedEmail(measure adminstore.Measure, webBaseURL string) AccountEm
 	return withheldEmail(text.endSubject, webBaseURL, text.endBody, "You can still ask for a review of the decision through Sesame support at the link below. "+statementRedress)
 }
 
-func WithheldRestrictionEnded(sender EmailSender, webBaseURL string) adminstore.RestrictionTeller {
-	return func(ctx context.Context, tx *sql.Tx, accountID string, measure adminstore.Measure) (bool, error) {
-		message := noticeFor(accountID, withheldEndedEmail(measure, webBaseURL))
+func WithheldRestrictionNews(sender EmailSender, webBaseURL string) adminstore.RestrictionTeller {
+	return func(ctx context.Context, tx *sql.Tx, accountID string, news adminstore.RestrictionNews) (bool, error) {
+		message := withheldMessage(accountID, news.Measure, withheldRunningEmail(news.Measure, news.Started, news.Until, webBaseURL))
+		if news.Ended {
+			message = noticeFor(accountID, withheldEndedEmail(news.Measure, webBaseURL))
+		}
 		if transactional, ok := sender.(TransactionalEmailSender); ok {
 			if err := transactional.SendAccountEmailTx(ctx, tx, message); err != nil {
 				return false, err
@@ -112,12 +133,16 @@ func (a *api) withheldSender(response http.ResponseWriter) (TransactionalEmailSe
 	return sender, transactional
 }
 
-func sendWithheld(ctx context.Context, tx *sql.Tx, sender TransactionalEmailSender, accountID string, measure adminstore.Measure, email AccountEmail) error {
+func withheldMessage(accountID string, measure adminstore.Measure, email AccountEmail) AccountEmail {
 	message := noticeFor(accountID, email)
 	if measure == adminstore.MeasureSuspension {
 		message.SuspensionReason = adminstore.ReasonWithheld
 	}
-	return sender.SendAccountEmailTx(ctx, tx, message)
+	return message
+}
+
+func sendWithheld(ctx context.Context, tx *sql.Tx, sender TransactionalEmailSender, accountID string, measure adminstore.Measure, email AccountEmail) error {
+	return sender.SendAccountEmailTx(ctx, tx, withheldMessage(accountID, measure, email))
 }
 
 func (a *api) withheldNotice(response http.ResponseWriter, request *http.Request, accountID string, measure adminstore.Measure, until time.Time) (adminstore.RestrictionNotice, bool) {

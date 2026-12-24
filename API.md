@@ -1277,14 +1277,19 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `503 background_jobs_off`, because nothing would lift the restriction.
 - A `reason_withheld` restriction lifts by itself within about a minute of its
   end. Lifting, by itself or by hand, never waits for email. It records in the
-  same transaction that an end notice is owed, and the next pass sends that
-  notice once. A failed lift or notice is logged and tried again every minute.
-  A pass spends at most 30 seconds on end notices, so they can't hold up the
-  next lifts for longer, and leaves the rest for the next pass. With
-  `SESAME_BACKGROUND_JOBS=off` an owed end notice waits until the server runs
-  with background jobs on, even when the restriction was lifted by hand.
-  The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit entry
-  marks the notice as sent.
+  same transaction that an end notice is owed, and a separate job sends that
+  notice once. Both jobs run every minute, and a failed lift or notice is logged
+  and tried again. A pass of notices takes at most 30 seconds and never holds up
+  a lift. The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit
+  entry marks the notice as sent.
+- Migration 0085 gives every older `legal_order` restriction the reason
+  `reason_withheld` and an end 48 hours later, and records that its start notice
+  is owed. The same job sends it once, with the real start if it is known and
+  the end, and `user.suspend.notice` or `mail.outbound.pause.notice` marks it as
+  sent. If the restriction was lifted, extended or changed first, no start
+  notice is sent.
+- With `SESAME_BACKGROUND_JOBS=off` owed notices are kept and wait until the
+  server runs with background jobs on.
 - `statementEmailed` in an audit entry is `true` when the notice was queued to
   at least one address, and `false` when it was only stored in the account.
 - `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,

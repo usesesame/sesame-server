@@ -17,6 +17,7 @@ const (
 	staffReasonPrefix     = "staff_"
 	retiredReason         = "legal_order"
 	endedRestrictionLimit = 5 * time.Second
+	owedNoticeLimit       = 2 * time.Second
 )
 
 type Measure string
@@ -33,14 +34,21 @@ var (
 	ErrNoWithheldToExtend  = errors.New("no restriction without a reason is active")
 	ErrNoticeRequired      = errors.New("the person cannot be told about the restriction")
 	errRestrictionNotEnded = errors.New("the restriction has not ended")
-	errEndNoticesLeft      = errors.New("some end notices wait for the next pass")
+	errNoticesLeft         = errors.New("some restriction notices wait for the next pass")
 )
 
 var SuspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, ReasonWithheld: true, "person_asked": true}
 
 var MailOutboundPauseReasons = map[string]bool{"abuse": true, "account_takeover": true, ReasonWithheld: true, "person_asked": true}
 
-type RestrictionTeller func(ctx context.Context, tx *sql.Tx, accountID string, measure Measure) (emailed bool, err error)
+type RestrictionNews struct {
+	Measure Measure
+	Ended   bool
+	Started time.Time
+	Until   time.Time
+}
+
+type RestrictionTeller func(ctx context.Context, tx *sql.Tx, accountID string, news RestrictionNews) (emailed bool, err error)
 
 type RestrictionExtension struct {
 	Until time.Time
@@ -62,13 +70,14 @@ func (r restriction) withheld() bool {
 }
 
 type restrictionSQL struct {
-	lock       string
-	lift       string
-	extend     string
-	due        string
-	liftAction string
-	moreAction string
-	toldAction string
+	lock        string
+	lift        string
+	extend      string
+	due         string
+	liftAction  string
+	moreAction  string
+	startAction string
+	endAction   string
 }
 
 var restrictionQueries = map[Measure]restrictionSQL{
@@ -80,11 +89,12 @@ var restrictionQueries = map[Measure]restrictionSQL{
 			UPDATE sesame_accounts
 			SET suspended_at = NULL, suspended_reason = NULL, suspended_until = NULL, suspension_extensions = 0
 			WHERE id = $1`,
-		extend:     `UPDATE sesame_accounts SET suspended_until = $2, suspension_extensions = suspension_extensions + 1 WHERE id = $1`,
-		due:        `SELECT id FROM sesame_accounts WHERE suspended_reason = '` + ReasonWithheld + `' AND suspended_until <= $1 ORDER BY suspended_until, id`,
-		liftAction: "user.unsuspend",
-		moreAction: "user.suspend.extend",
-		toldAction: "user.unsuspend.notice",
+		extend:      `UPDATE sesame_accounts SET suspended_until = $2, suspension_extensions = suspension_extensions + 1 WHERE id = $1`,
+		due:         `SELECT id FROM sesame_accounts WHERE suspended_reason = '` + ReasonWithheld + `' AND suspended_until <= $1 ORDER BY suspended_until, id`,
+		liftAction:  "user.unsuspend",
+		moreAction:  "user.suspend.extend",
+		startAction: "user.suspend.notice",
+		endAction:   "user.unsuspend.notice",
 	},
 	MeasureMailPause: {
 		lock: `
@@ -97,11 +107,12 @@ var restrictionQueries = map[Measure]restrictionSQL{
 			SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL,
 				outbound_paused_until = NULL, outbound_pause_extensions = 0, outbound_resumed_at = NOW(), updated_at = NOW()
 			WHERE account_id = $1`,
-		extend:     `UPDATE sesame_mail_mailboxes SET outbound_paused_until = $2, outbound_pause_extensions = outbound_pause_extensions + 1, updated_at = NOW() WHERE account_id = $1`,
-		due:        `SELECT account_id FROM sesame_mail_mailboxes WHERE outbound_paused_reason = '` + staffReasonPrefix + ReasonWithheld + `' AND outbound_paused_until <= $1 ORDER BY outbound_paused_until, account_id`,
-		liftAction: "mail.outbound.resume",
-		moreAction: "mail.outbound.extend",
-		toldAction: "mail.outbound.resume.notice",
+		extend:      `UPDATE sesame_mail_mailboxes SET outbound_paused_until = $2, outbound_pause_extensions = outbound_pause_extensions + 1, updated_at = NOW() WHERE account_id = $1`,
+		due:         `SELECT account_id FROM sesame_mail_mailboxes WHERE outbound_paused_reason = '` + staffReasonPrefix + ReasonWithheld + `' AND outbound_paused_until <= $1 ORDER BY outbound_paused_until, account_id`,
+		liftAction:  "mail.outbound.resume",
+		moreAction:  "mail.outbound.extend",
+		startAction: "mail.outbound.pause.notice",
+		endAction:   "mail.outbound.resume.notice",
 	},
 }
 
@@ -274,13 +285,14 @@ func liftEndedRestriction(ctx context.Context, db *sql.DB, measure Measure, acco
 	return tx.Commit()
 }
 
-type owedEndNotice struct {
+type owedNotice struct {
 	accountID string
 	measure   Measure
+	ended     bool
 }
 
-func SendOwedEndNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller) (int, int, error) {
-	owed, err := owedEndNotices(ctx, db)
+func SendOwedNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller) (int, int, error) {
+	owed, err := owedNotices(ctx, db)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -288,10 +300,10 @@ func SendOwedEndNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller)
 	var problems []error
 	for _, notice := range owed {
 		if ctx.Err() != nil {
-			problems = append(problems, errEndNoticesLeft)
+			problems = append(problems, errNoticesLeft)
 			break
 		}
-		delivered, err := sendOwedEndNotice(ctx, db, notice, tell)
+		delivered, err := sendOwedNotice(ctx, db, notice, tell)
 		switch {
 		case err != nil:
 			failed++
@@ -303,18 +315,23 @@ func SendOwedEndNotices(ctx context.Context, db *sql.DB, tell RestrictionTeller)
 	return sent, failed, errors.Join(problems...)
 }
 
-func owedEndNotices(ctx context.Context, db *sql.DB) ([]owedEndNotice, error) {
+func owedNotices(ctx context.Context, db *sql.DB) ([]owedNotice, error) {
 	listContext, cancel := context.WithTimeout(ctx, endedRestrictionLimit)
 	defer cancel()
-	rows, err := db.QueryContext(listContext, `SELECT account_id, measure FROM sesame_owed_end_notices ORDER BY random()`)
+	rows, err := db.QueryContext(listContext, `
+		SELECT account_id, measure, ended FROM (
+			SELECT account_id, measure, FALSE AS ended FROM sesame_owed_start_notices
+			UNION ALL
+			SELECT account_id, measure, TRUE FROM sesame_owed_end_notices
+		) owed ORDER BY random()`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var owed []owedEndNotice
+	var owed []owedNotice
 	for rows.Next() {
-		var notice owedEndNotice
-		if err := rows.Scan(&notice.accountID, &notice.measure); err != nil {
+		var notice owedNotice
+		if err := rows.Scan(&notice.accountID, &notice.measure, &notice.ended); err != nil {
 			return nil, err
 		}
 		owed = append(owed, notice)
@@ -322,36 +339,72 @@ func owedEndNotices(ctx context.Context, db *sql.DB) ([]owedEndNotice, error) {
 	return owed, rows.Err()
 }
 
-func sendOwedEndNotice(ctx context.Context, db *sql.DB, notice owedEndNotice, tell RestrictionTeller) (bool, error) {
-	noticeContext, cancel := context.WithTimeout(ctx, endedRestrictionLimit)
+func sendOwedNotice(ctx context.Context, db *sql.DB, owed owedNotice, tell RestrictionTeller) (bool, error) {
+	noticeContext, cancel := context.WithTimeout(ctx, owedNoticeLimit)
 	defer cancel()
 	tx, err := db.BeginTx(noticeContext, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	current, err := lockRestriction(noticeContext, tx, notice.measure, notice.accountID)
+	current, err := lockRestriction(noticeContext, tx, owed.measure, owed.accountID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return false, err
 	}
-	if current.active {
-		return false, nil
+	take, action := takeStartNotice, restrictionQueries[owed.measure].startAction
+	if owed.ended {
+		take, action = takeEndNotice, restrictionQueries[owed.measure].endAction
 	}
-	taken, err := tx.ExecContext(noticeContext, `DELETE FROM sesame_owed_end_notices WHERE account_id = $1 AND measure = $2`, notice.accountID, notice.measure)
+	due, err := take(noticeContext, tx, owed, current)
 	if err != nil {
 		return false, err
 	}
-	if count, err := taken.RowsAffected(); err != nil || count == 0 {
-		return false, err
+	if !due {
+		return false, tx.Commit()
 	}
-	emailed, err := tell(noticeContext, tx, notice.accountID, notice.measure)
+	news := RestrictionNews{Measure: owed.measure, Ended: owed.ended}
+	detail := map[string]any{}
+	if !owed.ended {
+		news.Started, news.Until = current.started.Time, current.until.Time
+		detail["endsAt"] = current.until.Time.UTC().Format(time.RFC3339)
+	}
+	emailed, err := tell(noticeContext, tx, owed.accountID, news)
 	if err != nil {
 		return false, err
 	}
-	if err := insertAudit(noticeContext, tx, Account{}, restrictionQueries[notice.measure].toldAction, "account", notice.accountID, map[string]any{"statementEmailed": emailed}, ""); err != nil {
+	detail["statementEmailed"] = emailed
+	if err := insertAudit(noticeContext, tx, Account{}, action, "account", owed.accountID, detail, ""); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+func takeEndNotice(ctx context.Context, tx *sql.Tx, owed owedNotice, current restriction) (bool, error) {
+	if current.active {
+		return false, nil
+	}
+	taken, err := tx.ExecContext(ctx, `DELETE FROM sesame_owed_end_notices WHERE account_id = $1 AND measure = $2`, owed.accountID, owed.measure)
+	if err != nil {
+		return false, err
+	}
+	count, err := taken.RowsAffected()
+	return count == 1, err
+}
+
+func takeStartNotice(ctx context.Context, tx *sql.Tx, owed owedNotice, current restriction) (bool, error) {
+	if current.withheld() && !current.until.Time.After(time.Now().Add(owedNoticeLimit)) {
+		return false, nil
+	}
+	var started sql.NullTime
+	err := tx.QueryRowContext(ctx, `DELETE FROM sesame_owed_start_notices WHERE account_id = $1 AND measure = $2 RETURNING started_at`, owed.accountID, owed.measure).Scan(&started)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	unchanged := started.Valid == current.started.Valid && started.Time.Equal(current.started.Time) && current.extensions == 0
+	return current.withheld() && unchanged, nil
 }
 
 func withoutRetiredReasons(detail map[string]any) map[string]any {
