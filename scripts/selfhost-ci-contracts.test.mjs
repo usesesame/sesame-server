@@ -324,14 +324,14 @@ const nginxGaveUp = {
 }
 
 test('the proxy check waits for a free port and names what held it', async () => {
-  const run = proxyStart({ holders: ['LISTEN 0 1 *:443 other-program', 'LISTEN 0 1 *:443 other-program', ''] })
+  const run = proxyStart({ holders: ['LISTEN 0 1 *:443 other-program', 'LISTEN 0 1 *:443 other-program', ''], seconds: 30 })
   await run.promise
   assert.deepEqual(run.events, ['start'])
   assert.deepEqual(run.reports, ['port 443 is taken, waiting:\nLISTEN 0 1 *:443 other-program'])
 })
 
 test('the proxy check starts the proxy again when the port was taken during the start', async () => {
-  const run = proxyStart({ outcomes: [portTaken] })
+  const run = proxyStart({ outcomes: [portTaken], seconds: 30 })
   await run.promise
   assert.deepEqual(run.events, ['start', 'remove', 'start'])
   assert.match(run.reports[0], /^port 443 was taken while the proxy started/)
@@ -339,7 +339,7 @@ test('the proxy check starts the proxy again when the port was taken during the 
 
 test('the proxy check outwaits the retries nginx makes before it gives up', async () => {
   const holders = ['', '', 'LISTEN other-program', '']
-  const run = proxyStart({ holders, outcomes: [nginxGaveUp], settle: 200 })
+  const run = proxyStart({ holders, outcomes: [nginxGaveUp], settle: 200, seconds: 30 })
   await run.promise
   assert.deepEqual(run.events, ['start', 'remove', 'start'])
   assert.deepEqual(run.reports, ['port 443 was taken while the proxy started:\nLISTEN other-program'])
