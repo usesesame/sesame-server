@@ -330,7 +330,7 @@ Recovery needs temporary space for a copy of the encrypted databases. If it stop
 
 Trust the new `.env.mail/root.crt` in a fresh test profile. Users sign in again and unlock their own saved keys under Settings and Encryption. Unused invitations expire on restore.
 
-Before upgrading, keep the working images and take a backup. If the new engine fails before changing data, set `SESAME_MAIL_ENGINE_IMAGE` back to the working image and run `start-mail.mjs` again. If data changed, recover the backup with the previous versions.
+Before upgrading, keep the working images and take a backup. After updating the server source, run `start-mail.mjs` again so the proxy loads its new rules. With old rules the engine can't collect the mailboxes of deleted accounts and removes none. If the new engine fails before changing data, set `SESAME_MAIL_ENGINE_IMAGE` back to the working image and run `start-mail.mjs` again. If data changed, recover the backup with the previous versions.
 
 ## Diagnose an installation
 

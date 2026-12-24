@@ -77,7 +77,7 @@ case "$*" in
   "volume inspect accounts") read -r volume < metadata; echo "$volume" ;;
   *" exec -T mail-db "*"system_identifier"*) echo 101 ;;
   *" exec -T mail-engine-db "*"system_identifier"*) echo 102 ;;
-  *" up "*) echo started >> starts ;;
+  *" up "*) echo "$*" >> starts ;;
   *"--profile setup rm "*) echo "$*" >> removals ;;
   "ps -aq --filter volume=accounts") if [ -e busy ]; then echo container; fi ;;
   "run --rm --pull=never --network=none --read-only --cap-drop=ALL --mount type=volume,source=accounts,target=/check,readonly,volume-nocopy --entrypoint /bin/sh postgres -c "*)
@@ -119,6 +119,8 @@ esac
     assert.equal(run.status, 1)
     assert.match(run.stderr, /starting the local account services/)
     assert.equal(readFileSync(join(cwd, 'attempts'), 'utf8'), 'attempted\n'.repeat(count))
+    const recreated = readFileSync(starts, 'utf8').split('\n').filter(command => / up .*--force-recreate.* mail-router$/.test(command))
+    assert.equal(recreated.length, count, 'every start must load the current proxy rules')
     assert.equal(readFileSync(join(cwd, 'selected'), 'utf8').trim(), '3,7')
     assert.equal(readFileSync(join(dir, 'root.crt'), 'utf8'), 'prior')
     assert.equal(existsSync(join(dir, 'starting')), false)
