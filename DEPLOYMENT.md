@@ -338,6 +338,14 @@ ones in `SESAME_MAIL_ENGINE_ADDRESSES`. Set it in the Caddy service
 environment to the mail host's public addresses, separated by spaces, next to
 `SESAME_ACME_EMAIL`.
 
+The engine collects mailbox deletions from `/v1/internal/mail/deletions` and
+removes the mail of deleted accounts. A proxy that lists the internal paths one
+by one has to pass that path and everything under it, as
+`deploy/selfhost/Caddyfile.mail` does. When the engine gets a 404 there, it logs
+a line and removes nothing. An engine without that support leaves the mail and
+the deletion records in place, so update the engine too. It picks up the waiting
+records when it starts.
+
 The API refuses mail sent from a signed-in mailbox when the engine's DATA hook
 carries no From header, so update the mail engine before an API release that
 checks sender headers. The engine must also accept mail from other servers on
