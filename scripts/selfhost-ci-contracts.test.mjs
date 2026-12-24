@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import './mail-network.test.mjs'
+import { caddyOnLoopback, nginxOnLoopback } from './selfhost-proxy-loopback.mjs'
 import { readSelfHostingDocument, repositoryRoot, replaceOnce, sectionBlocks } from './selfhost-doc.mjs'
 import {
   approvalArguments,
@@ -282,6 +283,20 @@ test('the nginx recipe keeps small bodies by default and lets Sync carry a vault
 
   const guide = read('SELF-HOSTING.md')
   assert.match(guide, /limits request bodies to 64 KiB\. Sync requests under `\/v1\/sync\/` may be up to 16 MiB and get 3 minutes/)
+})
+
+test('the Caddy and nginx checks listen on this machine only and change nothing else in the recipes', () => {
+  const caddy = read('deploy', 'selfhost', 'Caddyfile')
+  assert.equal(replaceOnce(caddyOnLoopback(caddy), '\tbind 127.0.0.1 [::1]\n', '', 'the bind line'), caddy)
+  const nginx = read('deploy', 'selfhost', 'nginx.conf')
+  const listens = nginxOnLoopback(nginx).split('\n').filter((line) => /^\s*listen /.test(line)).map((line) => line.trim())
+  assert.deepEqual(listens, ['listen 127.0.0.1:80;', 'listen [::1]:80;', 'listen 127.0.0.1:443 ssl;', 'listen [::1]:443 ssl;'])
+  const rest = (text) => text.split('\n').filter((line) => !/^\s*listen /.test(line))
+  assert.deepEqual(rest(nginxOnLoopback(nginx)), rest(nginx))
+  const check = read('scripts', 'selfhost-proxy-check.mjs')
+  assert.match(check, /writeFileSync\(file, caddyOnLoopback\(/)
+  assert.ok(check.includes('`${file}:/etc/caddy/Caddyfile:ro`, proxyImages.caddy'), 'Caddy must read the rewritten recipe')
+  assert.match(check, /let config = nginxOnLoopback\(/)
 })
 
 test('the proxy check images are pinned by digest', () => {
