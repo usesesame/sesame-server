@@ -30,8 +30,8 @@ func (o *stubOutbox) Poll(context.Context, int) ([]OutboxItem, error) {
 	return items, nil
 }
 
-func (o *stubOutbox) RecoveryPending(context.Context, OutboxItem, string) (bool, error) {
-	return true, nil
+func (o *stubOutbox) RecoveryPending(context.Context, OutboxItem, string) (RecoveryState, error) {
+	return RecoveryState{Pending: true}, nil
 }
 
 func (o *stubOutbox) MarkDelivered(_ context.Context, item OutboxItem) error {

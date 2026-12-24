@@ -19,7 +19,7 @@ type Outbox interface {
 	Enqueue(ctx context.Context, message httpapi.AccountEmail) (string, error)
 	// Atomically leases due messages so concurrent workers cannot deliver the same row.
 	Poll(ctx context.Context, limit int) ([]OutboxItem, error)
-	RecoveryPending(ctx context.Context, item OutboxItem, action string) (bool, error)
+	RecoveryPending(ctx context.Context, item OutboxItem, action string) (RecoveryState, error)
 	MarkDelivered(ctx context.Context, item OutboxItem) error
 	MarkFailed(ctx context.Context, item OutboxItem, attemptErr error) error
 	PurgeDeliveredOlderThan(ctx context.Context, age time.Duration) (int64, error)
@@ -108,6 +108,7 @@ func (o *PostgresOutbox) EnqueueTx(ctx context.Context, tx *sql.Tx, message http
 }
 
 type outboxInserter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
@@ -116,17 +117,16 @@ func enqueueOutboxMessage(ctx context.Context, db outboxInserter, sealer *Action
 	if err != nil {
 		return "", fmt.Errorf("seal email outbox action URL: %w", err)
 	}
+	if message.Discard {
+		return "", accounts.CommitLikeAWrite(ctx, db)
+	}
 	var id string
 	err = db.QueryRowContext(ctx, `
 		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id, status, next_attempt_at)
-		SELECT $1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'pending', now()
-		WHERE NOT $8
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'pending', now())
 		RETURNING id`,
-		message.Kind, message.To, sealedActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID, message.Discard,
+		message.Kind, message.To, sealedActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID,
 	).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
 	if err != nil {
 		return "", fmt.Errorf("enqueue email outbox message: %w", err)
 	}

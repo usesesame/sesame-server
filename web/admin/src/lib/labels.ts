@@ -1,4 +1,5 @@
 import type { AuditEntry, Release, Role } from './types'
+import { REASON_WITHHELD } from './withheld'
 
 export const ROLE_LABELS: Record<Role, string> = {
   super: 'Super admin',
@@ -68,14 +69,14 @@ export const SUSPEND_REASON_LABELS: Record<string, string> = {
   abuse: 'Abuse of the service',
   account_takeover: 'Account looks taken over',
   payment_fraud: 'Payment fraud',
-  legal_order: 'Legal order',
+  [REASON_WITHHELD]: 'Reason withheld',
   person_asked: 'The person asked',
 }
 
 export const OUTBOUND_PAUSE_REASON_LABELS: Record<string, string> = {
   abuse: 'Abuse of the service',
   account_takeover: 'Account looks taken over',
-  legal_order: 'Legal order',
+  [REASON_WITHHELD]: 'Reason withheld',
   person_asked: 'The person asked',
 }
 

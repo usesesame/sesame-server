@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -261,6 +262,34 @@ func (a *api) writeAccountSuspended(response http.ResponseWriter, request *http.
 		}
 	}
 	writeError(response, http.StatusLocked, "account_suspended", message)
+}
+
+func (a *api) refusedAsSuspended(response http.ResponseWriter, request *http.Request, err error) bool {
+	var suspended *accounts.SuspendedError
+	if !errors.As(err, &suspended) {
+		return false
+	}
+	a.writeAccountSuspended(response, request, suspended.AccountID)
+	return true
+}
+
+func SuspendedRecoveryEmail(reset AccountEmail, statement *accounts.Notice) (AccountEmail, error) {
+	link, err := url.Parse(reset.ActionURL)
+	if err != nil || !strings.HasSuffix(link.Path, passwordResetPath) {
+		return AccountEmail{}, errors.New("invalid reset link")
+	}
+	const refusal = "Someone asked to reset the password of this account. It can't be reset while the account is suspended."
+	message := AccountEmail{
+		Kind: "statement-of-reasons", To: reset.To, ExpiresAt: reset.ExpiresAt,
+		ActionURL: (&url.URL{Scheme: link.Scheme, Host: link.Host, Path: strings.TrimSuffix(link.Path, passwordResetPath) + "/support"}).String(),
+		Subject:   "Your Sesame account is suspended",
+		Body:      refusal + "\n\nContact Sesame support at the link below if you think this is a mistake.",
+	}
+	if statement != nil {
+		message.Subject = statement.Subject
+		message.Body = refusal + " This is our current notice.\n\n" + statement.Body
+	}
+	return message, nil
 }
 
 func (a *api) requestPasswordRecoveryByName(response http.ResponseWriter, request *http.Request, input recoveryRequest) {

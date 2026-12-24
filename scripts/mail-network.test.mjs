@@ -77,7 +77,7 @@ case "$*" in
   "volume inspect accounts") read -r volume < metadata; echo "$volume" ;;
   *" exec -T mail-db "*"system_identifier"*) echo 101 ;;
   *" exec -T mail-engine-db "*"system_identifier"*) echo 102 ;;
-  *" up "*) echo started >> starts ;;
+  *" up "*) echo "$*" >> starts ;;
   *"--profile setup rm "*) echo "$*" >> removals ;;
   "ps -aq --filter volume=accounts") if [ -e busy ]; then echo container; fi ;;
   "run --rm --pull=never --network=none --read-only --cap-drop=ALL --mount type=volume,source=accounts,target=/check,readonly,volume-nocopy --entrypoint /bin/sh postgres -c "*)
@@ -119,6 +119,8 @@ esac
     assert.equal(run.status, 1)
     assert.match(run.stderr, /starting the local account services/)
     assert.equal(readFileSync(join(cwd, 'attempts'), 'utf8'), 'attempted\n'.repeat(count))
+    const recreated = readFileSync(starts, 'utf8').split('\n').filter(command => / up .*--force-recreate.* mail-router$/.test(command))
+    assert.equal(recreated.length, count, 'every start must load the current proxy rules')
     assert.equal(readFileSync(join(cwd, 'selected'), 'utf8').trim(), '3,7')
     assert.equal(readFileSync(join(dir, 'root.crt'), 'utf8'), 'prior')
     assert.equal(existsSync(join(dir, 'starting')), false)
@@ -469,4 +471,60 @@ syncBuiltinESMExports()`)
   assert.deepEqual(readdirSync(dir), before)
   assert.equal(spawnSync(process.execPath, init).status, 0)
   assert.equal(spawnSync(process.execPath, init).status, 1)
+})
+
+function enginePasses(caddyfile) {
+  const site = caddyfile.split(/^(?=\S.*\{$)/m).find(block => /^https:\/\/api\.\S+:9443 \{$/m.test(block))
+  assert.ok(site, 'Caddyfile.mail has no listener for the engine')
+  assert.match(site, /\n {2}respond 404\n\}\s*$/, 'the listener must answer everything else with 404')
+  const matchers = new Map()
+  for (const [, name, line] of site.matchAll(/^ {2}@(\w+) (path .+)$/gm)) matchers.set(name, [line])
+  for (const [, name, body] of site.matchAll(/^ {2}@(\w+) \{\n([\s\S]*?)^ {2}\}$/gm)) {
+    matchers.set(name, body.trim().split('\n').map(line => line.trim()))
+  }
+  const proxied = [...site.matchAll(/^ {2}handle @(\w+) \{\n {4}reverse_proxy mail-api:8787\n {2}\}$/gm)].map(match => match[1])
+  assert.deepEqual(proxied, [...matchers.keys()], 'every rule must reach the API')
+  assert.equal(site.match(/reverse_proxy/g).length, proxied.length, 'only the named rules may reach the API')
+  const holds = (line, method, path) => {
+    const [kind, ...values] = line.split(' ')
+    if (kind === 'method') return values.includes(method)
+    if (kind === 'path') return values.some(value => value.endsWith('/*') ? path.startsWith(value.slice(0, -1)) : value === path)
+    if (kind === 'path_regexp') return new RegExp(values[0]).test(path)
+    throw new Error('Unknown rule ' + kind)
+  }
+  return (method, path) => proxied.some(name => matchers.get(name).every(line => holds(line, method, path)))
+}
+
+test('the engine listener passes every route the engine calls and nothing else', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { repositoryRoot } = await import('./selfhost-doc.mjs')
+  const read = (...parts) => readFileSync(join(repositoryRoot, ...parts), 'utf8')
+  const notCalledByEngine = ['POST /v1/internal/mail/feedback']
+  const routes = [...read('internal', 'httpapi', 'maildir_routes.go').matchAll(/mailInternal, "([A-Z]+ \/v1\/internal\/mail\/[^"]+)"/g)].map(match => match[1])
+  assert.deepEqual(routes.filter(route => !notCalledByEngine.includes(route)).sort(), [
+    'DELETE /v1/internal/mail/deletions/{deletionID}',
+    'GET /v1/internal/mail/deletions',
+    'GET /v1/internal/mail/directory/recipient',
+    'GET /v1/internal/mail/directory/subject/{subject}',
+    'POST /v1/internal/mail/deletions/leftovers',
+    'POST /v1/internal/mail/directory/app-password/verify',
+    'POST /v1/internal/mail/mta-hook',
+  ])
+  const passes = enginePasses(read('deploy', 'selfhost', 'Caddyfile.mail'))
+  for (const route of routes) {
+    const [method, path] = route.replace(/\{\w+\}/, 'mdel_0123456789abcdef').split(' ')
+    assert.equal(passes(method, path), !notCalledByEngine.includes(route), route)
+  }
+  for (const [method, path] of [
+    ['DELETE', '/v1/internal/mail/deletions'],
+    ['POST', '/v1/internal/mail/deletions'],
+    ['GET', '/v1/internal/mail/deletions/mdel_0123456789abcdef'],
+    ['DELETE', '/v1/internal/mail/deletions/mdel_0123456789abcdef/more'],
+    ['GET', '/v1/internal/mail/deletions/leftovers'],
+    ['GET', '/v1/internal/mail/deletionsother'],
+    ['GET', '/v1/internal/mail'],
+    ['GET', '/v1/admin/system/config'],
+    ['GET', '/'],
+  ]) assert.equal(passes(method, path), false, `${method} ${path}`)
 })

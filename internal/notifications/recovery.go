@@ -39,7 +39,13 @@ func (o *PostgresOutbox) enqueueContact(ctx context.Context, tx *sql.Tx, message
 	return id, nil
 }
 
-func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, action string) (bool, error) {
+type RecoveryState struct {
+	Pending   bool
+	Suspended bool
+	Statement *accounts.Notice
+}
+
+func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, action string) (RecoveryState, error) {
 	var hash []byte
 	switch item.Kind {
 	case "contact-code":
@@ -47,13 +53,14 @@ func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, a
 		_, encoded, ok := strings.Cut(action, "#token=")
 		token, err := url.QueryUnescape(encoded)
 		if !ok || err != nil || token == "" {
-			return false, errors.New("invalid reset link")
+			return RecoveryState{}, errors.New("invalid reset link")
 		}
 		hash = accounts.HashSessionToken(token)
 	default:
-		return false, errors.New("unexpected recovery message")
+		return RecoveryState{}, errors.New("unexpected recovery message")
 	}
-	var current bool
+	var pending bool
+	var suspendedAccount sql.NullString
 	err := o.db.QueryRowContext(ctx, `
   WITH claim AS (
    SELECT id, expires_at > now() AND CASE WHEN kind='contact-code' THEN EXISTS (
@@ -63,18 +70,25 @@ func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, a
    ) ELSE EXISTS (
      SELECT 1 FROM sesame_account_tokens t JOIN sesame_accounts a ON a.id=t.account_id
      WHERE t.token_hash=$3 AND t.purpose=$4 AND t.expires_at>now() AND t.used_at IS NULL
-       AND a.email=m.to_email AND a.suspended_at IS NULL
+       AND a.email=m.to_email
        AND (a.username IS NULL OR a.email_verified_at IS NOT NULL)
-   ) END AS valid
+   ) END AS valid, (
+     SELECT a.id FROM sesame_account_tokens t JOIN sesame_accounts a ON a.id=t.account_id
+     WHERE t.token_hash=$3 AND t.purpose=$4 AND a.suspended_at IS NOT NULL
+   ) AS suspended_account
    FROM sesame_email_outbox m
    WHERE id=$1 AND status='processing' AND lease_until=$2 AND lease_until>now()
    FOR UPDATE
   ), retired AS (
    DELETE FROM sesame_email_outbox m USING claim WHERE m.id=claim.id AND NOT claim.valid
   )
-  SELECT valid FROM claim`, item.ID, item.LeaseUntil, hash, accounts.TokenRecoverPassword).Scan(&current)
+  SELECT valid, suspended_account FROM claim`, item.ID, item.LeaseUntil, hash, accounts.TokenRecoverPassword).Scan(&pending, &suspendedAccount)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return RecoveryState{}, nil
 	}
-	return current, err
+	if err != nil || !pending || !suspendedAccount.Valid {
+		return RecoveryState{Pending: pending}, err
+	}
+	statement, err := accounts.SuspensionStatement(ctx, o.db, suspendedAccount.String)
+	return RecoveryState{Pending: true, Suspended: true, Statement: statement}, err
 }

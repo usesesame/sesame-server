@@ -502,6 +502,31 @@ func TestOutboxEmailSenderSkipsDiscardedMessages(t *testing.T) {
 	}
 }
 
+func TestADiscardedMessageCommitsAWriteLikeAQueuedOne(t *testing.T) {
+	outbox, _, db := testOutbox(t)
+	for _, discard := range []bool{false, true} {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		id, err := outbox.EnqueueTx(t.Context(), tx, httpapi.AccountEmail{
+			Kind: "recover-password", To: outboxTestRecipient, Discard: discard,
+			ActionURL: "https://account.example.invalid/reset-password#token=fictional", ExpiresAt: time.Now().UTC().Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writes bool
+		if err := tx.QueryRowContext(t.Context(), `SELECT pg_current_xact_id_if_assigned() IS NOT NULL`).Scan(&writes); err != nil {
+			t.Fatal(err)
+		}
+		if !writes || (id == "") != discard {
+			t.Fatalf("discard %v: commits a write %v, queued %q", discard, writes, id)
+		}
+	}
+}
+
 func TestOutboxEmailSenderSkipsMessagesWithNoRecipient(t *testing.T) {
 	outbox, _, db := testOutbox(t)
 	sender := NewOutboxEmailSender(outbox)

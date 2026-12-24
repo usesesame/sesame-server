@@ -21,6 +21,7 @@ const (
 	hardBounceRatioMinSent    int64 = 10
 	hardBounceRatioPercent    int64 = 5
 	outboundFeedbackWindow          = 24 * time.Hour
+	suspensionRetryWindow           = 48 * time.Hour
 )
 
 func (s *Service) LookupDirectoryBySubject(ctx context.Context, subjectOrAddress string) (DirectoryRecord, error) {
@@ -112,6 +113,9 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	if err != nil {
 		return DirectoryRecord{}, err
 	}
+	if state.RecentlySuspended && state.Ready {
+		return DirectoryRecord{}, ErrRecentlySuspended
+	}
 	if state.Suspended {
 		return DirectoryRecord{}, ErrAccountSuspended
 	}
@@ -119,19 +123,19 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 		return DirectoryRecord{}, ErrEmailUnverified
 	}
 	var rec DirectoryRecord
-	var fp, armor, pausedReason sql.NullString
+	var fp, armor sql.NullString
 	var pgpExpires sql.NullTime
 	err = s.db.QueryRowContext(ctx, `
 		SELECT
 			id, oidc_sub, primary_address, mail_shard,
 			used_bytes, pgp_fingerprint, pgp_public_key_armor, pgp_expires_at,
-			outbound_enabled, outbound_paused_reason
+			outbound_enabled
 		FROM sesame_mail_mailboxes
 		WHERE account_id = $1
 	`, accountID).Scan(
 		&rec.MailboxID, &rec.Subject, &rec.PrimaryAddress, &rec.MailShard,
 		&rec.UsedBytes, &fp, &armor, &pgpExpires,
-		&rec.OutboundEnabled, &pausedReason,
+		&rec.OutboundEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirectoryRecord{}, ErrNotFound
@@ -142,9 +146,6 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	rec.Active = true
 	rec.PlanTier = planTierString(state.PaidMail)
 	rec.QuotaBytes = s.quotaForPlan(state.PaidMail)
-	if pausedReason.Valid {
-		rec.OutboundPausedReason = pausedReason.String
-	}
 	if fp.Valid && armor.Valid && (!pgpExpires.Valid || pgpExpires.Time.After(now)) {
 		rec.PGPFingerprint = fp.String
 		rec.PGPPublicKeyArmor = armor.String
@@ -256,6 +257,7 @@ type recipientMailState struct {
 	MailboxID       string
 	AccountID       string
 	Suspended       bool
+	SuspendedLately bool
 	Ready           bool
 	PaidMail        bool
 	HasPGPKey       bool
@@ -268,14 +270,14 @@ type recipientMailState struct {
 
 func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, address string, now time.Time) (recipientMailState, bool, error) {
 	var st recipientMailState
-	var pgpExpires sql.NullTime
+	var pgpExpires, suspendedAt sql.NullTime
 	var aliasDomain string
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			mb.id,
 			mb.account_id,
 			al.domain,
-			a.suspended_at IS NOT NULL,
+			a.suspended_at,
 			a.ready,
 			EXISTS (
 				SELECT 1 FROM sesame_licences l
@@ -297,7 +299,7 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 		WHERE lower(al.address) = $1 AND al.active = TRUE
 		LIMIT 1
 	`, address, accounts.MailProduct, now).Scan(
-		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.Ready, &st.PaidMail,
+		&st.MailboxID, &st.AccountID, &aliasDomain, &suspendedAt, &st.Ready, &st.PaidMail,
 		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -306,6 +308,8 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 	if err != nil {
 		return recipientMailState{}, false, fmt.Errorf("lookup recipient mail state: %w", err)
 	}
+	st.Suspended = suspendedAt.Valid
+	st.SuspendedLately = recentlySuspended(suspendedAt, now)
 	if !s.isSystemDomain(aliasDomain) {
 		var verified bool
 		if err := q.QueryRowContext(ctx, `
@@ -442,8 +446,8 @@ func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, rec
 		if err != nil {
 			return MTAHookResponse{}, err
 		}
-		if !found || st.Suspended || !st.Ready {
-			return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+		if resp, blocked := checkRecipientAvailable(st, found); blocked {
+			return resp, nil
 		}
 		if resp, blocked := s.checkRecipientEncryptionAndQuota(st, stage, msgSize, now); blocked {
 			return resp, nil
@@ -502,8 +506,8 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 			return MTAHookResponse{}, err
 		}
 		if isLocal {
-			if localRec.Suspended || !localRec.Ready {
-				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+			if resp, blocked := checkRecipientAvailable(localRec, true); blocked {
+				return resp, nil
 			}
 			if resp, blocked := s.checkRecipientEncryptionAndQuota(localRec, stage, msgSize, now); blocked {
 				return resp, nil
@@ -597,6 +601,20 @@ func headerSenderAddresses(message *MTAHookMessage) ([]string, string) {
 	return addresses, ""
 }
 
+func recentlySuspended(suspendedAt sql.NullTime, now time.Time) bool {
+	return suspendedAt.Valid && now.Sub(suspendedAt.Time) < suspensionRetryWindow
+}
+
+func checkRecipientAvailable(rec recipientMailState, found bool) (MTAHookResponse, bool) {
+	if found && rec.Ready && rec.SuspendedLately {
+		return tempFailHook(451, "4.2.1", "Recipient mailbox unavailable, try again later"), true
+	}
+	if !found || rec.Suspended || !rec.Ready {
+		return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), true
+	}
+	return MTAHookResponse{}, false
+}
+
 func (s *Service) checkRecipientEncryptionAndQuota(rec recipientMailState, stage string, msgSize int64, now time.Time) (MTAHookResponse, bool) {
 	keyValid := rec.HasPGPKey && (rec.PGPExpiresAt == nil || rec.PGPExpiresAt.After(now))
 	if !keyValid {
@@ -630,6 +648,9 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 	}
 	defer tx.Rollback()
 
+	if err := lockMailboxOwnerTx(ctx, tx, sender.MailboxID); err != nil {
+		return MTAHookResponse{}, err
+	}
 	var outboundEnabled bool
 	var resumedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
@@ -726,6 +747,9 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 		return FeedbackResult{}, err
 	}
 
+	if err := lockMailboxOwnerTx(ctx, tx, mailboxID); err != nil {
+		return FeedbackResult{}, err
+	}
 	var currentlyEnabled bool
 	var existingReason sql.NullString
 	var resumedAt sql.NullTime
@@ -852,6 +876,17 @@ func (s *Service) resolveMailboxIDTx(ctx context.Context, tx *sql.Tx, mailboxID,
 		return found, err
 	}
 	return "", ErrInvalidInput
+}
+
+func lockMailboxOwnerTx(ctx context.Context, tx *sql.Tx, mailboxID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		SELECT id FROM sesame_accounts
+		WHERE id = (SELECT account_id FROM sesame_mail_mailboxes WHERE id = $1)
+		FOR KEY SHARE
+	`, mailboxID); err != nil {
+		return fmt.Errorf("lock account of mailbox: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message, limit string, now time.Time) error {

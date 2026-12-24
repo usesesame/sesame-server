@@ -147,6 +147,9 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/directory/app-password/verify", a.mailInternalVerifyAppPassword)
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/mta-hook", a.mailInternalMTAHook)
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/feedback", a.mailInternalFeedback)
+	a.mailRoute(mux, mailInternal, "GET /v1/internal/mail/deletions", a.mailInternalListDeletions)
+	a.mailRoute(mux, mailInternal, "DELETE /v1/internal/mail/deletions/{deletionID}", a.mailInternalForgetDeletion)
+	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/deletions/leftovers", a.mailInternalCountLeftovers)
 
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/policy", a.mailWKDPolicy)
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/{first}/{second}", a.mailWKDTwoSegment)
@@ -696,6 +699,10 @@ func (a *api) mailInternalLookupRecipient(response http.ResponseWriter, request 
 	address := strings.TrimSpace(request.URL.Query().Get("address"))
 	rec, err := a.config.MailDir.LookupDirectoryByRecipient(request.Context(), address)
 	if err != nil {
+		if errors.Is(err, maildir.ErrRecentlySuspended) {
+			writeError(response, http.StatusLocked, "recipient_unavailable", "Mail for this recipient can't be accepted right now. Try again later.")
+			return
+		}
 		if errors.Is(err, maildir.ErrNotFound) || errors.Is(err, maildir.ErrAccountSuspended) || errors.Is(err, maildir.ErrEmailUnverified) {
 			writeError(response, http.StatusNotFound, "directory_entry_not_found", "Recipient directory entry was not found.")
 			return
