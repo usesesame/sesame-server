@@ -1126,6 +1126,23 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 		return
 	}
 
+	if action == "release" {
+		actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionSupportManage)
+		if !ok {
+			return
+		}
+		if err := a.config.Admin.ReleaseReferredReport(request.Context(), actor, ticketID, a.adminIPHash(request)); err != nil {
+			if errors.Is(err, adminstore.ErrReportNotHeld) {
+				writeError(response, http.StatusConflict, "report_not_held", "This report isn't being held.")
+				return
+			}
+			adminStoreError(response, err)
+			return
+		}
+		response.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	if action == "notes" {
 		actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionSupportManage)
 		if !ok {

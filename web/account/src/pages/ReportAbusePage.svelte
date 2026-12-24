@@ -18,11 +18,12 @@
   let error = ''
   let reference = ''
   let submittedAnonymously = false
+  let submittedDanger = false
   let receiptHeading: HTMLElement | null = null
   let filledFromAccount = Boolean(account)
   const work = new AbortController()
 
-  $: emailOptional = kind === 'child_abuse'
+  $: emailOptional = kind === 'child_abuse' || kind === 'danger'
 
   $: if (account && !filledFromAccount) {
     filledFromAccount = true
@@ -36,9 +37,11 @@
     error = ''
     sending = true
     const sentEmail = email.trim()
+    const sentKind = kind
     try {
-      reference = await sendAbuseReport({ name, email: sentEmail, reportedAddress, kind, details, headers, bonaFide }, work.signal)
+      reference = await sendAbuseReport({ name, email: sentEmail, reportedAddress, kind: sentKind, details, headers, bonaFide }, work.signal)
       submittedAnonymously = sentEmail === ''
+      submittedDanger = sentKind === 'danger'
       details = ''
       headers = ''
       bonaFide = false
@@ -60,6 +63,7 @@
     {#if reference}
       <div class="support-receipt" role="status">
         <h2 class="section-title" id="report-form-title" tabindex="-1" bind:this={receiptHeading}>Report {reference} received</h2>
+        {#if submittedDanger}<p class="group-note"><strong>If someone is still in danger, call 112.</strong></p>{/if}
         <p class="group-note">
           {#if submittedAnonymously}
             We review every report. You submitted this report without an email address, so no receipt or decision email will be sent.
@@ -76,12 +80,14 @@
         <p id="report-name-hint" class="field-hint">Optional.</p>
         <label>Your email<input type="email" bind:value={email} autocomplete="email" required={!emailOptional} maxlength="254" aria-describedby={emailOptional ? 'report-email-hint' : undefined} /></label>
         {#if emailOptional}
-          <p id="report-email-hint" class="field-hint">Optional for child sexual abuse reports. Leave it empty to report anonymously, or add an email if you want a receipt and decision.</p>
+          <p id="report-email-hint" class="field-hint">{kind === 'danger' ? 'Optional, but add it if you can. We may need to ask you something.' : 'Optional for child sexual abuse reports. Leave it empty to report anonymously, or add an email if you want a receipt and decision.'}</p>
         {/if}
         <label>Address you are reporting<input type="email" bind:value={reportedAddress} required maxlength="254" /></label>
         <label class="select-field">What happened<select bind:value={kind}>{#each ABUSE_KINDS as option (option.value)}<option value={option.value}>{option.label}</option>{/each}</select><span class="select-chevron" aria-hidden="true"><Icon name="chevron" /></span></label>
         <div aria-live="polite">
-          {#if kind === 'child_abuse'}
+          {#if kind === 'danger'}
+            <p class="inline-notice inline-danger"><span><strong>Call 112 first</strong>, or your local emergency number. We can't send help, and it may be hours before we read this report.</span></p>
+          {:else if kind === 'child_abuse'}
             <p class="inline-notice">Don't paste or attach images. Report it to the police or your national hotline too.</p>
           {/if}
         </div>

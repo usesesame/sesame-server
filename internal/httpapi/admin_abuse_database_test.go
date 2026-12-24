@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -244,7 +245,12 @@ func (e *syncHostEnv) seedTicket(id, email, category, status string) {
 		e.t.Fatalf("seed ticket %s: %v", id, err)
 	}
 	e.t.Cleanup(func() {
-		_, _ = e.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, id)
+		if _, err := e.db.ExecContext(context.Background(), `UPDATE sesame_support_requests SET abuse_released_at = NOW() WHERE id = $1 AND abuse_decision_outcome = 'referred'`, id); err != nil {
+			e.t.Error(err)
+		}
+		if _, err := e.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, id); err != nil {
+			e.t.Error(err)
+		}
 	})
 }
 
@@ -706,5 +712,64 @@ func TestEmailOutboxConstraintAllowsSyncAndDSAEmailKinds(t *testing.T) {
 		VALUES ('unknown-kind', 'kind-check@example.invalid', 'Subject', 'Body', '', NOW() + INTERVAL '1 hour')
 	`); err == nil {
 		t.Fatal("outbox accepted an unknown kind")
+	}
+}
+
+func TestAdminReleasesAReferredReportOnce(t *testing.T) {
+	queued := &lateQueuedEmail{}
+	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
+	queued.db = env.db
+	started := time.Now().UTC().Add(-time.Second)
+	reporterEmail := "release-reporter@example.invalid"
+	env.forgetOutbox(reporterEmail)
+	env.seedTicket("ticket-release", reporterEmail, "abuse", "open")
+	env.seedTicket("ticket-release-undecided", reporterEmail, "abuse", "open")
+	support := env.seedAdmin("release-support", adminstore.RoleSupport)
+	viewer := env.seedAdmin("release-viewer", adminstore.RoleReadonly)
+	call := func(actor adminstore.Account, ticketID, action string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return env.adminCall(actor, time.Now().UTC(), http.MethodPost, "/v1/admin/support/"+ticketID+"/"+action, body)
+	}
+	released := func() bool {
+		t.Helper()
+		var at sql.NullTime
+		if err := env.db.QueryRowContext(context.Background(), `SELECT abuse_released_at FROM sesame_support_requests WHERE id = 'ticket-release'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at.Valid
+	}
+	if rec := call(support, "ticket-release", "decision", map[string]any{"outcome": "referred", "summary": "Referred to the Lithuanian Police."}); rec.Code != http.StatusOK {
+		t.Fatalf("refer = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(viewer, "ticket-release", "release", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("readonly release = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(support, "ticket-release-undecided", "release", nil); rec.Code != http.StatusConflict || errorCode(t, rec) != "report_not_held" {
+		t.Fatalf("release of an undecided report = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(support, "ticket-release-missing", "release", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("release of a missing report = %d %s", rec.Code, rec.Body.String())
+	}
+	if released() {
+		t.Fatal("a refused release still released the report")
+	}
+	if rec := call(support, "ticket-release", "status", map[string]any{"status": "closed"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("close = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(support, "ticket-release", "release", nil); rec.Code != http.StatusNoContent || !released() {
+		t.Fatalf("release = %d %s, released %v", rec.Code, rec.Body.String(), released())
+	}
+	if rec := call(support, "ticket-release", "release", nil); rec.Code != http.StatusConflict || errorCode(t, rec) != "report_not_held" {
+		t.Fatalf("second release = %d %s", rec.Code, rec.Body.String())
+	}
+	detail := env.adminCall(support, time.Now().UTC(), http.MethodGet, "/v1/admin/support/ticket-release", nil)
+	if !strings.Contains(detail.Body.String(), `"abuseReleasedAt":"`) {
+		t.Fatalf("detail lacks the release time: %s", detail.Body.String())
+	}
+	if audits := env.countSince(started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'ticket.abuse_release' AND target_id = 'ticket-release' AND detail = '{}'::jsonb`); audits != 1 {
+		t.Fatalf("release audits = %d, want 1 with no detail", audits)
+	}
+	if audits := env.countSince(started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action = 'ticket.abuse_release'`); audits != 1 {
+		t.Fatalf("refused releases left %d audits", audits-1)
 	}
 }

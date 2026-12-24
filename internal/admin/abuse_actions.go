@@ -11,6 +11,7 @@ var (
 	ErrNotAbuseTicket          = errors.New("ticket is not an abuse report")
 	ErrTicketClosed            = errors.New("ticket is closed")
 	ErrDecisionAlreadyRecorded = errors.New("abuse decision already recorded")
+	ErrReportNotHeld           = errors.New("abuse report is not held")
 )
 
 var WarningReasons = map[string]bool{"spam": true, "phishing": true, "malware": true, "harassment": true, "terms": true}
@@ -154,4 +155,28 @@ func (s *Store) RecordAbuseDecision(ctx context.Context, actor Account, ticketID
 		return TicketDetail{}, false, err
 	}
 	return ticket, emailSent, nil
+}
+
+func (s *Store) ReleaseReferredReport(ctx context.Context, actor Account, ticketID, ipHash string) error {
+	return s.mutate(ctx, actor, "ticket.abuse_release", "ticket", ticketID, ipHash, map[string]any{}, func(tx *sql.Tx) error {
+		var held bool
+		err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(abuse_decision_outcome, '') = 'referred' AND abuse_released_at IS NULL
+			FROM sesame_support_requests
+			WHERE id = $1
+			FOR UPDATE
+		`, ticketID).Scan(&held)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrReportNotHeld
+		}
+		return affected(tx.ExecContext(ctx, `
+			UPDATE sesame_support_requests SET abuse_released_at = NOW(), updated_at = NOW() WHERE id = $1
+		`, ticketID))
+	})
 }
