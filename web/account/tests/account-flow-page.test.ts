@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({
   confirmEmailChange: vi.fn(),
+  getRegistrationStatus: vi.fn(),
   confirmEmailVerification: vi.fn(),
   confirmPasswordRecovery: vi.fn(),
   requestPasswordRecovery: vi.fn(),
@@ -11,6 +12,7 @@ const auth = vi.hoisted(() => ({
 
 vi.mock('../src/lib/auth', () => auth)
 
+import { ApiError } from '../src/lib/api'
 import AccountFlowPage from '../src/pages/AccountFlowPage.svelte'
 
 function apiFailure(message: string, code: string) {
@@ -20,6 +22,7 @@ function apiFailure(message: string, code: string) {
 const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
 beforeEach(() => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: true })
   window.history.replaceState({}, '', `/verify-email#token=${'t'.repeat(40)}`)
 })
 
@@ -170,15 +173,66 @@ test('says before an email change that it removes every passkey', () => {
 test('a forgotten password is reset by username or by email, and the code route is offered', async () => {
   auth.requestPasswordRecovery.mockResolvedValue(undefined)
   render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
-  expect(screen.getByRole('link', { name: 'Use it instead' }).getAttribute('href')).toBe('/recover')
-  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: ' Ada ' } })
+  expect((await screen.findByRole('link', { name: 'Use it instead' })).getAttribute('href')).toBe('/recover')
+  await fireEvent.input(await screen.findByLabelText('Username or email'), { target: { value: ' Ada ' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
   expect(await screen.findByText('If the account has a verified email, a reset link is on its way.')).toBeTruthy()
   expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ username: 'ada' })
   cleanup()
   render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
-  await fireEvent.input(screen.getByLabelText('Username or email'), { target: { value: 'old@example.invalid' } })
+  await fireEvent.input(await screen.findByLabelText('Username or email'), { target: { value: 'old@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send recovery link' }))
   await screen.findByText('If the account has a verified email, a reset link is on its way.')
   expect(auth.requestPasswordRecovery).toHaveBeenLastCalledWith({ email: 'old@example.invalid' })
+})
+
+test('forgot password offers the saved code when email is disabled', async () => {
+  auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: false })
+  render(AccountFlowPage, { mode: 'forgot-password', onAuthenticated: vi.fn() })
+  expect((await screen.findByRole('link', { name: 'Use your recovery code' })).getAttribute('href')).toBe('/recover')
+  expect(screen.queryByRole('button', { name: 'Send recovery link' })).toBeNull()
+  expect(auth.requestPasswordRecovery).not.toHaveBeenCalled()
+})
+
+const statement = { id: 'n-1', kind: 'statement-of-reasons', subject: 'Your Sesame account is suspended', body: 'Facts: <b>bulk mail</b> sent on 2026-12-01.', createdAt: '2026-12-13T10:00:00Z' }
+
+test('a reset link of a suspended account shows the statement as plain text and stays on the form', async () => {
+  window.history.replaceState({}, '', `/reset-password#token=${'t'.repeat(40)}`)
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  const onAuthenticated = vi.fn()
+  render(AccountFlowPage, { mode: 'reset-password', onAuthenticated })
+  await fillPasswords('fictional-reset-password', 'fictional-reset-password')
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+
+  expect((await screen.findByRole('alert')).textContent).toContain(statement.subject)
+  expect(screen.getByText(statement.body)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'contact support' })).toBeTruthy()
+  expect(screen.queryByText('This Sesame account is suspended.')).toBeNull()
+  expect(screen.getByRole('heading', { name: 'Choose a new password' })).toBeTruthy()
+  expect(onAuthenticated).not.toHaveBeenCalled()
+
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('That recovery link is invalid or expired.', { code: 'recovery_expired', status: 400 }))
+  await fillPasswords('fictional-reset-password', 'fictional-reset-password')
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('That recovery link is invalid or expired.')
+  expect(screen.queryByText(statement.subject)).toBeNull()
+})
+
+test('a suspended account without a statement still says so', async () => {
+  window.history.replaceState({}, '', `/reset-password#token=${'t'.repeat(40)}`)
+  auth.confirmPasswordRecovery.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423 }))
+  render(AccountFlowPage, { mode: 'reset-password', onAuthenticated: vi.fn() })
+  await fillPasswords('fictional-reset-password', 'fictional-reset-password')
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('This Sesame account is suspended.')
+})
+
+test('a verification link of a suspended account shows the statement', async () => {
+  auth.confirmEmailVerification.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  const onAuthenticated = vi.fn()
+  render(AccountFlowPage, { mode: 'verify-email', onAuthenticated })
+  await verify()
+  expect(await screen.findByText(statement.subject)).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Email verified' })).toBeNull()
+  expect(onAuthenticated).not.toHaveBeenCalled()
 })

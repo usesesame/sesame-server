@@ -121,7 +121,8 @@ These settings are optional or have a default:
   the desktop repository's CI. The route exists only under the `project`
   profile. Leave them empty to keep it closed.
 - `SESAME_BACKGROUND_JOBS` set to `off` stops billing maintenance, the email
-  worker, Sync and security record maintenance, and the project activity
+  worker, Sync and security record maintenance, the jobs that lift ended
+  restrictions and send owed restriction notices, and the project activity
   refresh, while the API still serves requests. Leave it unset in production.
   The deploy tool sets it for the candidate check and the rehearsal. An empty
   value means `on`, spaces around the value are ignored, and any other value
@@ -295,6 +296,34 @@ turn both on together.
   separate collector must replace the file atomically with its mail-test
   JSON report at least every minute. Reports over 16 KiB are rejected.
   The API needs no host credentials. No directory is mounted by default.
+  The report may include a top-level `accountStorage` object. Set `usedBytes`
+  to the sum of account usage at the sample time. Include `quotaBytes` only
+  when every account in that sum has a known finite limit. Use the sum of
+  those limits. Omit the object when counters are missing. These totals
+  describe account usage and limits. Host disk use is measured separately.
+  The optional `domainCheck` reports the test domain, relay setting and
+  DNS comparisons from that sample. The API compares the complete Mail
+  directory allowlist with the test origin. Only the test domain belongs
+  on the list. A disabled relay is expected even when DNS records match.
+  The API makes no DNS requests and receives no raw answers.
+  System shows the offsite backup and the last successful restore separately.
+  The collector supplies `backup.state` and `backup.ageSeconds` at sample time.
+  Only a completed recovery check supplies `restore.capturedAt`, `startedAt`
+  and `completedAt` in Unix milliseconds. The API reports age and duration.
+  A backup older than 26 hours needs attention. Restore results expire 90
+  days after capture. A missing result gives no evidence of recovery.
+- Leave `SESAME_MAIL_RETRY` empty. Only the isolated Linux Mail test profile
+  supports `mail-test` on both the engine and API. It requires a fresh health
+  report, one queued message and the private Admin origin. The engine accepts
+  only the API user on a dedicated Unix socket. Give the engine a fresh
+  directory at `/run/sesame-mail-retry` owned by UID 2000 and GID 65532 with
+  mode 2750. Mount it read-only at the same path for the API, which runs as
+  UID 65532. Share it with no other service. No socket is mounted by default.
+  In System, a super admin with recent MFA can review one temporary failure
+  and confirm it within 45 seconds. The engine rechecks the exact attempt.
+  A scheduled retry does not prove delivery. If no result arrives, check the
+  queue and the audit log before reviewing another attempt. A request without
+  a final audit entry has an unknown outcome.
 - `SESAME_MAIL_ORIGIN` is the Mail web client's exact origin, and the API
   answers its browser requests only from there.
 - `SESAME_MAIL_OIDC_CLIENT_ID` names the Mail client in
@@ -309,6 +338,14 @@ ones in `SESAME_MAIL_ENGINE_ADDRESSES`. Set it in the Caddy service
 environment to the mail host's public addresses, separated by spaces, next to
 `SESAME_ACME_EMAIL`.
 
+The engine collects mailbox deletions from `/v1/internal/mail/deletions` and
+removes the mail of deleted accounts. A proxy that lists the internal paths one
+by one has to pass that path and everything under it, as
+`deploy/selfhost/Caddyfile.mail` does. When the engine gets a 404 there, it logs
+a line and removes nothing. An engine without that support leaves the mail and
+the deletion records in place, so update the engine too. It picks up the waiting
+records when it starts.
+
 The API refuses mail sent from a signed-in mailbox when the engine's DATA hook
 carries no From header, so update the mail engine before an API release that
 checks sender headers. The engine must also accept mail from other servers on
@@ -321,6 +358,38 @@ is not this host and keep the private identity there or on a hardware token.
 The host holds only public recipients, so it can encrypt every backup and read
 none of them. The deploy tool refuses to take a backup while this value is
 empty. The Backups section has the restore procedure and the quarterly drill.
+
+### Mail sending limits
+
+People can send outside Sesame as soon as they verify their account email.
+Free and Mail Plus use the following defaults. The API accepts each override
+as two positive whole numbers separated by a comma, such as `15,50`.
+The daily limit must be at least the hourly limit. An empty value keeps the default.
+The API checks these values at startup even when Mail is off. The candidate
+check rejects invalid limits before the release takes traffic. Setting limits
+alone does not turn on Mail.
+
+| Account | Last 60 minutes | Last 24 hours | API setting |
+| --- | ---: | ---: | --- |
+| New Free | 15 | 50 | `SESAME_MAIL_NEW_FREE_LIMITS` |
+| Established Free | 30 | 150 | `SESAME_MAIL_ESTABLISHED_FREE_LIMITS` |
+| New Plus | 30 | 150 | `SESAME_MAIL_NEW_PLUS_LIMITS` |
+| Established Plus | 60 | 500 | `SESAME_MAIL_ESTABLISHED_PLUS_LIMITS` |
+
+Both windows roll continuously. Each outside recipient in To, CC and BCC
+counts for new messages and replies. Aliases share the mailbox allowance.
+Sending to other Sesame addresses does not use it. Changing plans or resuming
+a mailbox keeps its recent usage.
+
+Accounts in good standing qualify after seven days. A mailbox that staff
+resume uses the new limits for seven days after the pause ends. Hitting a
+rolling limit blocks the submission until enough recipients leave the window.
+A single message above the entire hourly allowance triggers an abuse pause
+for review. Payment never lifts a pause or bypasses bounce or complaint checks.
+
+People on either plan can open Help in Mail and send Support a request for a
+higher limit. Include the expected volume and reason. A request does not
+change limits automatically. The settings above apply to an entire tier.
 
 ## 2. Start the stack
 
@@ -532,6 +601,59 @@ If a stage fails, the failure is contained and recorded:
 - Deploying an older release than the recorded one is refused. Re-presenting
   the same release with changed bytes is refused. Artifact identity is
   immutable.
+- A release before migration 0085 never lifts a restriction whose reason is
+  withheld. After a rollback to one, run this read-only query at least once a
+  day and lift by hand every account it lists:
+
+  ```sql
+  SELECT id AS account_id, 'suspension' AS restriction, suspended_until AS ends_at
+  FROM sesame_accounts
+  WHERE suspended_reason = 'reason_withheld' AND suspended_until <= NOW() + INTERVAL '1 day'
+  UNION ALL
+  SELECT account_id, 'mail pause', outbound_paused_until
+  FROM sesame_mail_mailboxes
+  WHERE outbound_paused_reason = 'staff_reason_withheld' AND outbound_paused_until <= NOW() + INTERVAL '1 day'
+  ORDER BY ends_at;
+  ```
+
+  Lift each one at its end, not before. The older release sends no notice when
+  you do, so write to the person yourself.
+
+  That release also keeps the notices that are already owed and sends none of
+  them. List them once, right after the rollback:
+
+  ```sql
+  WITH owed AS (
+    SELECT account_id, measure, 'ended' AS notice, NULL::timestamptz AS started_at
+    FROM sesame_owed_end_notices
+    UNION ALL
+    SELECT account_id, measure, 'running', started_at
+    FROM sesame_owed_start_notices
+  ), current AS (
+    SELECT id AS account_id, 'account_suspend' AS measure, suspended_at IS NOT NULL AS active,
+      suspended_at AS current_start, suspended_reason AS reason,
+      suspended_until AS ends_at, suspension_extensions AS extensions
+    FROM sesame_accounts
+    UNION ALL
+    SELECT account_id, 'mail_outbound_pause', NOT outbound_enabled, outbound_paused_at, outbound_paused_reason,
+      outbound_paused_until, outbound_pause_extensions
+    FROM sesame_mail_mailboxes
+  )
+  SELECT account_id, measure, notice, started_at, CASE WHEN active THEN ends_at END AS ends_at
+  FROM owed LEFT JOIN current USING (account_id, measure)
+  WHERE (notice = 'ended' AND active IS NOT TRUE)
+    OR (notice = 'running' AND extensions = 0 AND started_at IS NOT DISTINCT FROM current_start
+      AND reason IN ('reason_withheld', 'staff_reason_withheld'))
+  ORDER BY notice, account_id;
+  ```
+
+  If a release with migration 0085 will run again with background jobs on
+  within a day, leave the rows, because it sends every notice that is still
+  true. Otherwise write to each person yourself. Tell them the restriction
+  ended, or when it started and when it ends, and in both cases how to ask for a
+  review. An empty `started_at` on a `running` row means the start is unknown.
+  Leave the rows in place then too. The person may get the same notice
+  again after the next deployment, which is better than getting none.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
@@ -769,6 +891,12 @@ The counters are:
   rising wait count means requests are queueing for a database connection.
 - `sesame_sync_conflict_retries_total`, the Sync updates retried after a
   serialization conflict or deadlock
+- `sesame_urgent_reports_waiting`, a gauge of open urgent abuse reports with
+  no recorded decision. It's missing when the database can't be read, so an
+  alert should also fire when the value is absent.
+- `sesame_urgent_report_newest_timestamp_seconds`, the Unix time when the newest
+  of those reports arrived, or 0 when none waits. It rises when a new report
+  arrives, even if another one was closed and the count stayed the same.
 - `sesame_go_goroutines`, `sesame_go_heap_bytes` and `sesame_go_memory_bytes`
 
 The hourly maintenance run logs `purged delivered email outbox records` and

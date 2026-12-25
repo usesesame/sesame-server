@@ -118,15 +118,24 @@ func TestOperationalSnapshotRoute(t *testing.T) {
 		if _, err := accountStore.DB().ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ('support-mail', 'support@example.invalid', 'test', 'support', TRUE)`); err != nil {
 			t.Fatal(err)
 		}
-		sample := strings.Replace("{"+exampleChecks+"}", "1800000000", strconv.FormatInt(time.Now().Unix(), 10), 1)
-		handler := New(Config{Admin: adminService, AdminOrigin: "https://admin.example.invalid", MailOrigin: "https://mail.example.test", MailTestHealthFile: mailSample(t, sample)})
+		domains, err := json.Marshal(testDomainReport())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Now().Unix()
+		restore, err := json.Marshal(map[string]int64{"capturedAt": stamp*1000 - 90000, "startedAt": stamp*1000 - 45000, "completedAt": stamp*1000 - 6000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sample := strings.Replace(`{"backup":{"state":"ok","ageSeconds":90},"restore":`+string(restore)+`,"domainCheck":`+string(domains)+`,"accountStorage":{"usedBytes":2973,"account":"private-marker"},`+exampleChecks+"}", "1800000000", strconv.FormatInt(time.Now().Unix(), 10), 1)
+		handler := New(Config{Admin: adminService, AdminOrigin: "https://admin.example.invalid", MailOrigin: "https://mail.example.test", MailTestHealthFile: mailSample(t, sample), MailDir: testMailDirectory(t, "mail.example.test")})
 		response := operationalSnapshotRequest(t, handler, adminService, actor)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":100`) || strings.Contains(response.Body.String(), "private-marker") {
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"durationSeconds":39`) || !strings.Contains(response.Body.String(), `"backupAgeSeconds"`) || !strings.Contains(response.Body.String(), `"allowed":"match"`) || !strings.Contains(response.Body.String(), `"queued":100`) || !strings.Contains(response.Body.String(), `"usedBytes":2973`) || strings.Contains(response.Body.String(), "private-marker") {
 			t.Fatal("missing or unsafe Mail status")
 		}
 		support := adminstore.Account{ID: "support-mail", Email: "support@example.invalid", Role: adminstore.RoleSupport}
 		denied := operationalSnapshotRequest(t, handler, adminService, support)
-		if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), "mail-test") {
+		if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), "mail-test") || strings.Contains(denied.Body.String(), "usedBytes") || strings.Contains(denied.Body.String(), "domains") || strings.Contains(denied.Body.String(), "restore") {
 			t.Fatal("support has system access")
 		}
 	})

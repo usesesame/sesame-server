@@ -30,7 +30,7 @@ import { ApiError } from '../src/lib/api'
 const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 const newAccount = { id: 'account-new', username: 'ada', emailVerified: false, ready: true, betaAccess: false }
 const recoveryCode = 'ABCDE-FGHJK-MNPQR-STVWX-YZ012'
-const open = { mode: 'invite', enabled: true, requiresInvite: true }
+const open = { mode: 'invite', enabled: true, requiresInvite: true, emailDeliveryAvailable: true }
 
 let assign: ReturnType<typeof vi.fn>
 
@@ -445,6 +445,38 @@ test('a quiet passkey request that fails or is dismissed shows no error', async 
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('a suspended person who picks a passkey from autofill sees the notice', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  const statement = { id: 'n-2', kind: 'statement-of-reasons', subject: 'Your Sesame account is suspended until 26 December 2026 at 09:00 UTC', body: 'It ends by itself on 26 December 2026 at 09:00 UTC.', createdAt: '2026-12-24T10:00:00Z' }
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  const onAuthenticated = vi.fn()
+  render(AuthPage, { mode: 'login', onAuthenticated })
+  expect(await screen.findByText(statement.subject)).toBeTruthy()
+  expect(screen.getByText(statement.body)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'contact support' })).toBeTruthy()
+  expect(onAuthenticated).not.toHaveBeenCalled()
+  expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(1)
+})
+
+test('a suspended person whose notice is missing still learns of the suspension from autofill', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423 }))
+  render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
+  expect((await screen.findByRole('alert')).textContent).toContain('This Sesame account is suspended.')
+})
+
+test('a quiet passkey request refused for another reason shows no error', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  passkey.signInWithPasskey.mockRejectedValue(new ApiError('Too many tries.', { code: 'rate_limited', status: 429 }))
+  render(AuthPage, { mode: 'login', onAuthenticated: vi.fn() })
+  await vi.waitFor(() => expect(passkey.signInWithPasskey).toHaveBeenCalled())
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 test('pressing the passkey button stops the quiet request and asks openly', async () => {
   passkey.passkeysSupported.mockReturnValue(true)
   passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
@@ -647,4 +679,36 @@ test('a blank first invitation still removes every invitation from history', asy
   await screen.findByLabelText('Invitation code')
   expect(replaceState).toHaveBeenCalledWith(null, '', '/register')
   expect(screen.queryByText('Invitation applied')).toBeNull()
+})
+
+test.each([false, undefined, 'true'])('registration skips recovery email when delivery is %s', async (emailDeliveryAvailable) => {
+  auth.getRegistrationStatus.mockResolvedValue({ ...open, emailDeliveryAvailable })
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await screen.findByLabelText('Invitation code')
+  expect(screen.queryByLabelText(/Recovery email/)).toBeNull()
+  await registerAda(user)
+  expect(auth.register.mock.calls[0][0].recoveryEmail).toBeUndefined()
+  await user.click(await screen.findByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledWith('/account')
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+})
+
+test('a sender switched off during signup ends password retries but allows continuing', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  auth.requestRecoveryEmail.mockRejectedValue(new ApiError('Email is not configured.', { status: 503, code: 'email_unavailable' }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const user = userEvent.setup()
+  await registerAda(user, 'ada@example.invalid')
+  await user.click(await screen.findByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  await user.type(screen.getByLabelText('Password'), 'fictional account password')
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
+  expect(screen.queryByLabelText('Password')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledWith('/account')
 })

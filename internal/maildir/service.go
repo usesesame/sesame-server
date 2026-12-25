@@ -47,10 +47,12 @@ func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
 }
 
 type accountState struct {
+	EmailVerified      bool
 	ID                 string
 	Username           string
 	Ready              bool
 	Suspended          bool
+	RecentlySuspended  bool
 	SecurityGeneration int64
 	PaidMail           bool
 	CreatedAt          time.Time
@@ -75,6 +77,12 @@ func New(db *sql.DB, cfg Config) (*Service, error) {
 	}
 	if strings.TrimSpace(cfg.OIDCClientID) == "" {
 		cfg.OIDCClientID = DefaultOIDCClientID
+	}
+	if cfg.SendingLimits == (SendingLimits{}) {
+		cfg.SendingLimits = DefaultSendingLimits()
+	}
+	if err := cfg.SendingLimits.validate(); err != nil {
+		return nil, err
 	}
 	if cfg.FreeQuotaBytes <= 0 {
 		cfg.FreeQuotaBytes = DefaultFreeQuotaBytes
@@ -230,12 +238,14 @@ func planTierString(paid bool) string {
 
 func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID string, now time.Time) (accountState, error) {
 	var state accountState
+	var suspendedAt sql.NullTime
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			a.id,
 			COALESCE(a.username, ''),
 			a.ready,
-			a.suspended_at IS NOT NULL,
+			a.email_verified_at IS NOT NULL,
+			a.suspended_at,
 			a.security_generation,
 			a.created_at,
 			EXISTS (
@@ -253,7 +263,8 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		&state.ID,
 		&state.Username,
 		&state.Ready,
-		&state.Suspended,
+		&state.EmailVerified,
+		&suspendedAt,
 		&state.SecurityGeneration,
 		&state.CreatedAt,
 		&state.PaidMail,
@@ -264,6 +275,8 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 	if err != nil {
 		return accountState{}, fmt.Errorf("load account mail state: %w", err)
 	}
+	state.Suspended = suspendedAt.Valid
+	state.RecentlySuspended = recentlySuspended(suspendedAt, now)
 	return state, nil
 }
 
@@ -523,7 +536,13 @@ func (s *Service) RegisterPublicKey(ctx context.Context, accountID, armored stri
 	if validated.ExpiresAt != nil {
 		expires = sql.NullTime{Time: validated.ExpiresAt.UTC(), Valid: true}
 	}
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Mailbox{}, fmt.Errorf("begin public key: %w", err)
+	}
+	defer tx.Rollback()
+	var mailboxID string
+	err = tx.QueryRowContext(ctx, `
 		UPDATE sesame_mail_mailboxes
 		SET pgp_fingerprint = $2,
 			pgp_public_key_armor = $3,
@@ -532,16 +551,19 @@ func (s *Service) RegisterPublicKey(ctx context.Context, accountID, armored stri
 			pgp_expires_at = $6,
 			updated_at = $5
 		WHERE account_id = $1
-	`, accountID, validated.Fingerprint, validated.Armor, validated.Binary, now, expires)
+		RETURNING id
+	`, accountID, validated.Fingerprint, validated.Armor, validated.Binary, now, expires).Scan(&mailboxID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Mailbox{}, ErrNotFound
+	}
 	if err != nil {
 		return Mailbox{}, fmt.Errorf("store public key: %w", err)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return Mailbox{}, fmt.Errorf("public key rows affected: %w", err)
+	if err := dropOtherKeyBackup(ctx, tx, mailboxID, validated.Fingerprint, now); err != nil {
+		return Mailbox{}, err
 	}
-	if affected == 0 {
-		return Mailbox{}, ErrNotFound
+	if err := tx.Commit(); err != nil {
+		return Mailbox{}, fmt.Errorf("commit public key: %w", err)
 	}
 	return s.GetMailbox(ctx, accountID)
 }

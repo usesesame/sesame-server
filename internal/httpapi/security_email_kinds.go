@@ -1,6 +1,12 @@
 package httpapi
 
-import "slices"
+import (
+	"context"
+	"database/sql"
+	"slices"
+
+	"usesesame.app/backend/internal/accounts"
+)
 
 var SecurityEmailKinds = []string{
 	"security-sign-in",
@@ -28,6 +34,24 @@ var accountNoticeKinds = map[string]bool{
 
 func IsAccountNoticeKind(kind string) bool {
 	return accountNoticeKinds[kind] || slices.Contains(SecurityEmailKinds, kind)
+}
+
+type storedNotices struct{}
+
+func (storedNotices) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
+	_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
+		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
+		SuspensionReason: message.SuspensionReason,
+	})
+	return err
+}
+
+func (a *api) restrictionSender() (TransactionalEmailSender, bool) {
+	if a.config.EmailSender == nil {
+		return storedNotices{}, true
+	}
+	sender, ok := a.config.EmailSender.(TransactionalEmailSender)
+	return sender, ok
 }
 
 func noticeFor(accountID string, message AccountEmail) AccountEmail {

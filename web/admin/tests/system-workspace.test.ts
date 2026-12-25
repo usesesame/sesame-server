@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { deferred } from './deferred'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { mutate } from '../src/lib/api'
 import SystemWorkspace from '../src/lib/system/SystemWorkspace.svelte'
 import type { OperationalSnapshot } from '../src/lib/types'
 
@@ -135,4 +137,245 @@ test('missing notification telemetry cannot confirm that a worker is ready', () 
   expect(panel.textContent).toContain('Unavailable')
   expect(panel.textContent).toContain('2 pending, 0 failed')
   expect(panel.textContent).not.toContain('Ready')
+})
+
+test('shows total account storage separately from host disk and removes it when stale', async () => {
+  vi.useFakeTimers()
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000,
+    sampledAt: new Date().toISOString(), checks: { disk: 'ready' }, usedPercent: 42,
+    accountStorage: { usedBytes: 2973, quotaBytes: 2147483648 },
+  } as const
+  render(SystemWorkspace, { snapshot: snapshot({ mail }), failure: '' })
+  expect(screen.getByText('Host disk').parentElement?.textContent).toContain('42% used')
+  expect(screen.getByText('Account storage').parentElement?.textContent).toContain('Accounts use 2.9 KiB. Total quota is 2 GiB.')
+  await vi.advanceTimersByTimeAsync(61000)
+  expect(screen.queryByText('Account storage')).toBeNull()
+  expect(screen.queryByText(/2.9 KiB/)).toBeNull()
+})
+
+test('distinguishes missing storage and missing quota from measured zero', async () => {
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000,
+    sampledAt: new Date().toISOString(), checks: { disk: 'ready' }, usedPercent: 42,
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail }), failure: '' })
+  expect(screen.getByText('Account storage').parentElement?.textContent).toContain('Usage and quota are unavailable.')
+  expect(screen.queryByText(/0 bytes/)).toBeNull()
+  await view.rerender({ snapshot: snapshot({ mail: { ...mail, accountStorage: { usedBytes: 0 } } }), failure: '' })
+  expect(screen.getByText('Accounts use 0 bytes. Total quota is unavailable.')).toBeTruthy()
+})
+
+test('keeps test delivery policy separate from the DNS answers', async () => {
+  vi.useFakeTimers()
+  const mail = {
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 1000, sampledAt: new Date().toISOString(),
+    checks: { domains: 'degraded' },
+    domains: { name: 'mail.example.test', allowed: 'match', relay: 'disabled', records: { 'web.MX': 'missing', 'api.SPF': 'mismatch', 'mx1.A': 'unknown' } },
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail }), failure: '' })
+  expect(screen.getByText('mail.example.test')).toBeTruthy()
+  expect(screen.getByText('External delivery off')).toBeTruthy()
+  expect(screen.getByText(/MX missing/)).toBeTruthy()
+  expect(screen.getByText(/api · SPF mismatch/)).toBeTruthy()
+  expect(screen.getByText(/mx1 · A unverified/)).toBeTruthy()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText(/mail.example.test/)).toBeNull()
+  expect(screen.queryByText('MX missing')).toBeNull()
+  expect(screen.queryByText('External delivery off')).toBeNull()
+  await view.rerender({ snapshot: snapshot({ mail: { ...mail, expiresAt: performance.now() + 1000 } }), failure: 'unauthorized' })
+  expect(screen.queryByText(/mail.example.test/)).toBeNull()
+  expect(screen.queryByText('MX missing')).toBeNull()
+})
+
+test('reports the allowed domain and relay independently of matching DNS', () => {
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { domains: 'degraded' },
+    domains: { name: 'mail.example.test', allowed: 'mismatch', relay: 'unexpected', records: { 'web.MX': 'match' } },
+  } }), failure: '' })
+  expect(screen.getByText(/Domain list mismatch/)).toBeTruthy()
+  expect(screen.getByText(/Unexpected external relay/)).toBeTruthy()
+  expect(screen.queryByText(/DNS|MX/)).toBeNull()
+  expect(screen.queryByText('External delivery off')).toBeNull()
+})
+
+test('keeps matching DNS quiet', () => {
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 61000, sampledAt: new Date().toISOString(),
+    checks: { domains: 'ready' },
+    domains: { name: 'mail.example.test', allowed: 'match', relay: 'disabled', records: { 'web.MX': 'match' } },
+  } }), failure: '' })
+  const row = screen.getByText('mail.example.test').closest('.system-row')!
+  expect(row.querySelectorAll('small')).toHaveLength(1)
+  expect(row.textContent).toContain('External delivery off')
+  expect(row.textContent).toContain('Ready')
+})
+
+test('keeps restore evidence separate from backups and clears both on expiry', async () => {
+  vi.useFakeTimers()
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 1000,
+    sampledAt: new Date().toISOString(), checks: { backup: 'ready', restore: 'ready' }, backupAgeSeconds: 1200,
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail }), failure: '' })
+  const row = (name: string) => screen.getByText(name).closest('.system-row')?.textContent
+  expect(row('Offsite backup')).toContain('20 minutes ago')
+  expect(row('Offsite backup')).toContain('Verified')
+  expect(row('Restore test')).toContain('Unavailable')
+  const restore = { ageSeconds: 70, durationSeconds: 39 }
+  await view.rerender({ snapshot: snapshot({ mail: { ...mail, restore } }), failure: '' })
+  expect(row('Restore test')).toContain('1 minute ago')
+  expect(row('Restore test')).toContain('39 seconds')
+  expect(row('Restore test')).toContain('Passed')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Passed')).toBeNull()
+  expect(screen.queryByText('Verified')).toBeNull()
+})
+
+test('reports late backups without claiming the last restore failed', () => {
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'degraded', stale: false, expiresAt: performance.now() + 61000,
+    sampledAt: new Date().toISOString(), checks: { backup: 'degraded', restore: 'ready' },
+    backupAgeSeconds: 97200, restore: { ageSeconds: 172800, durationSeconds: 1 },
+  } }), failure: '' })
+  expect(screen.getByText('27 hours ago')).toBeTruthy()
+  expect(screen.getByText('Overdue')).toBeTruthy()
+  expect(screen.getByText('Passed')).toBeTruthy()
+  expect(screen.getByText('2 days ago · 1 second')).toBeTruthy()
+})
+
+test('shows retry review only for a fresh authorized single delivery', async () => {
+  vi.useFakeTimers()
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 1000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1,
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail }), failure: '' })
+  expect(screen.queryByText('Review retry')).toBeNull()
+  await view.rerender({ snapshot: snapshot({ mail: { ...mail, retryAvailable: true, queued: 2 } }), failure: '' })
+  expect(screen.queryByText('Review retry')).toBeNull()
+  await view.rerender({ snapshot: snapshot({ mail: { ...mail, retryAvailable: true } }), failure: '' })
+  expect(screen.getByText('Review retry')).toBeTruthy()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(screen.queryByText('Review retry')).toBeNull()
+})
+
+vi.mock('../src/lib/api', () => ({
+  mutate: vi.fn(),
+  bindSessionCleanup: (path: string) => (body: unknown) => mutate(path, 'POST', body),
+}))
+
+test('a later report allows a new review after a busy retry without repeating confirmation', async () => {
+  const submit = vi.mocked(mutate)
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+    .mockResolvedValueOnce({ result: 'busy' })
+  const sample = (seconds: number) => ({
+    snapshot: snapshot({ mail: {
+      environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 60000,
+      sampledAt: new Date(Date.now() - seconds * 1000).toISOString(),
+      checks: { mailboxDelivery: 'ready' }, queued: 1, retryAvailable: true,
+    } }),
+    failure: '' as const,
+  })
+  const view = render(SystemWorkspace, sample(30))
+  await fireEvent.click(screen.getByText('Review retry'))
+  await view.rerender(sample(20))
+  await fireEvent.click(screen.getByText('Retry now'))
+  await screen.findByText(/No retry was added/)
+  for (const seconds of [20, 30]) {
+    await view.rerender(sample(seconds))
+    expect(screen.queryByText('Review retry')).toBeNull()
+  }
+  await view.rerender(sample(10))
+  expect(screen.getByText('Review retry')).toBeTruthy()
+  expect(submit).toHaveBeenCalledTimes(2)
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'new-fictional' })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await screen.findByText('Retry now')
+  expect(submit).toHaveBeenCalledTimes(3)
+  expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', { action: 'preview', environment: 'mail-test' }, expect.any(Object))
+})
+
+test.each([0, 6000])('stale health allows only cancellation with %i ms response time', async delay => {
+  vi.useFakeTimers()
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  submit.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({
+    environment: 'mail-test', count: 1, confirmation: 'fictional',
+  }), delay))).mockResolvedValueOnce(undefined)
+  render(SystemWorkspace, { snapshot: snapshot({ mail: {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 5000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1, retryAvailable: true,
+  } }), failure: '' })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Boolean(screen.queryByText('Cancel'))).toBe(delay === 0)
+  await vi.advanceTimersByTimeAsync(6000)
+  expect((screen.getByText('Retry now') as HTMLButtonElement).disabled).toBe(true)
+  await fireEvent.click(screen.getByText('Cancel'))
+  expect(screen.queryByText('Review retry')).toBeNull()
+  expect(submit).toHaveBeenCalledTimes(2)
+  expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+    action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+  }, expect.any(Object))
+})
+
+test('a refresh during confirmation keeps the unknown result visible', async () => {
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  const pending = deferred<{ result: string }>()
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+    .mockReturnValueOnce(pending.promise)
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 60000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1,
+  } as const
+  const view = render(SystemWorkspace, { snapshot: snapshot({ mail: { ...mail, retryAvailable: true } }), failure: '' })
+  await fireEvent.click(screen.getByText('Review retry'))
+  await fireEvent.click(await screen.findByText('Retry now'))
+  await view.rerender({ snapshot: snapshot({ mail }), failure: '' })
+  pending.resolve({ result: 'unknown' })
+  await screen.findByText(/outcome is unknown/)
+  expect(screen.queryByText('Review retry')).toBeNull()
+  expect(submit).toHaveBeenCalledTimes(2)
+})
+
+test.each(['preview', 'confirm'])('a failed refresh during %s keeps the review bound to the original sample', async phase => {
+  const submit = vi.mocked(mutate)
+  submit.mockReset()
+  const pending = deferred<{ result: string }>()
+  submit.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+    .mockReturnValueOnce(pending.promise)
+  const mail = {
+    environment: 'mail-test', status: 'ready', stale: false, expiresAt: performance.now() + 60000,
+    sampledAt: new Date().toISOString(), checks: { mailboxDelivery: 'ready' }, queued: 1, retryAvailable: true,
+  } as const
+  const original = { snapshot: snapshot({ mail }), failure: '' as const }
+  const view = render(SystemWorkspace, original)
+  await fireEvent.click(screen.getByText('Review retry'))
+  const confirm = await screen.findByText('Retry now')
+  if (phase === 'confirm') await fireEvent.click(confirm)
+  await view.rerender({ snapshot: null, failure: 'unavailable' })
+  expect(screen.getByRole('alert').textContent).toContain('System status is unavailable')
+  if (phase === 'preview') {
+    expect((screen.getByText('Retry now') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('Cancel') as HTMLButtonElement).disabled).toBe(false)
+  }
+  pending.resolve({ result: 'unknown' })
+  await view.rerender({ snapshot: null, failure: '' })
+  await view.rerender({ snapshot: snapshot(), failure: '' })
+  await view.rerender(original)
+  expect(screen.queryByText('Review retry')).toBeNull()
+  if (phase === 'confirm') {
+    expect(screen.getByText(/outcome is unknown/)).toBeTruthy()
+    await view.rerender({ snapshot: snapshot({ mail: { ...mail, sampledAt: new Date(Date.now() + 1000).toISOString() } }), failure: '' })
+    expect(screen.getByText('Review retry')).toBeTruthy()
+  } else {
+    await fireEvent.click(screen.getByText('Cancel'))
+    expect(submit).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+      action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+    }, expect.any(Object))
+  }
+  expect(submit).toHaveBeenCalledTimes(2)
 })

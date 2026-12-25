@@ -21,6 +21,7 @@ export type RegistrationStatus = {
   mode: 'closed' | 'invite' | 'public'
   enabled: boolean
   requiresInvite: boolean
+  emailDeliveryAvailable?: boolean
 }
 
 export type LegalAcceptance = {

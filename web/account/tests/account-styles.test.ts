@@ -158,3 +158,8 @@ test('the account and public forms use the portal palette in system and explicit
   expect(palette).toContain('--text: var(--portal-ink)')
   expect(palette).toContain('--text-heading: var(--portal-ink)')
 })
+
+test('the closed account menu leaves layout when motion is reduced so the first item can take focus immediately', () => {
+  const menu = readFileSync(resolve(process.cwd(), 'src/lib/AccountMenu.svelte'), 'utf8')
+  expect(menu).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.account-popover:not\(\.open\)\s*\{\s*display:\s*none;?\s*\}/)
+})

@@ -446,13 +446,16 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 	if _, _, err := consumeAccountToken(ctx, tx, input.TokenHash, TokenVerifyEmail, input.AuthenticatedAt); err != nil {
 		return User{}, err
 	}
-	var wasVerified, hasUsername bool
+	var wasVerified, hasUsername, suspended bool
 	var registrationHash string
-	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash, username IS NOT NULL FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID).Scan(&wasVerified, &registrationHash, &hasUsername); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash, username IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID).Scan(&wasVerified, &registrationHash, &hasUsername, &suspended); err != nil {
 		return User{}, err
 	}
 	if hasUsername {
 		return User{}, ErrTokenExpired
+	}
+	if suspended {
+		return User{}, &SuspendedError{AccountID: accountID}
 	}
 	// The mailbox proves the address, not that its owner chose the password.
 	// Only a verifier who also knows the password keeps it; the error rolls the token back.
@@ -511,7 +514,7 @@ func (s *PostgresStore) CreatePasswordRecovery(ctx context.Context, email string
 	}
 	defer tx.Rollback()
 	var user User
-	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND suspended_at IS NULL FOR NO KEY UPDATE`, email).
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) FOR NO KEY UPDATE`, email).
 		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	found := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
@@ -521,7 +524,7 @@ func (s *PostgresStore) CreatePasswordRecovery(ctx context.Context, email string
 	} else if err != nil {
 		return User{}, false, err
 	}
-	if err := replaceAccountTokenTx(ctx, tx, user.ID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
+	if err := replaceRecoveryTokenTx(ctx, tx, user.ID, found, tokenHash, expiresAt); err != nil {
 		return User{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -546,9 +549,12 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 	if _, _, err := consumeAccountToken(ctx, tx, input.TokenHash, TokenRecoverPassword, input.AuthenticatedAt); err != nil {
 		return User{}, err
 	}
-	var wasVerified bool
-	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&wasVerified); err != nil {
+	var wasVerified, suspended bool
+	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&wasVerified, &suspended); err != nil {
 		return User{}, err
+	}
+	if suspended {
+		return User{}, &SuspendedError{AccountID: accountID}
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $2 WHERE id = $1 AND suspended_at IS NULL`, accountID, input.PasswordHash)
 	if err != nil {
@@ -802,6 +808,23 @@ func replaceAccountTokenTx(ctx context.Context, tx *sql.Tx, accountID, purpose, 
 		SELECT $1, $2, $3, $4, $5
 		WHERE EXISTS (SELECT 1 FROM sesame_accounts WHERE id = $2)
 	`, tokenHash, accountID, purpose, payload, expiresAt)
+	return err
+}
+
+func replaceRecoveryTokenTx(ctx context.Context, tx *sql.Tx, accountID string, found bool, tokenHash []byte, expiresAt time.Time) error {
+	if found {
+		return replaceAccountTokenTx(ctx, tx, accountID, TokenRecoverPassword, "", tokenHash, expiresAt)
+	}
+	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
+		return err
+	}
+	return CommitLikeAWrite(ctx, tx)
+}
+
+func CommitLikeAWrite(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) error {
+	_, err := db.ExecContext(ctx, `SELECT pg_logical_emit_message(true, 'sesame', '')`)
 	return err
 }
 

@@ -3,6 +3,7 @@ package maildir
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -41,6 +42,7 @@ const (
 var (
 	ErrNotFound              = errors.New("mail resource not found")
 	ErrAccountSuspended      = errors.New("sesame account is suspended")
+	ErrRecentlySuspended     = fmt.Errorf("%w since less than two days ago", ErrAccountSuspended)
 	ErrEmailUnverified       = errors.New("account email address is not verified")
 	ErrPaidPlanRequired      = errors.New("paid mail plan is required")
 	ErrInvalidLocalPart      = errors.New("email local part is invalid")
@@ -67,6 +69,7 @@ func (netDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, err
 }
 
 type Config struct {
+	SendingLimits           SendingLimits
 	PrimaryDomain           string
 	AllowedDomains          []string
 	OIDCClientID            string
@@ -98,7 +101,7 @@ type Mailbox struct {
 	QuotaBytes           int64          `json:"quotaBytes"`
 	UsedBytes            int64          `json:"usedBytes"`
 	OutboundEnabled      bool           `json:"outboundEnabled"`
-	OutboundPausedReason string         `json:"outboundPausedReason,omitempty"`
+	OutboundPausedReason string         `json:"-"`
 	OutboundPausedAt     *time.Time     `json:"outboundPausedAt,omitempty"`
 	Aliases              []Alias        `json:"aliases"`
 	CustomDomains        []CustomDomain `json:"customDomains"`
@@ -146,20 +149,19 @@ type CreatedAppPassword struct {
 }
 
 type DirectoryRecord struct {
-	MailboxID            string     `json:"mailboxId"`
-	Subject              string     `json:"subject"`
-	PrimaryAddress       string     `json:"primaryAddress"`
-	MailShard            string     `json:"mailShard"`
-	PlanTier             string     `json:"planTier"`
-	Active               bool       `json:"active"`
-	Emails               []string   `json:"emails"`
-	QuotaBytes           int64      `json:"quotaBytes"`
-	UsedBytes            int64      `json:"usedBytes"`
-	PGPFingerprint       string     `json:"pgpFingerprint,omitempty"`
-	PGPPublicKeyArmor    string     `json:"pgpPublicKeyArmor,omitempty"`
-	PGPExpiresAt         *time.Time `json:"pgpExpiresAt,omitempty"`
-	OutboundEnabled      bool       `json:"outboundEnabled"`
-	OutboundPausedReason string     `json:"outboundPausedReason,omitempty"`
+	MailboxID         string     `json:"mailboxId"`
+	Subject           string     `json:"subject"`
+	PrimaryAddress    string     `json:"primaryAddress"`
+	MailShard         string     `json:"mailShard"`
+	PlanTier          string     `json:"planTier"`
+	Active            bool       `json:"active"`
+	Emails            []string   `json:"emails"`
+	QuotaBytes        int64      `json:"quotaBytes"`
+	UsedBytes         int64      `json:"usedBytes"`
+	PGPFingerprint    string     `json:"pgpFingerprint,omitempty"`
+	PGPPublicKeyArmor string     `json:"pgpPublicKeyArmor,omitempty"`
+	PGPExpiresAt      *time.Time `json:"pgpExpiresAt,omitempty"`
+	OutboundEnabled   bool       `json:"outboundEnabled"`
 }
 
 type MTAHookRequest struct {

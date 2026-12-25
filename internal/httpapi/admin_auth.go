@@ -61,9 +61,11 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/beta", a.adminUserAction("beta", false))
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/suspend", a.adminUserAction("suspend", true))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/suspend", a.adminUserAction("suspend", false))
+	a.route(mux, admin, "POST /v1/admin/users/{accountID}/suspend/extend", a.adminExtendRestriction(adminstore.MeasureSuspension))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/sessions", a.adminUserAction("sessions", false))
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/mail-outbound", a.adminUserAction("mail-outbound", true))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/mail-outbound", a.adminUserAction("mail-outbound", false))
+	a.route(mux, admin, "POST /v1/admin/users/{accountID}/mail-outbound/extend", a.adminExtendRestriction(adminstore.MeasureMailPause))
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/warn", a.adminUserAction("warn", true))
 	a.route(mux, admin, "DELETE /v1/admin/users/{accountID}/devices/{deviceID}", a.adminUserAction("devices", false))
 	a.route(mux, admin, "POST /v1/admin/users/{accountID}/sync-licence", a.adminGrantSyncLicence)
@@ -88,6 +90,7 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "GET /v1/admin/audit/me", a.adminAuditMe)
 	a.route(mux, admin, "GET /v1/admin/audit/export", a.adminAuditExport)
 	a.route(mux, admin, "GET /v1/admin/system/health", a.adminSystemHealth)
+	a.projectRoute(mux, admin, "POST /v1/admin/system/mail-retry", a.adminMailRetry)
 	a.route(mux, admin, "GET /v1/admin/system/config", a.adminSystemConfig)
 	a.route(mux, admin, "GET /v1/admin/support", a.adminSupportTickets)
 	a.route(mux, admin, "GET /v1/admin/support/assignees", a.adminSupportAssignees)
@@ -95,6 +98,7 @@ func (a *api) registerAdminRoutes(mux *http.ServeMux) {
 	a.route(mux, admin, "GET /v1/admin/support/{ticketID}", a.adminSupportTicketView)
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/reply", a.adminSupportTicketAction("reply"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/decision", a.adminSupportTicketAction("decision"))
+	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/release", a.adminSupportTicketAction("release"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/notes", a.adminSupportTicketAction("notes"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/assign", a.adminSupportTicketAction("assign"))
 	a.route(mux, admin, "POST /v1/admin/support/{ticketID}/status", a.adminSupportTicketAction("status"))
@@ -488,6 +492,12 @@ func adminStoreError(response http.ResponseWriter, err error) {
 	if errors.Is(err, adminstore.ErrNotFound) {
 		writeError(response, http.StatusNotFound, "admin_record_not_found", "That record does not exist.")
 		return
+	}
+	for _, refusal := range withheldRefusals {
+		if errors.Is(err, refusal.err) {
+			writeError(response, refusal.status, refusal.code, refusal.message)
+			return
+		}
 	}
 	if errors.Is(err, adminstore.ErrNotAllowed) {
 		writeError(response, http.StatusConflict, "admin_action_not_allowed", "That admin action is not allowed.")

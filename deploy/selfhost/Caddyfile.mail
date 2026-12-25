@@ -1,0 +1,93 @@
+{
+  admin off
+  auto_https disable_redirects
+  skip_install_trust
+}
+https://mail.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
+  tls internal
+  header +Content-Security-Policy "connect-src 'self' https://api.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 https://mx1.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443"
+  reverse_proxy mail-web:8080
+}
+https://account.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
+  tls internal
+  reverse_proxy mail-account:8080
+}
+https://api.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
+  tls internal
+  @activation {
+    method POST
+    path /v1/mail/mailbox
+  }
+  handle @activation {
+    forward_auth mail-engine:8080 {
+      uri /healthz/ready
+      header_up -Authorization
+      header_up -Cookie
+    }
+    reverse_proxy mail-api:8787
+  }
+  handle_errors {
+    header Access-Control-Allow-Origin https://mail.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443
+    header Content-Type application/json
+    header Cache-Control no-store
+    respond `{"error":{"code":"mail_engine_unavailable","message":"The mail server is not connected yet."}}` 503
+  }
+  @bootstrap {
+    method GET OPTIONS
+    path /v1/account/bootstrap
+  }
+  handle @bootstrap {
+    reverse_proxy mail-api:8787
+  }
+  @accountSecurity {
+    method POST OPTIONS
+    path /v1/account/reauthenticate /v1/account/reauthenticate/passkey/begin /v1/account/reauthenticate/passkey/finish /v1/account/password /v1/account/password/setup /v1/account/recovery-code
+  }
+  handle @accountSecurity {
+    reverse_proxy mail-api:8787
+  }
+  @allowed path /.well-known/openid-configuration /oauth/keys /oauth/authorize /oauth/authorize/callback /oauth/token /oauth/userinfo /oauth/end_session /oauth/revoke /v1/auth/* /v1/account/oidc/* /v1/product/status /v1/mail/mailbox /v1/mail/preferences /v1/mail/key-pins /v1/mail/key-backup /v1/mail/pgp-key /v1/mail/aliases /v1/mail/aliases/* /.well-known/openpgpkey/*
+  handle @allowed {
+    reverse_proxy mail-api:8787
+  }
+  respond 404
+}
+https://api.{$SESAME_MAIL_PRIMARY_DOMAIN}:9443 {
+  tls internal
+  @directory path /v1/internal/mail/directory/* /v1/internal/mail/mta-hook
+  handle @directory {
+    reverse_proxy mail-api:8787
+  }
+  @listDeletions {
+    method GET
+    path /v1/internal/mail/deletions
+  }
+  handle @listDeletions {
+    reverse_proxy mail-api:8787
+  }
+  @finishDeletion {
+    method DELETE
+    path_regexp ^/v1/internal/mail/deletions/[A-Za-z0-9_-]+$
+  }
+  handle @finishDeletion {
+    reverse_proxy mail-api:8787
+  }
+  @countLeftovers {
+    method POST
+    path /v1/internal/mail/deletions/leftovers
+  }
+  handle @countLeftovers {
+    reverse_proxy mail-api:8787
+  }
+  respond 404
+}
+https://mx1.{$SESAME_MAIL_PRIMARY_DOMAIN}:8443 {
+  tls internal
+  @jmap path /jmap /jmap/ /jmap/session /jmap/upload/* /jmap/download/* /jmap/eventsource /.well-known/jmap
+  handle @jmap {
+    reverse_proxy mail-engine:8080 {
+      header_up -Cookie
+    }
+  }
+  respond 404
+}

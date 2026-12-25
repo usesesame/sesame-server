@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -408,6 +409,7 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 		handler := newEnumerationAPI(store, &recordingEmailSender{}, "invite")
 		limited := map[string]*httptest.ResponseRecorder{}
 		next := 0
+		started := time.Now()
 		for _, email := range []string{listed, unlisted} {
 			for attempt := 0; attempt <= identityMailLimit; attempt++ {
 				response := registerRequest(handler, clients[next], registrationBody(email, ""))
@@ -421,13 +423,27 @@ func TestAccountFlowsDoNotDiscloseAccountExistenceAgainstTheDatabase(t *testing.
 				limited[email] = response
 			}
 		}
+		elapsed := time.Since(started)
 		for email, response := range limited {
 			if response.Code != http.StatusTooManyRequests {
 				t.Fatalf("registration over the limit for %s = %d %s, want 429", email, response.Code, response.Body.String())
 			}
 		}
-		if !bytes.Equal(limited[listed].Body.Bytes(), limited[unlisted].Body.Bytes()) || limited[listed].Header().Get("Retry-After") != limited[unlisted].Header().Get("Retry-After") {
+		if !bytes.Equal(limited[listed].Body.Bytes(), limited[unlisted].Body.Bytes()) {
 			t.Fatalf("the identity limit answered a listed address with %q and an unlisted one with %q", limited[listed].Body.String(), limited[unlisted].Body.String())
+		}
+		retrySeconds := func(email string) int {
+			t.Helper()
+			seconds, err := strconv.Atoi(limited[email].Header().Get("Retry-After"))
+			if err != nil {
+				t.Fatalf("Retry-After for %s: %v", email, err)
+			}
+			return seconds
+		}
+		listedSeconds, unlistedSeconds := retrySeconds(listed), retrySeconds(unlisted)
+		clockDifference := int(elapsed/time.Second) + 1
+		if difference := listedSeconds - unlistedSeconds; difference > clockDifference || difference < -clockDifference {
+			t.Fatalf("the identity limit told a listed address to wait %d seconds and an unlisted one %d, more than the %v between the requests explains", listedSeconds, unlistedSeconds, elapsed)
 		}
 	})
 

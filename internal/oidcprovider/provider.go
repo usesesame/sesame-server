@@ -250,7 +250,9 @@ func (k publicKeyAdapter) Key() any                           { return k.key }
 type clientAdapter struct {
 	cfg          ClientConfig
 	loginBaseURL string
+	callbackURL  string
 	devMode      bool
+	signedIn     *signedInBrowser
 }
 
 func (c clientAdapter) GetID() string                       { return c.cfg.ID }
@@ -265,6 +267,9 @@ func (c clientAdapter) GrantTypes() []oidc.GrantType {
 	return []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
 }
 func (c clientAdapter) LoginURL(id string) string {
+	if c.signedIn != nil && c.signedIn.approvedID != "" && c.signedIn.approvedID == id {
+		return c.callbackURL + "?id=" + url.QueryEscape(id)
+	}
 	return c.loginBaseURL + "?id=" + url.QueryEscape(id)
 }
 func (c clientAdapter) AccessTokenType() op.AccessTokenType { return op.AccessTokenTypeJWT }
@@ -372,6 +377,9 @@ func (s *storageAdapter) CreateAuthRequest(ctx context.Context, req *oidc.AuthRe
 	if err != nil {
 		return nil, err
 	}
+	if asksForAPerson(req) {
+		id = confirmRequestPrefix + id
+	}
 	now := s.config.Now()
 	record := AuthRequestRecord{
 		ID:                  id,
@@ -387,7 +395,68 @@ func (s *storageAdapter) CreateAuthRequest(ctx context.Context, req *oidc.AuthRe
 	if err := s.config.Backend.CreateAuthRequest(ctx, record); err != nil {
 		return nil, err
 	}
+	s.approveSignedInBrowser(ctx, record)
 	return &authRequestAdapter{record: record}, nil
+}
+
+type signedInBrowserKey struct{}
+
+type SignedInBrowser struct {
+	ClientID           string
+	AccountID          string
+	SessionID          string
+	SecurityGeneration int64
+	AuthTime           time.Time
+	OnFirstApproval    func(context.Context)
+}
+
+type signedInBrowser struct {
+	SignedInBrowser
+	approvedID string
+}
+
+func WithSignedInBrowser(ctx context.Context, browser SignedInBrowser) context.Context {
+	if browser.ClientID == "" || browser.AccountID == "" || browser.SessionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, signedInBrowserKey{}, &signedInBrowser{SignedInBrowser: browser})
+}
+
+func signedInBrowserFor(ctx context.Context, clientID string) *signedInBrowser {
+	browser, ok := ctx.Value(signedInBrowserKey{}).(*signedInBrowser)
+	if !ok || browser.ClientID != clientID {
+		return nil
+	}
+	return browser
+}
+
+func (s *storageAdapter) approveSignedInBrowser(ctx context.Context, record AuthRequestRecord) {
+	browser := signedInBrowserFor(ctx, record.ClientID)
+	if browser == nil || record.NeedsConfirmation() {
+		return
+	}
+	now := s.config.Now()
+	opened, err := s.config.Backend.SessionHasOpenedClient(ctx, browser.SessionID, record.ClientID)
+	if err != nil {
+		return
+	}
+	if _, err := s.config.Backend.ApproveAuthRequest(ctx, record.ID, browser.AccountID, browser.SessionID, browser.SecurityGeneration, browser.AuthTime, now); err != nil {
+		return
+	}
+	browser.approvedID = record.ID
+	if !opened && browser.OnFirstApproval != nil {
+		browser.OnFirstApproval(ctx)
+	}
+}
+
+const confirmRequestPrefix = "confirm_"
+
+func (r AuthRequestRecord) NeedsConfirmation() bool {
+	return strings.HasPrefix(r.ID, confirmRequestPrefix)
+}
+
+func asksForAPerson(req *oidc.AuthRequest) bool {
+	return len(req.Prompt) > 0 || req.MaxAge != nil || req.IDTokenHint != "" || req.LoginHint != ""
 }
 
 func (s *storageAdapter) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {
@@ -672,7 +741,7 @@ func (s *storageAdapter) KeySet(_ context.Context) ([]op.Key, error) {
 	}, nil
 }
 
-func (s *storageAdapter) GetClientByClientID(_ context.Context, clientID string) (op.Client, error) {
+func (s *storageAdapter) GetClientByClientID(ctx context.Context, clientID string) (op.Client, error) {
 	client, ok := s.clients[clientID]
 	if !ok {
 		return nil, ErrUnknownClient
@@ -680,7 +749,9 @@ func (s *storageAdapter) GetClientByClientID(_ context.Context, clientID string)
 	return clientAdapter{
 		cfg:          client,
 		loginBaseURL: s.config.LoginBaseURL,
+		callbackURL:  s.config.Issuer + PathCallback,
 		devMode:      s.config.AllowInsecureLoopback,
+		signedIn:     signedInBrowserFor(ctx, client.ID),
 	}, nil
 }
 

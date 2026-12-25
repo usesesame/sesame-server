@@ -8,7 +8,8 @@ vi.mock('../src/lib/api', () => {
   class APIError extends Error {
     constructor(message: string, public status: number, public code = '') { super(message) }
   }
-  return { APIError, apiURL: 'https://api.test.invalid', request: api.request, mutate: api.mutate, onStepUpRequired: vi.fn() }
+  const bindSessionCleanup = (path: string) => (body: unknown) => api.mutate(path, 'POST', body)
+  return { APIError, bindSessionCleanup, apiURL: 'https://api.test.invalid', request: api.request, mutate: api.mutate, onStepUpRequired: vi.fn() }
 })
 
 import App from '../src/App.svelte'
@@ -390,4 +391,67 @@ test.each([undefined, null, -1, 0, 61001, '60000', 0.5])('rejects a Mail lifetim
   render(App)
   await screen.findByText('Sesame Mail · Unavailable')
   expect(screen.queryByText('All systems ready')).toBeNull()
+})
+
+test('leaving System releases the outstanding preview without retrying delivery', async () => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    if (path.endsWith('/health')) return { ...healthy, mail: {
+      environment: 'mail-test', status: 'ready', sampledAt: new Date().toISOString(), freshForMs: 60000,
+      retryAvailable: true, queued: 1, checks: { mailboxDelivery: 'ready' },
+    } }
+    return {}
+  })
+  api.mutate.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'System' }))
+  await fireEvent.click(await screen.findByText('Review retry'))
+  await screen.findByText('Cancel')
+  await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  expect(api.mutate).toHaveBeenCalledTimes(2)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+    action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+  })
+})
+
+test('a failed automatic poll preserves Cancel when the same health sample returns', async () => {
+  const sample = { ...healthy, mail: {
+    environment: 'mail-test', status: 'ready', sampledAt: new Date().toISOString(), freshForMs: 60000,
+    retryAvailable: true, queued: 1, checks: { mailboxDelivery: 'ready' },
+  } }
+  let unavailable = false
+  api.request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/me')) return { admin: admin() }
+    if (path.endsWith('/overview')) return { overview: {} }
+    if (path.endsWith('/health')) {
+      if (unavailable) throw new APIError('Unavailable', 503)
+      return sample
+    }
+    return {}
+  })
+  api.mutate.mockResolvedValueOnce({ environment: 'mail-test', count: 1, confirmation: 'fictional' })
+  render(App)
+  const system = await screen.findByRole('button', { name: 'System' })
+  vi.useFakeTimers()
+  try {
+    await fireEvent.click(system)
+    await vi.advanceTimersByTimeAsync(29000)
+    await fireEvent.click(screen.getByText('Review retry'))
+    unavailable = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(screen.getByText('System status is unavailable')).toBeTruthy()
+    expect((screen.getByText('Retry now') as HTMLButtonElement).disabled).toBe(true)
+    unavailable = false
+    await fireEvent.click(screen.getByText('Retry'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.queryByText('System status is unavailable')).toBeNull()
+    await fireEvent.click(screen.getByText('Cancel'))
+    expect(api.mutate).toHaveBeenCalledTimes(2)
+    expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/system/mail-retry', 'POST', {
+      action: 'cancel', environment: 'mail-test', confirmation: 'fictional',
+    }, expect.any(Object))
+  } finally {
+    vi.useRealTimers()
+  }
 })
