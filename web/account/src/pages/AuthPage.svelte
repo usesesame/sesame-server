@@ -3,6 +3,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import { getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus } from '../lib/auth'
   import { ApiError, type AccountStatement } from '../lib/api'
+  import { emailDisabled } from '../lib/email-delivery'
   import { LEGAL_VERSION } from '../lib/legal'
   import { parseSafeOAuthNext } from '../lib/oauth-next'
   import { conditionalPasskeysAvailable, passkeysSupported, signInWithPasskey } from '../lib/passkey'
@@ -36,6 +37,7 @@
   let created: { account: Account; recoveryCode: string; recoveryEmail: string; recoveryEmailSent: boolean } | null = null
   let resendPassword = ''
   let resending = false
+  let deliveryStopped = false
   let resendError = ''
   let resendErrorElement: HTMLElement | undefined
   let error = ''
@@ -100,8 +102,9 @@
     quietPasskey = controller
     try {
       finishSignIn(await signInWithPasskey({ conditional: true, signal: controller.signal }))
-    } catch {
-      return
+    } catch (reason) {
+      if (controller.signal.aborted || !(reason instanceof ApiError) || reason.status !== 423) return
+      await showError(reason, reason.message)
     }
   }
 
@@ -173,7 +176,7 @@
       return
     }
     submitting = true
-    const chosenEmail = recoveryEmail.trim()
+    const chosenEmail = registration?.emailDeliveryAvailable === true ? recoveryEmail.trim() : ''
     let failure: unknown = null
     try {
       const result = await register({
@@ -232,6 +235,12 @@
       await requestRecoveryEmail(address)
       created = { ...created, recoveryEmailSent: true }
     } catch (reason) {
+      if (emailDisabled(reason)) {
+        deliveryStopped = true
+        await tick()
+        resendErrorElement?.focus()
+        return
+      }
       resendError = reason instanceof Error ? reason.message : 'The code could not be sent.'
     } finally {
       resendPassword = ''
@@ -286,9 +295,12 @@
       </div>
     {:else if step === 'email' && created}
       <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
-      <h1>Confirm your recovery email</h1>
+      <h1>{deliveryStopped ? 'Your account is ready' : 'Confirm your recovery email'}</h1>
       <div class="auth-form">
-        {#if created.recoveryEmailSent}
+        {#if deliveryStopped}
+          <p role="status" tabindex="-1" bind:this={resendErrorElement}>Email recovery is unavailable. Keep your recovery code.</p>
+          <button class="button" type="button" on:click={() => { created = null; goOn() }}>Continue</button>
+        {:else if created.recoveryEmailSent}
           <ContactCodeForm email={created.recoveryEmail} onConfirmed={(account) => { onAuthenticated(account); created = null; goOn() }} skipLabel="Later" onSkip={() => { created = null; goOn() }} />
         {:else}
           <form class="account-form contact-code-form" on:submit|preventDefault={resendRecoveryEmail}>
@@ -352,12 +364,14 @@
             <svelte:fragment slot="note">{#if isRegistering}<p id="auth-password-note" class="inline-notice inline-info" aria-live="polite"><Icon name="info" size={15} />{passwordNote}</p>{#if fieldErrors.password}<p id="auth-password-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.password}</p>{/if}{/if}</svelte:fragment>
           </PasswordField>
           {#if isRegistering}
-            <div class="field">
-              <label for="auth-recovery-email">Recovery email <span class="field-optional">optional</span></label>
-              <input id="auth-recovery-email" bind:this={recoveryEmailInput} type="email" bind:value={recoveryEmail} aria-invalid={fieldErrors.recoveryEmail ? 'true' : undefined} aria-describedby={fieldErrors.recoveryEmail ? 'auth-recovery-email-hint auth-recovery-email-error' : 'auth-recovery-email-hint'} autocomplete="email" autocapitalize="none" spellcheck="false" inputmode="email" maxlength="254" disabled={submitting} />
-              <p id="auth-recovery-email-hint" class="field-hint">Only for password resets and account notices.</p>
-              {#if fieldErrors.recoveryEmail}<p id="auth-recovery-email-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.recoveryEmail}</p>{/if}
-            </div>
+            {#if registration?.emailDeliveryAvailable === true}
+              <div class="field">
+                <label for="auth-recovery-email">Recovery email <span class="field-optional">optional</span></label>
+                <input id="auth-recovery-email" bind:this={recoveryEmailInput} type="email" bind:value={recoveryEmail} aria-invalid={fieldErrors.recoveryEmail ? 'true' : undefined} aria-describedby={fieldErrors.recoveryEmail ? 'auth-recovery-email-hint auth-recovery-email-error' : 'auth-recovery-email-hint'} autocomplete="email" autocapitalize="none" spellcheck="false" inputmode="email" maxlength="254" disabled={submitting} />
+                <p id="auth-recovery-email-hint" class="field-hint">Only for password resets and account notices.</p>
+                {#if fieldErrors.recoveryEmail}<p id="auth-recovery-email-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.recoveryEmail}</p>{/if}
+              </div>
+            {/if}
             <div class="field legal-field">
               <label class="legal-agreement" for="auth-legal">
                 <input id="auth-legal" class="check-input" bind:this={legalBox} type="checkbox" bind:checked={legalAccepted} aria-describedby={legalMissing ? 'auth-legal-error' : undefined} aria-required="true" disabled={submitting} />

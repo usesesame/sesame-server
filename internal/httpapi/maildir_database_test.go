@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
@@ -93,6 +94,11 @@ func newMailHTTPTestEnv(t *testing.T, configure ...func(*Config)) (http.Handler,
 		apply(&config)
 	}
 	handler := New(config)
+	t.Cleanup(func() {
+		if err := forgetClientRateLimits(store.DB(), config.AdminIPPepper, "192.0.2.1:1234"); err != nil {
+			t.Error(err)
+		}
+	})
 	return handler, store, provider, mailSvc
 }
 
@@ -129,6 +135,7 @@ func mintOIDCAccessTokenForClient(t *testing.T, handler http.Handler, cookies []
 	reqID := loc.Query().Get("id")
 	approveBody, _ := json.Marshal(map[string]string{"requestId": reqID})
 	approveReq := httptest.NewRequest(http.MethodPost, "/v1/account/oidc/approve", bytes.NewReader(approveBody))
+	approveReq.RemoteAddr = prefsClientAddr(t)
 	approveReq.Header.Set("Origin", "https://account.example.invalid")
 	approveReq.Header.Set("Content-Type", "application/json")
 	approveReq.Header.Set("X-Sesame-CSRF", csrf)
@@ -589,5 +596,147 @@ func TestAMailboxOpensOnTheUsernameOverHTTP(t *testing.T) {
 	var mb maildir.Mailbox
 	if err := json.Unmarshal(rec.Body.Bytes(), &mb); err != nil || !strings.HasPrefix(mb.PrimaryAddress, "mail-named@") {
 		t.Fatalf("mailbox = %+v, %v", mb, err)
+	}
+}
+
+func TestTheMailboxSaysWhetherBillingIsOn(t *testing.T) {
+	for name, test := range map[string]struct {
+		configure []func(*Config)
+		want      bool
+	}{
+		"off": {nil, false},
+		"on": {[]func(*Config){func(config *Config) {
+			config.Billing = billing.NewStore(config.Accounts.(*accounts.PostgresStore).DB(), "price_fictionalMonthly", "price_fictionalYearly")
+			config.Stripe = newFakeStripe(t).client(t)
+		}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, store, _, _ := newMailHTTPTestEnv(t, test.configure...)
+			accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailbilling"+name)
+			cleanupPrefsAccounts(t, store, accountID)
+			token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
+			if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = $2 WHERE id = $1`, accountID, "mail-billing-"+name); err != nil {
+				t.Fatal(err)
+			}
+			opened := postMailboxActivation(t, handler, token, `{}`)
+			request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+			request.RemoteAddr = prefsClientAddr(t)
+			request.Header.Set("Authorization", "Bearer "+token)
+			read := httptest.NewRecorder()
+			handler.ServeHTTP(read, request)
+			for answer, status := range map[*httptest.ResponseRecorder]int{opened: http.StatusCreated, read: http.StatusOK} {
+				var mailbox struct {
+					Billing        *bool  `json:"billing"`
+					PrimaryAddress string `json:"primaryAddress"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &mailbox); err != nil || answer.Code != status {
+					t.Fatalf("mailbox = %d %s", answer.Code, answer.Body.String())
+				}
+				if mailbox.Billing == nil || *mailbox.Billing != test.want || mailbox.PrimaryAddress != "mail-billing-"+name+"@mail.example.test" {
+					t.Fatalf("mailbox answer = %s, want billing %v", answer.Body.String(), test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestThePersonAndTheEngineNeverSeeAPauseReason(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	ctx := context.Background()
+	accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailquiet")
+	cleanupPrefsAccounts(t, store, accountID)
+	token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET username = 'mail-quiet' WHERE id = $1`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postMailboxActivation(t, handler, token, `{}`); rec.Code != http.StatusCreated {
+		t.Fatalf("activation = %d %s", rec.Code, rec.Body.String())
+	}
+	engine := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set(mailInternalAuthHeader, testMailInternalSecret)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	recipient := "/v1/internal/mail/directory/recipient?address=mail-quiet%40mail.example.test"
+	for _, reason := range []string{"staff_reason_withheld", "staff_abuse", "complaint_threshold_exceeded"} {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = $2, outbound_paused_at = NOW(), outbound_paused_until = NOW() + INTERVAL '1 hour' WHERE account_id = $1`, accountID, reason); err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+		request.RemoteAddr = prefsClientAddr(t)
+		request.Header.Set("Authorization", "Bearer "+token)
+		read := httptest.NewRecorder()
+		handler.ServeHTTP(read, request)
+		for who, rec := range map[string]*httptest.ResponseRecorder{"person reads": read, "person opens": postMailboxActivation(t, handler, token, `{}`), "engine": engine(recipient)} {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"outboundEnabled":false`) {
+				t.Fatalf("%s with %s = %d %s", who, reason, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), reason) || strings.Contains(rec.Body.String(), "Reason") {
+				t.Fatalf("%s learns the reason %s: %s", who, reason, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestTheEngineRetriesMailToASuspendedAccountForTwoDays(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	ctx := context.Background()
+	accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailretry")
+	cleanupPrefsAccounts(t, store, accountID)
+	token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", prefsMailClientSecret, prefsMailRedirect)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET username = 'mail-retry' WHERE id = $1`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postMailboxActivation(t, handler, token, `{}`); rec.Code != http.StatusCreated {
+		t.Fatalf("activation = %d %s", rec.Code, rec.Body.String())
+	}
+	engine := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set(mailInternalAuthHeader, testMailInternalSecret)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	recipient := "/v1/internal/mail/directory/recipient?address=mail-retry%40mail.example.test"
+
+	identities := map[string]func(*http.Request){
+		"a token": func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) },
+		"a session": func(request *http.Request) {
+			request.Header.Set("Origin", "https://account.example.invalid")
+			for _, cookie := range cookies {
+				request.AddCookie(cookie)
+			}
+		},
+	}
+	person := func(identify func(*http.Request)) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/v1/mail/mailbox", nil)
+		request.RemoteAddr = prefsClientAddr(t)
+		identify(request)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, request)
+		return rec
+	}
+	for how, identify := range identities {
+		if rec := person(identify); rec.Code != http.StatusOK {
+			t.Fatalf("active person with %s = %d %s", how, rec.Code, rec.Body.String())
+		}
+	}
+	for age, want := range map[string]int{"1 hour": http.StatusLocked, "49 hours": http.StatusNotFound} {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() - $2::interval, suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '1 hour' WHERE id = $1`, accountID, age); err != nil {
+			t.Fatal(err)
+		}
+		for how, identify := range identities {
+			if rec := person(identify); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "restrict") || strings.Contains(rec.Body.String(), "suspend") {
+				t.Fatalf("suspended person with %s = %d %s, want 401", how, rec.Code, rec.Body.String())
+			}
+		}
+		if rec := engine(recipient); rec.Code != want || strings.Contains(rec.Body.String(), "restrict") || strings.Contains(rec.Body.String(), "suspend") {
+			t.Fatalf("recipient lookup %s after the suspension = %d %s, want %d", age, rec.Code, rec.Body.String(), want)
+		}
 	}
 }

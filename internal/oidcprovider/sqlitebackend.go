@@ -597,6 +597,15 @@ func (b *SQLiteBackend) LookupActiveAccessToken(ctx context.Context, tokenID str
 	return token, snapshot, nil
 }
 
+func (b *SQLiteBackend) SessionHasOpenedClient(ctx context.Context, sessionID, clientID string) (bool, error) {
+	var opened bool
+	err := b.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sesame_selfhost_oidc_refresh_tokens WHERE session_id = ?1 AND client_id = ?2)
+			OR EXISTS (SELECT 1 FROM sesame_selfhost_oidc_access_tokens WHERE session_id = ?1 AND client_id = ?2)
+	`, sessionID, clientID).Scan(&opened)
+	return opened, err
+}
+
 func (b *SQLiteBackend) LookupAccountSnapshot(ctx context.Context, accountID string, _ time.Time) (AccountSnapshot, error) {
 	snapshot, err := b.lookup(ctx, accountID)
 	if err != nil || !snapshot.EmailVerified || snapshot.Suspended {

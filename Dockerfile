@@ -14,6 +14,12 @@ RUN CGO_ENABLED=0 go test $(go list -e ./... | grep -v -e /internal/selfhost/ -e
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sesame-healthcheck ./cmd/healthcheck && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sesame-artifact-gateway ./cmd/artifact-gateway
 
+ARG SESAME_LOCAL_MAIL_OPERATOR=false
+RUN mkdir /out/local && \
+    if [ "$SESAME_LOCAL_MAIL_OPERATOR" = "true" ]; then \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/local/sesame-mailctl ./cmd/mailctl; \
+    fi
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG SESAME_VERSION=0.1.0-dev
 ARG SESAME_COMMIT=unknown
@@ -22,6 +28,7 @@ LABEL org.opencontainers.image.title="Sesame API" \
       org.opencontainers.image.version="${SESAME_VERSION}" \
       org.opencontainers.image.revision="${SESAME_COMMIT}" \
       org.opencontainers.image.source="${SESAME_SOURCE_URL}"
+COPY --from=build /out/local/ /
 COPY --from=build /out/sesame-api /sesame-api
 COPY --from=build /out/sesame-migrate /sesame-migrate
 # Bootstrapping the first administrator must not require a Go toolchain on the

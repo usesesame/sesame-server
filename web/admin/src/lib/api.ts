@@ -8,7 +8,15 @@ export class APIError extends Error {
   constructor(message: string, public status: number, public code = '') { super(message) }
 }
 
-type StepUpHandler = () => Promise<boolean>
+export type MutationGuard = { active: () => boolean; deadline: number; signal?: AbortSignal }
+
+function requireActive(guard?: MutationGuard) {
+  if (!guard) return
+  if (!(Date.now() < guard.deadline)) throw new APIError('The confirmation expired.', 0, 'request_expired')
+  if (!guard.active()) throw new APIError('The action was cancelled.', 0, 'request_cancelled')
+}
+
+type StepUpHandler = (guard?: MutationGuard) => Promise<boolean>
 
 type Session = { csrf: string; stepUp: StepUpHandler | null }
 let session: Session = { csrf: '', stepUp: null }
@@ -61,25 +69,28 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 // The CSRF cookie expires after an hour while the admin session lasts eight, so
 // a stale token is normal use, not an error. Clear the cached value and retry
 // the same request once with a fresh token.
-async function perform<T>(path: string, init: RequestInit, allowRetry: boolean, owner: Session): Promise<T> {
+async function perform<T>(path: string, init: RequestInit, allowRetry: boolean, owner: Session, guard?: MutationGuard): Promise<T> {
   requireSession(owner)
+  requireActive(guard)
   const method = (init.method || 'GET').toUpperCase()
   const headers = new Headers(init.headers)
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-Sesame-CSRF', await csrfToken(owner))
   requireSession(owner)
   if (init.body) headers.set('Content-Type', 'application/json')
+  requireActive(guard)
   const response = await timedFetch(path, { ...init, headers })
   requireSession(owner)
   if (response.status === 204) return undefined as T
   const body = await response.json().catch(() => ({})) as { error?: { code?: string; message?: string } }
   requireSession(owner)
   if (!response.ok) {
-    if (response.status === 403 && body.error?.code === 'invalid_csrf') {
-      owner.csrf = ''
-      if (allowRetry) return perform<T>(path, init, false, owner)
-    }
-    if (response.status === 403 && body.error?.code === 'admin_step_up_required' && allowRetry && owner.stepUp) {
-      if (await owner.stepUp()) return perform<T>(path, init, false, owner)
+    const refusal = response.status === 403 ? body.error?.code : undefined
+    if (refusal === 'invalid_csrf' && owner.csrf === headers.get('X-Sesame-CSRF')) owner.csrf = ''
+    if (refusal === 'invalid_csrf' || refusal === 'admin_step_up_required') requireActive(guard)
+    if (refusal === 'invalid_csrf' && allowRetry) return perform<T>(path, init, false, owner, guard)
+    if (refusal === 'admin_step_up_required' && allowRetry && owner.stepUp) {
+      if (await owner.stepUp(guard)) return perform<T>(path, init, false, owner, guard)
+      requireActive(guard)
       throw new APIError('The action was cancelled.', response.status, 'admin_step_up_cancelled')
     }
     throw new APIError(body.error?.message || 'The request could not be completed.', response.status, body.error?.code)
@@ -87,6 +98,11 @@ async function perform<T>(path: string, init: RequestInit, allowRetry: boolean, 
   return body as T
 }
 
-export function mutate<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown) {
-  return request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
+export function mutate<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown, guard?: MutationGuard) {
+  return perform<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) }, true, session, guard)
+}
+
+export function bindSessionCleanup(path: string) {
+  const owner = session
+  return (body: unknown) => perform(path, { method: 'POST', body: JSON.stringify(body) }, false, owner).catch(() => undefined)
 }

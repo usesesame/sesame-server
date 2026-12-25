@@ -22,6 +22,7 @@ const (
 	emailChangeTTL         = 30 * time.Minute
 	downloadTicketTTL      = 5 * time.Minute
 	sessionConfirmationTTL = 5 * time.Minute
+	passwordResetPath      = "/reset-password"
 )
 
 type EmailSender interface {
@@ -169,6 +170,9 @@ func (a *api) confirmEmailVerification(response http.ResponseWriter, request *ht
 		writeError(response, http.StatusBadRequest, "verification_expired", "That verification link is invalid or expired.")
 		return
 	}
+	if a.refusedAsSuspended(response, request, err) {
+		return
+	}
 	if errors.Is(err, accounts.ErrPasswordWorkBusy) {
 		writePasswordWorkBusy(response)
 		return
@@ -278,6 +282,9 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 	})
 	if errors.Is(err, accounts.ErrTokenExpired) {
 		writeError(response, http.StatusBadRequest, "recovery_expired", "That recovery link is invalid or expired.")
+		return
+	}
+	if a.refusedAsSuspended(response, request, err) {
 		return
 	}
 	if err != nil {
@@ -1015,7 +1022,7 @@ func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, t
 	}
 	path := map[string]string{
 		"verify-email":     "/verify-email",
-		"recover-password": "/reset-password",
+		"recover-password": passwordResetPath,
 		"change-email":     "/confirm-email-change",
 	}[kind]
 	// Token in the URL fragment: never sent in the request line, access logs, or Referer.

@@ -54,6 +54,7 @@
   import UsernameField from '../lib/UsernameField.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
   import ContactCodeForm from '../lib/ContactCodeForm.svelte'
+  import { emailDeliveryAvailable, emailDisabled } from '../lib/email-delivery'
   import { ApiError } from '../lib/api'
   import { normalizeUsername, usernameProblem } from '../lib/usernames'
 
@@ -94,6 +95,7 @@
   let usernameInput: HTMLInputElement | undefined
   let newCode: { code: string; username: string } | null = null
 
+  let canSendEmail: boolean | undefined
   let recoveryEmailForm: '' | 'set' | 'remove' = ''
   let recoveryEmailDraft = ''
   let recoveryEmailPassword = ''
@@ -228,6 +230,7 @@
     }, 5000)
     supportReplyNoticeVisible = supportReplyNoticeUnseen()
     void loadAccess()
+    void emailDeliveryAvailable().then(available => { canSendEmail = available })
   })
 
   onDestroy(() => {
@@ -388,8 +391,16 @@
       recoveryEmailDraft = ''
       recoveryEmailForm = ''
       recoveryEmailPending = address
-    } catch (reason) { recoveryEmailError = failureMessage(reason, 'The code could not be sent.') }
-    finally { recoveryEmailBusy = false }
+    } catch (reason) {
+      if (emailDisabled(reason)) {
+        canSendEmail = false
+        recoveryEmailPassword = ''
+        recoveryEmailDraft = ''
+        recoveryEmailForm = ''
+      } else {
+        recoveryEmailError = failureMessage(reason, 'The code could not be sent.')
+      }
+    } finally { recoveryEmailBusy = false }
   }
 
   async function dropRecoveryEmail() {
@@ -828,14 +839,14 @@
         <h2 class="section-title" id="delete-title">Delete account</h2>
         <div class="rows">
           <div class="settings-row">
-            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p></div>
+            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p>{#if mail?.hasMailbox}<p class="row-meta">Mail is gone within a day. Backups expire later.</p>{/if}</div>
             {#if !deleteOpen}<button class="button button-danger-text button-sm" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>{/if}
             {#if deleteOpen}
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
                 {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>{/if}
                 <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
                 {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
-                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || !deletePassword}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
+                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || (passwordSet && !deletePassword)}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
               </form>
             {/if}
           </div>
@@ -852,9 +863,14 @@
             <div class="row-text"><h3 class="row-title">Username</h3><p class="row-meta">{account.username}</p></div>
           </div>
           <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3><p class="row-meta">{account.email ?? 'None'}</p></div>
+            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3>
+              {#if account.email || canSendEmail}<p class="row-meta">{account.email ?? 'None'}</p>{/if}
+              {#if canSendEmail === false}<p class="row-meta" role="status">Email recovery is unavailable. Keep your recovery code.</p>{/if}
+            </div>
             <div class="row-actions">
-              <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
+              {#if canSendEmail}
+                <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
+              {/if}
               {#if account.email}<button class="button button-danger-text button-sm" type="button" aria-expanded={recoveryEmailForm === 'remove'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'remove' ? '' : 'remove'; recoveryEmailError = '' }}>Remove</button>{/if}
             </div>
             {#if recoveryEmailForm}

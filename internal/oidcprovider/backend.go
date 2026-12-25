@@ -75,6 +75,7 @@ type Backend interface {
 	LookupRefreshToken(context.Context, []byte, time.Time) (RefreshTokenRecord, bool, error)
 	RotateRefreshTokenAndIssueAccess(context.Context, []byte, RefreshTokenRecord, AccessTokenRecord, time.Time) error
 	LookupActiveAccessToken(context.Context, string, time.Time) (AccessTokenRecord, AccountSnapshot, error)
+	SessionHasOpenedClient(context.Context, string, string) (bool, error)
 	LookupAccountSnapshot(context.Context, string, time.Time) (AccountSnapshot, error)
 	RevokeToken(context.Context, string, string, []byte, time.Time) error
 	RevokeAccountClientTokens(context.Context, string, string, time.Time) error

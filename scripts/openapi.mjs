@@ -60,6 +60,9 @@ const queryParameters = {
   'GET /v1/internal/mail/directory/recipient': [
     { name: 'address', required: true, schema: { type: 'string', maxLength: 320 }, description: 'Recipient email address to resolve.' },
   ],
+  'GET /v1/internal/mail/deletions': [
+    { name: 'after', schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{16,128}$' }, description: 'Id of the last deletion on the page before. Leave it out for the first page.' },
+  ],
 }
 
 const headerParameters = {
@@ -255,7 +258,7 @@ function build(profile) {
       ['sync', 'Ciphertext-only Sync. Off until the operator turns it on. Changing requests carry a device signature.'],
       ['oidc', 'Optional OpenID Connect provider for Sesame apps. Off until configured.'],
       ['mail', 'Unified Sesame Mail directory, alias, custom domain, OpenPGP key, and app password management. Off until configured.'],
-      ['mail-internal', 'Internal Sesame Mail directory, app-password verification, MTA hook, and delivery feedback endpoints for the mail engine. Off until configured.'],
+      ['mail-internal', 'Internal Sesame Mail directory, app-password verification, MTA hook, delivery feedback, and mail deletion endpoints for the mail engine. Off until configured.'],
       ['wkd', 'Public OpenPGP Web Key Directory endpoints for Sesame Mail domains. Off until configured.'],
     ].map(([name, description]) => ({ name, description })),
     paths: Object.fromEntries(Object.entries(paths).sort(([left], [right]) => left.localeCompare(right))),

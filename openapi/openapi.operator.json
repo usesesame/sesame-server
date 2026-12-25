@@ -59,7 +59,7 @@
     },
     {
       "name": "mail-internal",
-      "description": "Internal Sesame Mail directory, app-password verification, MTA hook, and delivery feedback endpoints for the mail engine. Off until configured."
+      "description": "Internal Sesame Mail directory, app-password verification, MTA hook, delivery feedback, and mail deletion endpoints for the mail engine. Off until configured."
     },
     {
       "name": "wkd",
@@ -3735,6 +3735,54 @@
         "x-sesame-registration-pattern": "/v1/admin/support/{ticketID}/priority"
       }
     },
+    "/v1/admin/support/{ticketID}/release": {
+      "post": {
+        "operationId": "postV1AdminSupportTicketIDRelease",
+        "summary": "POST admin support ticket action",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticketID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque ticket id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminSupportTicketAction",
+        "x-sesame-registration-pattern": "/v1/admin/support/{ticketID}/release"
+      }
+    },
     "/v1/admin/support/{ticketID}/reply": {
       "post": {
         "operationId": "postV1AdminSupportTicketIDReply",
@@ -4321,6 +4369,54 @@
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-outbound"
       }
     },
+    "/v1/admin/users/{accountID}/mail-outbound/extend": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDMailOutboundExtend",
+        "summary": "POST admin extend restriction",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminExtendRestriction",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-outbound/extend"
+      }
+    },
     "/v1/admin/users/{accountID}/sessions": {
       "delete": {
         "operationId": "deleteV1AdminUsersAccountIDSessions",
@@ -4461,6 +4557,54 @@
         "x-sesame-availability": "configured-admin-only",
         "x-sesame-handler": "adminUserAction",
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/suspend"
+      }
+    },
+    "/v1/admin/users/{accountID}/suspend/extend": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDSuspendExtend",
+        "summary": "POST admin extend restriction",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminExtendRestriction",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/suspend/extend"
       }
     },
     "/v1/admin/users/{accountID}/sync-licence": {
@@ -5463,6 +5607,130 @@
         "x-sesame-registration-pattern": "/v1/downloads/{ticket}"
       }
     },
+    "/v1/internal/mail/deletions": {
+      "get": {
+        "operationId": "getV1InternalMailDeletions",
+        "summary": "GET mail internal list deletions",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "required": false,
+            "name": "after",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            },
+            "description": "Id of the last deletion on the page before. Leave it out for the first page."
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalListDeletions",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions"
+      }
+    },
+    "/v1/internal/mail/deletions/{deletionID}": {
+      "delete": {
+        "operationId": "deleteV1InternalMailDeletionsDeletionID",
+        "summary": "DELETE mail internal forget deletion",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "deletionID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque deletion id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalForgetDeletion",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions/{deletionID}"
+      }
+    },
+    "/v1/internal/mail/deletions/leftovers": {
+      "post": {
+        "operationId": "postV1InternalMailDeletionsLeftovers",
+        "summary": "POST mail internal count leftovers",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailInternalSecret": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-internal-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalCountLeftovers",
+        "x-sesame-registration-pattern": "/v1/internal/mail/deletions/leftovers"
+      }
+    },
     "/v1/internal/mail/directory/app-password/verify": {
       "post": {
         "operationId": "postV1InternalMailDirectoryAppPasswordVerify",
@@ -6005,6 +6273,117 @@
         "x-sesame-availability": "configured-mail-only",
         "x-sesame-handler": "mailVerifyDomain",
         "x-sesame-registration-pattern": "/v1/mail/domains/{domainID}/verify"
+      }
+    },
+    "/v1/mail/key-backup": {
+      "get": {
+        "operationId": "getV1MailKeyBackup",
+        "summary": "GET mail get key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailGetKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
+      },
+      "put": {
+        "operationId": "putV1MailKeyBackup",
+        "summary": "PUT mail put key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailPutKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
+      },
+      "delete": {
+        "operationId": "deleteV1MailKeyBackup",
+        "summary": "DELETE mail remove key backup",
+        "tags": [
+          "mail"
+        ],
+        "security": [
+          {
+            "oidcBearer": []
+          },
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "oidc-bearer-or-browser-session-csrf",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailRemoveKeyBackup",
+        "x-sesame-registration-pattern": "/v1/mail/key-backup"
       }
     },
     "/v1/mail/key-pins": {
@@ -7455,5 +7834,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 186
+  "x-sesame-operation-count": 195
 }

@@ -38,6 +38,12 @@ var (
 	ErrDownloadTicketUsed         = errors.New("download ticket has already been redeemed")
 )
 
+type SuspendedError struct {
+	AccountID string
+}
+
+func (*SuspendedError) Error() string { return "account is suspended" }
+
 type User struct {
 	ID            string `json:"id"`
 	Username      string `json:"username,omitempty"`

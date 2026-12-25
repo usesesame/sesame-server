@@ -264,17 +264,29 @@ body.
   `password` for an account that has none is refused the same way. Without
   `password`, `credentialSetupRequired` is true when the account has no
   password and no passkey. A password over 1024 bytes returns
-  `400 invalid_verification`.
+  `400 invalid_verification`. A valid link of a suspended account answers
+  `423 account_suspended` with the statement described under sign-in, changes
+  nothing and leaves the link usable.
 - `POST /v1/auth/password/recovery/request` with `{email}` returns `202`. Missing,
   malformed, and known emails receive the same response shape.
   With `{username}` it mails a reset link to the account's verified recovery
-  email. An unknown name, an account with no verified recovery email and a
-  suspended account get the same `202` and no link. Requests are limited per
+  email. An unknown name and an account with no verified recovery email get the
+  same `202` and no mail. A suspended account gets the same `202`, and the
+  address that would get the link gets its current statement of reasons
+  instead, or a short notice when it has none. That is decided when the mail is
+  sent, so it can't be seen in the answer, and it isn't recorded as a new
+  notice. A new request ends any earlier unused link, so a suspended person who
+  asks again needs one more request after the suspension ends. Requests are
+  limited per
   username and per username and client, and a known browser of the account
   keeps its own budget.
 - `POST /v1/auth/password/recovery/confirm` with `{token,newPassword}` returns
   `200 {user,otherSessionsRevoked:true}` and a replacement session. Every
-  linked desktop token is revoked with the old browser sessions.
+  linked desktop token is revoked with the old browser sessions. A valid link of
+  a suspended account answers `423 account_suspended` with the statement
+  described under sign-in, keeps the password and leaves the link usable. An
+  unknown, used or expired link answers `400 recovery_expired` whatever the
+  state of the account.
 - `POST /v1/auth/recovery-code/confirm` with `{username,code,newPassword}`
   returns `200 {user,recoveryCode,otherSessionsRevoked:true}` and a
   replacement session. It sets the new password, signs out every browser
@@ -424,8 +436,8 @@ original operation once.
 
 An email change, choosing a username, a new recovery code, the start of a
 passkey registration, passkey removal, desktop-link creation, synced vault
-deletion and setting a first password on an account that has a passkey need a
-confirmation instead, because a stolen
+deletion, deleting an account that has no password, and setting a first password
+on an account that has a passkey need a confirmation instead, because a stolen
 cookie from a fresh sign-in would otherwise be enough. Either reauthenticate
 route sets the confirmation on that session. It lasts five minutes and covers
 one of these changes, and the change uses it only after its own input checks,
@@ -492,18 +504,23 @@ refuses the sign-in instead of creating a session.
   account with a username uses its verified recovery email, and an account
   with a mailbox also uses its mailbox address. A notice is saved even when
   the account has no address, so an account without email still reads it
-  here. A server without SMTP sends and saves no notices. Notices are deleted
-  with the account.
+  here. A server without SMTP sends no notices and saves only statements of
+  reasons and recovery email changes. Notices are deleted with the account.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
   `PATCH` the same path with `{betaReleases,supportReplies,productAnnouncements}`
   returns `204`. `supportReplies` defaults to on for every account and can be
   switched off. Security mail cannot be switched off.
 - `POST /v1/account/delete` with `{password}` deletes the account. Requires
-  recent authentication and re-verifies the password. It answers
+  recent authentication and re-verifies the password. An account without a
+  password must confirm with its passkey first, and each confirmation works
+  once. Without one it answers `403 confirmation_required`. It answers
   `503 account_delete_unavailable` and changes nothing when the synced vault
   cannot be deleted. That includes a server that holds synced vaults while its
   `SESAME_SYNC_OWNER_PEPPER` is missing, too short or different from the value
-  the vaults were saved with.
+  the vaults were saved with. When the account had a mailbox, the same
+  transaction records that its mail has to go, as
+  [Sesame Mail deletion](#sesame-mail-deletion) describes. A staff deletion
+  does the same.
 - `GET /v1/account/sync-vault` returns
   `{available,hasVault,approvedDevices,updatedAt?}`. `available` is false when
   this server has no Sync store, and the response never holds ciphertext,
@@ -620,8 +637,9 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}` for the
-  linked account on the hosted service only. A username account gets its
+  `{billing,email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}`
+  for the linked account on the hosted service only. `billing` says whether the
+  account has a billing page to open. A username account gets its
   `username`, and its `email` is empty until the recovery email is confirmed.
   `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
   or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
@@ -678,17 +696,17 @@ normal authorization failure and must link again.
   same allowlist.
 - `POST /v1/abuse/reports` takes
   `{name?,email?,reportedAddress,kind,details,headers?,bonaFide,work?}` and returns
-  `202 {reference}`. `kind` is `spam`, `phishing`, `malware`, `harassment`,
+  `202 {reference}`. `kind` is `danger`, `spam`, `phishing`, `malware`, `harassment`,
   `child_abuse` or `other`. `name` is optional, up to 120 characters with no
   line breaks or control characters. `email` is required except when `kind` is
-  `child_abuse`, where it may be omitted to submit anonymously, though a
-  non-empty email is still validated. `bonaFide` must be `true`. `details` is
+  `child_abuse` or `danger`, where it may be omitted to submit anonymously,
+  though a non-empty email is still validated. `bonaFide` must be `true`. `details` is
   10 to 4,000 characters and `headers` up to 3,500. The report becomes a
   support ticket in the `abuse` category, with `urgent` priority for
-  `child_abuse`, `high` for phishing, malware and harassment, and `normal`
+  `child_abuse` and `danger`, `high` for phishing, malware and harassment, and `normal`
   otherwise. One client can send 5 reports an hour, and 5 a day for one
   reporter email from one client. One email gets at most 5 receipts a day;
-  anonymous child abuse reports queue no receipt email.
+  reports without an email queue no receipt.
   The support form cannot file `abuse` tickets.
 - `GET /v1/account/support` lists requests owned by the signed-in account,
   including unread staff-reply counts and close/reopen eligibility.
@@ -729,7 +747,10 @@ one; the 30-day reopen window is unchanged, and no email is sent for that
 close. Scheduled maintenance deletes a closed request and its linked email
 outbox rows 90 days after closure. Open, in-progress, and waiting requests are
 never deleted by retention, and a request with recent activity is never closed
-automatically.
+automatically. An abuse report referred to the authorities is kept until staff
+release it. A released report is deleted 90 days after closing or release,
+whichever is later, or at once if its reporter deletes their account after the
+release.
 
 Guest and signed-in intake returns the reference and, when SMTP is configured,
 queues a receipt to the requester that carries only the reference and the
@@ -859,10 +880,12 @@ No account, desktop or public route returns a report, including to its sender.
 
 `POST /v1/mail/mailbox` opens the caller's mailbox at its username on the
 primary Mail domain. It answers `201` with the new mailbox, or `200` with the
-mailbox the account already has, whatever name the body gives. Before the
-mailbox exists, the body may leave out `localPart` or give the username, and
-any other name answers `409 mailbox_name_mismatch`. An account without a
-username and without a mailbox answers `409 username_required`.
+mailbox the account already has, whatever name the body gives. This answer and
+`GET /v1/mail/mailbox` carry `billing`, which says whether the account has a
+billing page to open. Before the mailbox exists, the body may leave out
+`localPart` or give the username, and any other name answers
+`409 mailbox_name_mismatch`. An account without a username and without a mailbox
+answers `409 username_required`.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
 
@@ -886,6 +909,24 @@ list. Mail encrypts and signs it with the person's own key, so it holds the
 recipient fingerprints Mail has seen. Both routes take a Mail bearer token or a
 browser session, answer `404 mail_not_found` without a mailbox, and are
 deleted with the mailbox.
+
+`GET /v1/mail/key-backup` returns `{version,fingerprint,sealed}`, the caller's
+Mail private key as the browser locked it with the person's passphrase. The
+last two are `null` when there is no backup. `PUT /v1/mail/key-backup` takes
+the same three fields and stores them only when `version` matches the stored
+version, or is `0` when none was ever stored. `DELETE /v1/mail/key-backup`
+takes `{version}`, removes the stored key and keeps the version number and
+update time, so an older number never matches again. Both return the new state, or
+`409 mail_key_backup_changed` when another device wrote first. `fingerprint`
+must be the published key's, in upper case without spaces, or the answer is
+`409 mail_key_backup_other_key`. `sealed` must be one ASCII-armored OpenPGP
+message of at most 128 KiB, encrypted with AES and locked with one passphrase
+through Argon2 with at least 3 passes and between 64 MiB and 1 GiB. A bare private key, a message for a public key, anything after the message or a weaker
+lock answers `400 mail_key_backup_invalid`. The server never receives
+the passphrase and cannot check how strong it is. Publishing a different key
+with `PUT /v1/mail/pgp-key` removes the backup of the old one. All three routes
+take a Mail bearer token or a browser session, answer `404 mail_not_found`
+without a mailbox, and the backup is deleted with the mailbox.
 
 `POST /v1/mail/unsubscribe` takes `{url}` and sends the RFC 8058 one-click
 request for the caller, a POST of `List-Unsubscribe=One-Click` as a form with
@@ -911,8 +952,34 @@ email names the limit, says the decision was automated, and explains how to
 ask for a review and the other routes to redress. Feedback or a send for a
 mailbox that is already paused queues nothing. If the statement cannot be
 queued, the pause, the event and the alert roll back and the feedback or MTA
-hook call fails. A deployment without a transactional email sender pauses
-without a statement.
+hook call fails. Without mail delivery the statement is stored in the
+account instead.
+
+## Sesame Mail deletion
+
+Deleting an account records a deletion for its mailbox in the same
+transaction, for a person and for staff alike. The record holds an id, the
+primary address, the aliases and the time. An account without a mailbox records
+nothing, and a deletion that rolls back records nothing.
+
+Three private routes serve the mail engine with the `X-Sesame-Mail-Secret`
+header.
+
+- `GET /v1/internal/mail/deletions` returns
+  `{deletions:[{id,address,aliases,deletedAt}],withheld}`, at most 10 in id
+  order. `after` takes the last id of a page and returns the next one. A
+  deletion whose primary address belongs to a mailbox again is left out and
+  counted in `withheld`, so nobody loses mail to an older deletion.
+- `DELETE /v1/internal/mail/deletions/{deletionID}` forgets the record and its
+  addresses. The engine calls it once the mailbox, the waiting messages and the
+  stored bodies are gone. It answers `204`, also for an id that is already gone.
+- `POST /v1/internal/mail/deletions/leftovers` takes `{addresses}`, at most
+  500, and returns `{leftover,waiting}`. `leftover` counts the addresses with no
+  mailbox and no deletion, `waiting` the ones a deletion still covers. It never
+  returns an address, and a suspended account's mailbox counts as neither.
+
+The engine starts within a minute or two of the deletion and finishes in a few
+hours. Backups made before that keep the mail until they expire.
 
 ## Sync (off until the operator turns it on)
 
@@ -1194,31 +1261,68 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   A stale or unchanged setting returns `409 registration_changed`. Public
   registration is unavailable even if a stored setting says otherwise.
   Both sign-up paths check the pause again inside the database transaction.
-- `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?}`.
+- `POST /v1/admin/users/{accountID}/suspend` takes `{reason,source?,details?,endsAt?}`.
   `reason` is one of `abuse`, `account_takeover`, `payment_fraud`,
-  `legal_order` or `person_asked`. Any other reason answers
+  `reason_withheld` or `person_asked`. Any other reason answers
   `400 invalid_suspend_reason`, so no free text reaches the audit log. `source`
   is `own_initiative` or `notice`, and `details` is up to 1,500 characters
-  with no secret-shaped text. When mail delivery is configured and `reason` is
-  not `legal_order`, it queues one `statement-of-reasons` email in the same
-  transaction as the suspension and its audit entry, or answers
+  with no secret-shaped text. When mail delivery is configured, it queues one
+  `statement-of-reasons` email in the same transaction as the suspension and its audit entry, or answers
   `503 email_unavailable` when the email outbox cannot join that transaction.
+  Without mail delivery the statement is stored in the account in that
+  transaction and `statementEmailed` is `false`, so a suspended person still
+  reads it at sign-in. The same holds for a pause below, also an automatic one.
   Repeating a suspension with the same reason skips sending a duplicate email.
   `DELETE` on the same path unsuspends and takes no reason.
 - `POST /v1/admin/users/{accountID}/mail-outbound` takes
-  `{reason,source?,details?}`, where `reason` is one of `abuse`,
-  `account_takeover`, `legal_order` or `person_asked`, and pauses the
+  `{reason,source?,details?,endsAt?}`, where `reason` is one of `abuse`,
+  `account_takeover`, `reason_withheld` or `person_asked`, and pauses the
   mailbox's outgoing mail. Incoming mail still arrives. When mail delivery is
-  configured and `reason` is not `legal_order`, it queues one
+  configured, it queues one
   `statement-of-reasons` email in the same transaction as the pause and its
   audit entry, or answers `503 email_unavailable` when the email outbox cannot
   join that transaction. Repeating a pause with the same staff reason skips
   sending a duplicate email. Changing the reason, for example from
-  `legal_order` to `abuse`, sends a fresh statement. `DELETE` on the same path
+  `abuse` to `account_takeover`, sends a fresh statement. `DELETE` on the same path
   resumes it, including after an automatic pause, and the sending, bounce and
   complaint limits then count only mail after the resume. The audit entry keeps the reason it replaced
   or cleared. An account without a mailbox answers `404`. Both need step-up and
   `users:manage`.
+- `reason_withheld` is a suspension or pause whose reason the owner can't give
+  yet. Only a `super` admin can set, change, extend or lift it, and anyone else
+  gets `403 owner_only_restriction`. It needs `endsAt`, an RFC 3339 time at most
+  48 hours away, rounded down to the minute, and takes no `source` or
+  `details`. A missing or later end, or an `endsAt` with any other reason,
+  answers `400 invalid_restriction_end`. An account that already has that
+  restriction answers `409 restriction_active`.
+  `POST /v1/admin/users/{accountID}/suspend/extend` and
+  `POST /v1/admin/users/{accountID}/mail-outbound/extend` take `{endsAt}`, a
+  later end at most 30 days from now, and answer `409 nothing_to_extend` when
+  no such restriction is running.
+- The person is told when a `reason_withheld` restriction starts and is
+  extended, in the same transaction as the change and its audit entry. The text
+  gives the end and the ways to contest it, and it is the same whatever the
+  cause. An extension also names the start and says that there is no fixed total
+  limit. Without a transactional email sender, setting or extending answers
+  `503 email_unavailable`, and with `SESAME_BACKGROUND_JOBS=off` it answers
+  `503 background_jobs_off`, because nothing would lift the restriction.
+- A `reason_withheld` restriction lifts by itself within about a minute of its
+  end. Lifting, by itself or by hand, never waits for email. It records in the
+  same transaction that an end notice is owed, and a separate job sends that
+  notice once. Both jobs run every minute, and a failed lift or notice is logged
+  and tried again. A pass of notices takes at most 30 seconds and never holds up
+  a lift. The `user.unsuspend.notice` or `mail.outbound.resume.notice` audit
+  entry marks the notice as sent.
+- Migration 0085 gives every older `legal_order` restriction the reason
+  `reason_withheld` and an end 48 hours later, and records that its start notice
+  is owed. The same job sends it once, with the real start if it is known and
+  the end, and `user.suspend.notice` or `mail.outbound.pause.notice` marks it as
+  sent. If the restriction was lifted, extended or changed first, no start
+  notice is sent.
+- With `SESAME_BACKGROUND_JOBS=off` owed notices are kept and wait until the
+  server runs with background jobs on.
+- `statementEmailed` in an audit entry is `true` when the notice was queued to
+  at least one address, and `false` when it was only stored in the account.
 - `POST /v1/admin/support/{ticketID}/decision` takes `{outcome,summary}`,
   where `outcome` is `action_taken`, `no_action` or `referred` and `summary`
   is 10 to 2,000 characters with no secret-shaped text. It requires
@@ -1228,21 +1332,36 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   transaction, or answers `503 email_unavailable` when mail delivery is not
   configured. It answers `400 not_abuse_ticket` for non-abuse tickets,
   `409 ticket_closed` for closed tickets, and `409 decision_already_recorded`
-  when a decision was already recorded. Tickets recorded as `referred` are
-  exempt from automatic closing until staff closes them. It returns
+  when a decision was already recorded. A `referred` report is held.
+  It isn't closed or deleted automatically, even after staff close it or its
+  reporter deletes their account, until staff release it. It returns
   `200 {ticket,emailSent}`. Replying through
   `POST /v1/admin/support/{ticketID}/reply` to an anonymous abuse ticket with
   no reporter email answers `409 anonymous_ticket`. A reply to a ticket from a
   signed-in account with no email is posted in the support portal and sends no
   email. Support tickets carry `accountUsername?` when the requester's account
   has a username, and the ticket list `query` also matches that username.
+- `POST /v1/admin/support/{ticketID}/release` ends the hold on a `referred`
+  report with an audit entry and returns `204`. It needs step-up and
+  `support:manage`. The report is then deleted 90 days after it was closed or
+  released, whichever is later, or at once if its reporter deletes their
+  account. It answers `409 report_not_held` when the
+  report was never referred or is already released.
 - `POST /v1/admin/users/{accountID}/warn` takes `{reason}`, one of `spam`,
   `phishing`, `malware`, `harassment` or `terms`, and queues one warning email
   in the same transaction as its audit entry. It answers `503` when the email
   outbox cannot take part in that transaction. It needs step-up and
   `users:manage`.
-- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?}`
-  when the account has a mailbox.
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedAt?,outboundPausedUntil?,outboundPauseExtensions?}`
+  when the account has a mailbox, and `suspendedUntil?` and
+  `suspensionExtensions?` beside `suspendedReason?`. The start of a pause, both
+  ends and both counts are present only for `reason_withheld`, and a count is
+  left out until the first extension. The person's own mailbox answer and the engine's directory answer never carry a
+  pause reason.
+- Mail to a suspended account is refused as temporary for the first 48 hours
+  after the suspension, whatever its reason, and as permanent after that. In
+  those 48 hours the recipient lookup answers `423 recipient_unavailable`, and
+  after them `404 directory_entry_not_found`.
 - `GET /v1/admin/users/{accountID}` includes
   `licences:[{id,product,source,status,issuedAt,expiresAt?,graceEndsAt?}]`,
   the account's last 20 Sync licences with live ones first. `source` is

@@ -70,3 +70,49 @@ func TestMailDirFromEnvironmentValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMailLimitsWithoutDirectory(t *testing.T) {
+	for _, name := range []string{
+		"SESAME_MAIL_NEW_FREE_LIMITS", "SESAME_MAIL_ESTABLISHED_FREE_LIMITS",
+		"SESAME_MAIL_NEW_PLUS_LIMITS", "SESAME_MAIL_ESTABLISHED_PLUS_LIMITS",
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := map[string]string{name: "4,12"}
+			get := func(key string) string { return values[key] }
+			svc, secret, origin, err := mailDirFromEnvironment(get, nil, nil)
+			if err != nil || svc != nil || secret != "" || origin != "" {
+				t.Fatal("valid limits alone must leave Mail off")
+			}
+			for _, invalid := range []string{"12,4", "4", "0,12"} {
+				values[name] = invalid
+				if _, _, _, err := mailDirFromEnvironment(get, nil, nil); err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("wanted an error naming %s for %q, got %v", name, invalid, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMailSendingLimits(t *testing.T) {
+	defaults, err := mailSendingLimits(func(string) string { return "" })
+	if err != nil || defaults.NewFree.Hour != 15 || defaults.EstablishedFree.Day != 150 || defaults.NewPlus.Hour != 30 || defaults.EstablishedPlus.Day != 500 {
+		t.Fatalf("defaults: %+v %v", defaults, err)
+	}
+	values := map[string]string{
+		"SESAME_MAIL_NEW_FREE_LIMITS":         "1,2",
+		"SESAME_MAIL_ESTABLISHED_FREE_LIMITS": "3,4",
+		"SESAME_MAIL_NEW_PLUS_LIMITS":         "5,6",
+		"SESAME_MAIL_ESTABLISHED_PLUS_LIMITS": "7,8",
+	}
+	get := func(key string) string { return values[key] }
+	limits, err := mailSendingLimits(get)
+	if err != nil || limits.NewFree.Hour != 1 || limits.NewFree.Day != 2 || limits.EstablishedFree.Hour != 3 || limits.EstablishedFree.Day != 4 || limits.NewPlus.Hour != 5 || limits.NewPlus.Day != 6 || limits.EstablishedPlus.Hour != 7 || limits.EstablishedPlus.Day != 8 {
+		t.Fatalf("custom: %+v %v", limits, err)
+	}
+	for _, value := range []string{"0,1", "1,0", "-1,2", "3,2", "1", "1,", "1,2,3", "  ", "2,2147483648"} {
+		values["SESAME_MAIL_NEW_FREE_LIMITS"] = value
+		if _, err := mailSendingLimits(get); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}
