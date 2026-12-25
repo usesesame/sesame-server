@@ -1,11 +1,23 @@
 <script lang="ts">
   import { LEGAL_UPDATED, LEGAL_VERSION } from '../lib/legal'
+  import { hostedBySesame, siteOrigin } from '../lib/runtime-config'
 
   export let document: 'terms' | 'privacy' | 'security'
+
+  const titles = { terms: 'Terms of use', privacy: 'Privacy notice', security: 'Security' }
 </script>
 
 <section class="public-page legal-page">
-  {#if document === 'terms'}
+  {#if hostedBySesame}
+    <h1>{titles[document]}</h1>
+    {#if document === 'terms'}
+      <p>The <a href={`${siteOrigin}/terms`}>terms of use</a> are on the Sesame website.</p>
+    {:else if document === 'privacy'}
+      <p>The <a href={`${siteOrigin}/privacy`}>privacy notice</a> is on the Sesame website. It says what we store and how long we keep it.</p>
+    {:else}
+      <p>The <a href={`${siteOrigin}/security`}>security page</a> on the Sesame website explains how to report a problem.</p>
+    {/if}
+  {:else if document === 'terms'}
     <h1>Terms of use</h1>
     <p class="page-lede">This Sesame account service is operated by the person or organization running this instance, not by the Sesame project.</p>
     <h2>Your account</h2>
@@ -36,7 +48,7 @@
     <h2>Report a vulnerability in Sesame</h2>
     <p>Report software vulnerabilities through the project's security policy at <a href="https://github.com/usesesame/sesame-server/security/policy" rel="noreferrer">github.com/usesesame/sesame-server</a>.</p>
   {/if}
-  <p class="legal-version">Version {LEGAL_VERSION}, updated {LEGAL_UPDATED}.</p>
+  {#if !hostedBySesame}<p class="legal-version">Version {LEGAL_VERSION}, updated {LEGAL_UPDATED}.</p>{/if}
 </section>
 
 <style>

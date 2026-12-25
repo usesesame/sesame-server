@@ -43,14 +43,17 @@ var internalSuffixes = map[string]bool{
 }
 
 type specification struct {
-	profile        string
-	version        string
-	host           string
-	toolVersion    string
-	directory      string
-	publicURL      string
-	trustedProxies []string
-	prerequisites  []Prerequisite
+	profile          string
+	version          string
+	host             string
+	mailDomain       string
+	mailSMTPLoopback bool
+	mailAutoRestart  bool
+	toolVersion      string
+	directory        string
+	publicURL        string
+	trustedProxies   []string
+	prerequisites    []Prerequisite
 }
 
 func validateOptions(options Options) (specification, error) {
@@ -90,7 +93,52 @@ func validateOptions(options Options) (specification, error) {
 		spec.trustedProxies = []string{fixedProxyRange}
 	}
 	spec.prerequisites = profilePrerequisites(profile)
+	if options.MailDomain != "" {
+		if err := validateMailDomain(profile, host, options.MailDomain); err != nil {
+			return specification{}, err
+		}
+		spec.mailDomain = options.MailDomain
+		spec.prerequisites = append(spec.prerequisites, Prerequisite{
+			ID: "mail_web", State: "unknown",
+			Message: "Mail uses port 8443 for sign-in and local delivery. Port 8788 serves the web preview.",
+		})
+	}
+	if options.MailSMTPLoopback {
+		if spec.mailDomain == "" {
+			return specification{}, errors.New("install: --mail-smtp-loopback requires --mail-domain")
+		}
+		spec.mailSMTPLoopback = true
+		spec.prerequisites = append(spec.prerequisites, Prerequisite{
+			ID: "mail_smtp", State: "unknown",
+			Message: "Local apps can deliver mail without a password on 127.0.0.1:2525. Use only on a trusted computer.",
+		})
+	}
+	if options.MailAutoRestart {
+		if spec.mailDomain == "" {
+			return specification{}, errors.New("install: --mail-auto-restart requires --mail-domain")
+		}
+		spec.mailAutoRestart = true
+		spec.prerequisites = append(spec.prerequisites, Prerequisite{
+			ID: "mail_restart", State: "unknown",
+			Message: "Docker restarts Mail services unless you stop them. Disable Mail before taking this computer out of service.",
+		})
+	}
 	return spec, nil
+}
+
+func validateMailDomain(profile, host, domain string) error {
+	if profile != profileCaddy {
+		return errors.New("install: --mail-domain requires the caddy profile")
+	}
+	if _, err := parseHost(profileCaddy, domain); err != nil || len("account.")+len(domain) > maxHostLength {
+		return errors.New("install: --mail-domain needs a lowercase public DNS name with room for its subdomains")
+	}
+	for _, prefix := range []string{"", "mail.", "api.", "account.", "mx1."} {
+		if host == prefix+domain {
+			return errors.New("install: --host must be separate from the mail domain and its service hosts")
+		}
+	}
+	return nil
 }
 
 func parseProfile(value string) (string, error) {

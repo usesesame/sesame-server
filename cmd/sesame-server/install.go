@@ -13,10 +13,13 @@ import (
 )
 
 type InstallRequest struct {
-	Profile   string
-	Version   string
-	Host      string
-	Directory string
+	Profile          string
+	Version          string
+	Host             string
+	MailDomain       string
+	MailSMTPLoopback bool
+	MailAutoRestart  bool
+	Directory        string
 }
 
 func parseInstallArgs(args []string) (InstallRequest, CommandFlags, error) {
@@ -38,7 +41,7 @@ func parseInstallArgs(args []string) (InstallRequest, CommandFlags, error) {
 		}
 		name, value, hasValue := strings.Cut(argument, "=")
 		switch name {
-		case "--profile", "--version", "--dir", "--host":
+		case "--profile", "--version", "--dir", "--host", "--mail-domain":
 			if _, seen := values[name]; seen {
 				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: %s was given more than once", name)
 			}
@@ -53,14 +56,14 @@ func parseInstallArgs(args []string) (InstallRequest, CommandFlags, error) {
 				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: %s needs a value", name)
 			}
 			values[name] = value
-		case "--json":
+		case "--mail-smtp-loopback", "--mail-auto-restart", "--json":
 			if hasValue {
-				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: --json takes no value")
+				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: %s takes no value", name)
 			}
-			if flags.JSON {
-				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: --json was given more than once")
+			if _, seen := values[name]; seen {
+				return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: %s was given more than once", name)
 			}
-			flags.JSON = true
+			values[name] = "true"
 		default:
 			return InstallRequest{}, CommandFlags{}, fmt.Errorf("install: flag provided but not defined: %s", name)
 		}
@@ -73,18 +76,25 @@ func parseInstallArgs(args []string) (InstallRequest, CommandFlags, error) {
 	request.Profile = values["--profile"]
 	request.Version = values["--version"]
 	request.Host = values["--host"]
+	request.MailDomain = values["--mail-domain"]
 	request.Directory = values["--dir"]
+	_, request.MailSMTPLoopback = values["--mail-smtp-loopback"]
+	_, request.MailAutoRestart = values["--mail-auto-restart"]
+	_, flags.JSON = values["--json"]
 	return request, flags, nil
 }
 
 func runInstall(ctx context.Context, invocation Invocation) error {
 	request := invocation.Install
 	plan, err := install.Generate(ctx, install.Options{
-		Profile:     request.Profile,
-		Version:     request.Version,
-		Host:        request.Host,
-		Directory:   request.Directory,
-		ToolVersion: invocation.Version,
+		Profile:          request.Profile,
+		Version:          request.Version,
+		Host:             request.Host,
+		MailDomain:       request.MailDomain,
+		MailSMTPLoopback: request.MailSMTPLoopback,
+		MailAutoRestart:  request.MailAutoRestart,
+		Directory:        request.Directory,
+		ToolVersion:      invocation.Version,
 	})
 	if err != nil {
 		return err

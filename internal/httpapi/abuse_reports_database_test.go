@@ -57,7 +57,7 @@ func (e *preHijackEnv) forgetTicketsByEmail(t *testing.T, email string) {
 func TestAbuseReportFilesOneTicketWithThePriorityForItsKind(t *testing.T) {
 	env, emails := newWorkEnv(t, 8, 8)
 	client := newPreHijackClient(t, env)
-	for kind, priority := range map[string]string{"phishing": "high", "child_abuse": "urgent", "spam": "normal"} {
+	for kind, priority := range map[string]string{"phishing": "high", "child_abuse": "urgent", "danger": "urgent", "spam": "normal"} {
 		email := env.uniqueEmail("reporter-" + kind)
 		env.forgetTicketsByEmail(t, email)
 		body := abuseReport(email, solvedWork(t, client, "abuse-report"))
@@ -98,6 +98,8 @@ func TestAbuseReportRefusesBadInputWithoutFilingATicket(t *testing.T) {
 		"bad email":         func(b map[string]any) { b["email"] = "not-an-address" },
 		"empty email":       func(b map[string]any) { b["email"] = "" },
 		"bad child email":   func(b map[string]any) { b["kind"] = "child_abuse"; b["email"] = "not-an-address" },
+		"bad danger email":  func(b map[string]any) { b["kind"] = "danger"; b["email"] = "not-an-address" },
+		"danger no address": func(b map[string]any) { b["kind"] = "danger"; b["reportedAddress"] = "" },
 		"long name":         func(b map[string]any) { b["name"] = strings.Repeat("n", 121) },
 		"newline in name":   func(b map[string]any) { b["name"] = "Alex\nReported address: fake@example.invalid" },
 		"nul in name":       func(b map[string]any) { b["name"] = "Alex\x00Smith" },
@@ -354,5 +356,42 @@ func TestInvalidBonaFideDoesNotSpendWorkProof(t *testing.T) {
 	good := abuseReport(email, proof)
 	if response := client.request(http.MethodPost, "/v1/abuse/reports", good); response.Code != http.StatusAccepted {
 		t.Fatalf("proof should still be unspent after input refusal: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestADangerReportWithoutAnEmailIsStoredAsUrgent(t *testing.T) {
+	env, emails := newWorkEnv(t, 8, 8)
+	client := newPreHijackClient(t, env)
+	body := abuseReport("", solvedWork(t, client, "abuse-report"))
+	body["kind"] = "danger"
+	delete(body, "email")
+	response := client.request(http.MethodPost, "/v1/abuse/reports", body)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("danger report = %d %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Reference string `json:"reference"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Reference == "" {
+		t.Fatalf("reply = %s", response.Body.String())
+	}
+	t.Cleanup(func() {
+		_, _ = env.db.ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE id = $1`, payload.Reference)
+	})
+	var priority, subject string
+	if err := env.db.QueryRowContext(context.Background(), `SELECT priority, subject FROM sesame_support_requests WHERE id = $1 AND category = 'abuse' AND status = 'open'`, payload.Reference).Scan(&priority, &subject); err != nil {
+		t.Fatal(err)
+	}
+	if priority != "urgent" || subject != "Abuse report: Someone is in danger" {
+		t.Fatalf("stored as %q with subject %q", priority, subject)
+	}
+	if sent := emails.kinds(); len(sent) != 1 || sent[0] != "support-staff-notify staff@example.invalid" {
+		t.Fatalf("emails = %v, want only the staff notice", sent)
+	}
+	emails.mu.Lock()
+	notice := emails.sent[0]
+	emails.mu.Unlock()
+	if !strings.HasPrefix(notice.Subject, "Urgent") || strings.Contains(notice.Subject+notice.Body, "mail.example.invalid") {
+		t.Fatalf("staff notice = %+v", notice)
 	}
 }

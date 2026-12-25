@@ -516,6 +516,15 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	return token, snapshot, nil
 }
 
+func (b *PostgresBackend) SessionHasOpenedClient(ctx context.Context, sessionID, clientID string) (bool, error) {
+	var opened bool
+	err := b.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sesame_oidc_refresh_tokens WHERE session_id = $1 AND client_id = $2)
+			OR EXISTS (SELECT 1 FROM sesame_oidc_access_tokens WHERE session_id = $1 AND client_id = $2)
+	`, sessionID, clientID).Scan(&opened)
+	return opened, err
+}
+
 func (b *PostgresBackend) LookupAccountSnapshot(ctx context.Context, accountID string, now time.Time) (AccountSnapshot, error) {
 	var snapshot AccountSnapshot
 	var ready bool

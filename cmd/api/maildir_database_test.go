@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -222,5 +224,49 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 	none, closed, _, _, err := startMailDir(ctx, func(string) string { return "" }, db, time.Now())
 	if err != nil || none != nil || closed.Ready() {
 		t.Fatalf("start with no name key: svc=%v ready=%v err=%v", none, closed.Ready(), err)
+	}
+}
+
+func TestStartingMailEnforcesConfiguredRecipientLimits(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	db := store.DB()
+	ctx := context.Background()
+	env := map[string]string{
+		"SESAME_MAIL_PRIMARY_DOMAIN":  "start.example.test",
+		"SESAME_MAIL_INTERNAL_SECRET": "fictional-secret-at-least-thirty-two-bytes-long",
+		"SESAME_OIDC_SUBJECT_PEPPER":  "fictional-pepper-at-least-sixteen-bytes",
+		"SESAME_NAME_PEPPER":          startNameKey,
+		"SESAME_MAIL_NEW_FREE_LIMITS": "3,2",
+	}
+	get := func(key string) string { return env[key] }
+	if _, _, _, _, err := startMailDir(ctx, get, db, time.Now()); err == nil || !strings.Contains(err.Error(), "SESAME_MAIL_NEW_FREE_LIMITS") {
+		t.Fatalf("inverted limits: %v", err)
+	}
+	env["SESAME_MAIL_NEW_FREE_LIMITS"] = "2,3"
+	svc, _, _, _, err := startMailDir(ctx, get, db, time.Now())
+	if err != nil || svc == nil {
+		t.Fatalf("start: %v", err)
+	}
+	const id = "mail-limit-fixture"
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, email, password_hash, email_verified_at)
+		VALUES ($1,'sender-limits','sender-limits@example.test','fictional-test-hash',NOW())`, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM sesame_accounts WHERE id=$1", id) })
+	mb, _, err := svc.ActivateMailbox(ctx, id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := maildir.MTAHookRequest{
+		Context:  maildir.MTAHookContext{Stage: "DATA", SASL: &maildir.MTAHookSASL{Login: mb.OIDCSub}},
+		Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: mb.PrimaryAddress}, To: []maildir.MTAHookAddress{{Address: "first@partner.test"}, {Address: "second@partner.test"}}},
+		Message:  &maildir.MTAHookMessage{Size: 100, Headers: [][2]string{{"From", mb.PrimaryAddress}}},
+	}
+	if r, err := svc.EvaluateMTAHook(ctx, req); err != nil || r.Action != "accept" {
+		t.Fatalf("allowed pair: %+v %v", r.Response, err)
+	}
+	req.Envelope.To = []maildir.MTAHookAddress{{Address: "third@partner.test"}}
+	if r, err := svc.EvaluateMTAHook(ctx, req); err != nil || r.Action != "reject" || r.Response == nil || !strings.Contains(r.Response.Message, "2 external recipients in 60 minutes") {
+		t.Fatalf("over limit: %+v %v", r.Response, err)
 	}
 }

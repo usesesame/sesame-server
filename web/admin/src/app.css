@@ -237,6 +237,7 @@ dt { color: var(--portal-muted); } dd { margin: 0; color: var(--portal-ink); tex
 .confirm-strip p { margin: 0; color: var(--portal-ink); font-size: var(--type-3); line-height: 1.5; }
 .confirm-strip input { margin: 0; min-height: 38px; }
 .confirm-strip .confirm-field { margin: 0; }
+.confirm-strip .field-hint { margin-top: calc(-1 * var(--space-1)); color: var(--portal-muted); font-size: var(--type-2); }
 .confirm-strip .refund-choice { display: grid; gap: var(--space-2); border: 0; padding: 0; }
 .confirm-strip .refund-choice legend { padding: 0; margin-bottom: var(--space-1); }
 .confirm-strip .refund-choice .check { font-weight: var(--weight-regular); }
@@ -524,4 +525,5 @@ code, dd, td small { overflow-wrap: anywhere; }
 .project-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
 .invite-note { margin: 8px 0 0; color: var(--portal-muted); font-size: var(--type-2); }
 .mail-health .section-head { flex-wrap: wrap; margin-bottom: var(--space-3); }
+.system-row .domain-issue { grid-column: 1 / -1; margin: 0; color: var(--portal-ink); }
 .mail-health time, .mail-unmeasured { color: var(--portal-muted); font-size: var(--type-2); }

@@ -4,6 +4,7 @@
   import PasswordField from '../lib/PasswordField.svelte'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import Icon from '../lib/Icon.svelte'
+  import StatementNotice from '../lib/StatementNotice.svelte'
   import {
     confirmEmailChange,
     confirmEmailVerification,
@@ -11,6 +12,8 @@
     requestPasswordRecovery,
     type Account,
   } from '../lib/auth'
+  import { ApiError, type AccountStatement } from '../lib/api'
+  import { emailDeliveryAvailable } from '../lib/email-delivery'
   import { signInName } from '../lib/usernames'
 
   export let mode: 'forgot-password' | 'reset-password' | 'verify-email' | 'confirm-email-change'
@@ -26,11 +29,14 @@
   let setupRequired = false
   let passwordSet = false
   let error = ''
+  let statement: AccountStatement | null = null
   let errorElement: HTMLElement | undefined
 
+  let canSendEmail: boolean | undefined
   let token = ''
 
   onMount(() => {
+    if (mode === 'forgot-password') void emailDeliveryAvailable().then(available => { canSendEmail = available })
     const url = new SvelteURL(window.location.href)
     token = new URLSearchParams(url.hash.slice(1)).get('token') || ''
     const hadTokenQuery = url.searchParams.has('token')
@@ -62,6 +68,7 @@
 
   async function submit(chooseNewPassword = false) {
     error = ''
+    statement = null
     if (mode === 'verify-email' && !chooseNewPassword && !verifyPassword) {
       await showError('Enter the password you chose when you signed up, or choose a new one instead.')
       return
@@ -75,7 +82,7 @@
       return
     }
     submitting = true
-    let failure = ''
+    let failure: unknown = null
     try {
       if (mode === 'forgot-password') {
         await requestPasswordRecovery(signInName(identity))
@@ -90,14 +97,19 @@
       }
       complete = true
     } catch (reason) {
-      failure = reason instanceof Error ? reason.message : 'The account service is temporarily unavailable.'
+      failure = reason
     } finally {
       newPassword = ''
       confirmPassword = ''
       verifyPassword = ''
       submitting = false
     }
-    if (failure) await showError(failure)
+    if (!failure) return
+    if (failure instanceof ApiError && failure.statement) {
+      statement = failure.statement
+      return
+    }
+    await showError(failure instanceof Error ? failure.message : 'The account service is temporarily unavailable.')
   }
 </script>
 
@@ -105,7 +117,7 @@
   <div class="auth-column">
     <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
     <h1>{title}</h1>
-    {#if !complete && mode === 'forgot-password'}
+    {#if !complete && mode === 'forgot-password' && canSendEmail}
       <p class="auth-lede">We'll email you a link to choose a new one.</p>
     {/if}
     <div class="auth-form">
@@ -120,6 +132,11 @@
           <p>{mode === 'reset-password' || mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
           <a class="button" href="/account">Open account</a>
         {/if}
+      {:else if mode === 'forgot-password' && canSendEmail === undefined}
+        <p role="status">Checking recovery options…</p>
+      {:else if mode === 'forgot-password' && !canSendEmail}
+        <p role="status">Email recovery is unavailable.</p>
+        <a class="button" href="/recover">Use your recovery code</a>
       {:else}
         <form class="account-form" on:submit|preventDefault={() => submit()}>
           {#if mode === 'forgot-password'}
@@ -137,6 +154,7 @@
           {:else}
             <p>Use this link to replace the email address on your account. Your passkeys are removed.</p>
           {/if}
+          {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}
           <button class="button auth-submit" type="submit" disabled={submitting}>
             {submitting ? 'Working…' : mode === 'forgot-password' ? 'Send recovery link' : mode === 'reset-password' ? 'Set password' : mode === 'verify-email' ? 'Verify email' : 'Update email'}
@@ -147,7 +165,7 @@
         </form>
       {/if}
     </div>
-    {#if mode === 'forgot-password'}<p class="auth-switch">Have your recovery code? <a href="/recover">Use it instead</a></p>{/if}
+    {#if mode === 'forgot-password' && canSendEmail}<p class="auth-switch">Have your recovery code? <a href="/recover">Use it instead</a></p>{/if}
     {#if !complete && mode === 'forgot-password'}<p class="auth-switch">Remembered it? <a href="/login">Sign in</a></p>{/if}
   </div>
 </section>

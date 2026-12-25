@@ -1095,3 +1095,79 @@ test.each(['pending', 'failed'])('Support can filter overdue tickets with a %s o
   expect(status.value).toBe('overdue')
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+function referredReport(overrides: Partial<TicketDetail> = {}): TicketDetail {
+  return ticketDetail({
+    id: 'ticket-held', email: 'reporter@example.invalid', subject: 'Abuse report: Someone is in danger', category: 'abuse', status: 'closed', priority: 'urgent',
+    abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-09-02T00:00:00Z', messages: [], notes: [], ...overrides,
+  })
+}
+
+async function openHeldReport(report: () => TicketDetail, me: Partial<AdminAccount> = {}) {
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: [report()], total: 1 }
+    if (path === '/v1/admin/support/ticket-held') return { ticket: report() }
+    return {}
+  }, admin(me))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /Someone is in danger from reporter@example\.invalid/ }))
+  await screen.findByText(/Decision recorded: Referred to authorities/)
+}
+
+test('releases a referred report only after confirming', async () => {
+  let report = referredReport()
+  await openHeldReport(() => report)
+  api.mutate.mockImplementation(async () => { report = referredReport({ abuseReleasedAt: '2026-09-10T00:00:00Z' }); return undefined })
+  expect(screen.getByText('Kept until staff release it.')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Release report' }))
+  expect(api.mutate).not.toHaveBeenCalled()
+  expect(screen.getByText(/deleted 90 days after it's closed or released, whichever is later, or when its reporter deletes their account/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Release report' }))
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-held/release', 'POST', {})
+  expect(await screen.findByText(/^Released /)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Release report' })).toBeNull()
+})
+
+test('shows the release when someone else released the report first', async () => {
+  let report = referredReport()
+  await openHeldReport(() => report)
+  api.mutate.mockImplementation(async () => {
+    report = referredReport({ abuseReleasedAt: '2026-09-10T00:00:00Z' })
+    throw new APIError("This report isn't being held.", 409, 'report_not_held')
+  })
+  await fireEvent.click(screen.getByRole('button', { name: 'Release report' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Release report' }))
+  expect(await screen.findByText(/^Released /)).toBeTruthy()
+  expect(await screen.findByText("This report isn't being held.")).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Release report' })).toBeNull()
+})
+
+test('keeps another confirmation open while a report is being released', async () => {
+  const reports = [referredReport(), referredReport({ id: 'ticket-other', email: 'other@example.invalid' })]
+  mockApp((path) => {
+    if (path.startsWith('/v1/admin/support/assignees')) return { assignees: [] }
+    if (path.startsWith('/v1/admin/support?')) return { tickets: reports, total: 2 }
+    const report = reports.find((entry) => path === `/v1/admin/support/${entry.id}`)
+    return report ? { ticket: report } : {}
+  }, admin())
+  let finish = () => {}
+  api.mutate.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve }))
+  render(App)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
+  await fireEvent.click(await screen.findByRole('button', { name: /from reporter@example\.invalid/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Release report' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Release report' }))
+  await fireEvent.click(screen.getByRole('button', { name: /from other@example\.invalid/ }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Release report' }))
+  finish()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.getByText(/deleted 90 days after it's closed or released, whichever is later/)).toBeTruthy()
+})
+
+test('shows staff without support rights a held report but no release', async () => {
+  await openHeldReport(() => referredReport(), { role: 'readonly', permissions: ['support:read'] })
+  expect(screen.getByText('Kept until staff release it.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Release report' })).toBeNull()
+})

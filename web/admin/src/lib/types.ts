@@ -1,8 +1,8 @@
 export type Role = 'super' | 'support' | 'ops' | 'billing' | 'readonly'
-export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'support:manage' | 'support:read' | 'diagnostics:read'
+export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'mail:retry' | 'support:manage' | 'support:read' | 'diagnostics:read'
 export type AdminAccount = { id: string; email: string; role: Role; mfaVerified: boolean; suspended: boolean; createdAt: string; lastLoginAt?: string; permissions: Permission[] }
-export type User = { id: string; username?: string; email: string; emailVerified: boolean; ready: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
-export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string }
+export type User = { id: string; username?: string; email: string; emailVerified: boolean; ready: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; suspendedUntil?: string; suspensionExtensions?: number; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
+export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string; outboundPausedAt?: string; outboundPausedUntil?: string; outboundPauseExtensions?: number }
 export type SyncLicence = { id: string; product: string; source: 'manual' | 'billing' | 'refund'; status: 'pending' | 'active' | 'grace_period' | 'expired' | 'revoked'; issuedAt: string; expiresAt?: string; graceEndsAt?: string }
 export type Session = { id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string }
 export type Device = { id: string; name: string; connectedAt: string; expiresAt: string }
@@ -19,7 +19,19 @@ export type DailyTotals = { day: string; accounts: number; verifiedAccounts: num
 export type ProjectNumbers = { accounts: number; verifiedAccounts: number; newAccounts30d: number; webActive30d: number; desktopsLinked: number; desktopsActive7d: number; syncVaults: number; syncLicences: number; platforms: NamedCount[]; versions: NamedCount[]; days: DailyTotals[] }
 export type OperationalStatus = 'ready' | 'degraded' | 'unavailable' | 'not_configured' | 'not_run'
 type AccountOutbox = { status: OperationalStatus; pending: number; failed: number }
+export type MailDomains = {
+  name: string
+  allowed: 'match' | 'mismatch' | 'unknown'
+  relay: 'disabled' | 'unexpected' | 'unknown'
+  records?: Record<string, 'match' | 'missing' | 'mismatch' | 'unknown'>
+}
+
 export type MailHealth = {
+  retryAvailable?: boolean
+  backupAgeSeconds?: number
+  restore?: { ageSeconds: number; durationSeconds: number }
+  domains?: MailDomains
+  accountStorage?: { usedBytes: number; quotaBytes?: number }
   accountOutbox?: AccountOutbox
   environment: 'mail-test'
   status: OperationalStatus
@@ -103,7 +115,7 @@ export type SavedReply = {
 }
 
 export type TicketDetail = TicketSummary & {
-  accountId?: string; diagnosticReportCode?: string; abuseDecisionOutcome?: string; abuseDecidedAt?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
+  accountId?: string; diagnosticReportCode?: string; abuseDecisionOutcome?: string; abuseDecidedAt?: string; abuseReleasedAt?: string; linkedDevices?: Device[]; messages: TicketMessage[]; notes: TicketNote[]
 }
 
 export type DiagnosticsEvent = { timestamp: number; session: string; operation: string; code: string; level: 'error' | 'warn' | 'info'; crashSite?: string }

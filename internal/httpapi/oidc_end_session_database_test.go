@@ -109,7 +109,19 @@ func newEndSessionEnv(t *testing.T, store *accounts.PostgresStore, wrap func(*ac
 	return endSessionEnv{handler: handler, store: store, priv: priv, pepper: pepper}
 }
 
+type signedInTokens struct {
+	AccessToken  string `json:"access_token"`
+	IDToken      string `json:"id_token"`
+	RefreshToken string `json:"refresh_token"`
+}
+
 func (e endSessionEnv) signIn(t *testing.T, cookies []*http.Cookie, csrf string) (accessToken, idToken string) {
+	t.Helper()
+	tokens := e.signInWithScope(t, cookies, csrf, "openid email")
+	return tokens.AccessToken, tokens.IDToken
+}
+
+func (e endSessionEnv) signInWithScope(t *testing.T, cookies []*http.Cookie, csrf, scope string) signedInTokens {
 	t.Helper()
 	rawVerifier := make([]byte, 32)
 	if _, err := rand.Read(rawVerifier); err != nil {
@@ -121,7 +133,7 @@ func (e endSessionEnv) signIn(t *testing.T, cookies []*http.Cookie, csrf string)
 		"client_id":             {"sesame-mail"},
 		"redirect_uri":          {"https://mail.example.invalid/callback"},
 		"response_type":         {"code"},
-		"scope":                 {"openid email"},
+		"scope":                 {scope},
 		"state":                 {"fictional-state"},
 		"nonce":                 {"fictional-nonce"},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
@@ -163,15 +175,12 @@ func (e endSessionEnv) signIn(t *testing.T, cookies []*http.Cookie, csrf string)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("token status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var tokens struct {
-		AccessToken string `json:"access_token"`
-		IDToken     string `json:"id_token"`
-	}
+	var tokens signedInTokens
 	decodeBody(t, rec, &tokens)
 	if tokens.AccessToken == "" || tokens.IDToken == "" {
 		t.Fatalf("missing tokens: %+v", tokens)
 	}
-	return tokens.AccessToken, tokens.IDToken
+	return tokens
 }
 
 func (e endSessionEnv) serve(request *http.Request, cookies []*http.Cookie) *httptest.ResponseRecorder {
@@ -376,5 +385,40 @@ func TestOIDCEndSessionStoreFailures(t *testing.T) {
 	}
 	if !plain.sessionExists(t, aliceCookies) {
 		t.Fatal("session vanished although the delete failed")
+	}
+}
+
+func TestAppWithoutASecretRenewsItsAccess(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	env := newEndSessionEnv(t, store, nil)
+	_, _, cookies, csrf := seedSessionCookies(t, env.handler, store, "renewpublic")
+	tokens := env.signInWithScope(t, cookies, csrf, "openid email profile offline_access")
+	if tokens.RefreshToken == "" {
+		t.Fatal("no refresh token for offline_access")
+	}
+	renew := func(refreshToken string) (int, signedInTokens) {
+		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, "client_id": {"sesame-mail"}}
+		request := httptest.NewRequest(http.MethodPost, oidcprovider.PathGrant, strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Origin", "https://mail.example.invalid")
+		recorder := env.serve(request, nil)
+		var next signedInTokens
+		if recorder.Code == http.StatusOK {
+			decodeBody(t, recorder, &next)
+			if recorder.Header().Get("Access-Control-Allow-Origin") != "https://mail.example.invalid" {
+				t.Fatal("Mail cannot read the renewal")
+			}
+		}
+		return recorder.Code, next
+	}
+	status, next := renew(tokens.RefreshToken)
+	if status != http.StatusOK || next.RefreshToken == "" || next.RefreshToken == tokens.RefreshToken || !env.tokenWorks(next.AccessToken) {
+		t.Fatalf("renewal status = %d", status)
+	}
+	if rec := env.endSession(url.Values{"id_token_hint": {tokens.IDToken}}, cookies); rec.Code >= http.StatusBadRequest {
+		t.Fatalf("end session status = %d", rec.Code)
+	}
+	if status, _ := renew(next.RefreshToken); status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		t.Fatalf("renewal after sign-out status = %d", status)
 	}
 }

@@ -342,7 +342,7 @@ func requestRecoveryByName(client *preHijackClient, address, username string) *h
 	return client.requestFrom(address, http.MethodPost, "/v1/auth/password/recovery/request", map[string]any{"username": username})
 }
 
-func TestPasswordRecoveryByNameMailsOnlyAVerifiedActiveAccount(t *testing.T) {
+func TestPasswordRecoveryByNameQueuesMailOnlyForAVerifiedAddress(t *testing.T) {
 	env := newUsernameEnv(t, "public", WorkProofOff, true)
 	stranger := newPreHijackClient(t, env)
 
@@ -368,10 +368,11 @@ func TestPasswordRecoveryByNameMailsOnlyAVerifiedActiveAccount(t *testing.T) {
 			t.Fatalf("recovery for %s = %d: %s", name, answered.Code, answered.Body.String())
 		}
 	}
-	for _, address := range []string{unverifiedAddress, suspendedAddress} {
-		if env.emails.sent("recover-password", address) {
-			t.Fatalf("a recovery link went to %s", address)
-		}
+	if env.emails.sent("recover-password", unverifiedAddress) {
+		t.Fatalf("a recovery link went to %s", unverifiedAddress)
+	}
+	if !env.emails.sent("recover-password", suspendedAddress) {
+		t.Fatal("a suspended account was handled unlike an active one")
 	}
 
 	owner := newPreHijackClient(t, env)

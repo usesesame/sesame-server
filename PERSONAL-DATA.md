@@ -2,20 +2,22 @@
 
 This page lists every table in the hosted server's PostgreSQL database, what each one holds about a person, how long it is kept and whether deleting the account removes it. The self-hosted server keeps its own SQLite store, which this page does not cover. The server never holds vault contents in a form it can read, because Sesame Sync stores only ciphertext. A contract test fails when a migration adds a table this page does not name.
 
-The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row. When it was not verified, the trigger makes the address eligible for the beta again instead, so a stranger who signed up with someone else's address cannot lock that person out.
+The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeExpired` in `internal/accounts/accounts.go` holds most of it. Deleting an account removes every row that refers to it except the audit log and abuse reports held after a referral, which lose their link to the account. A trigger from migration 0087 refuses to delete a held report. When the account's email address was verified, a trigger from migration 0063 also removes the support tickets sent from that address while signed out and its registered beta row. When it was not verified, the trigger makes the address eligible for the beta again instead, so a stranger who signed up with someone else's address cannot lock that person out.
 
 ## Accounts and sign-in
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
+| `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code and, when the reason is withheld, its end and how often it was extended. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
 | `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
-| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to | 180 days, and a statement of reasons stays while the account is suspended | Yes |
-| `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
+| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to or stored in the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to | 180 days, and a statement of reasons stays while the account is suspended | Yes |
+| `sesame_owed_end_notices` | That an account still has to be told that a suspension or mail pause with a withheld reason ended, which of the two it was and since when | Until the notice is sent, usually within two minutes | Yes |
+| `sesame_owed_start_notices` | That an account still has to be told about a suspension or mail pause that migration 0085 gave an end, which of the two it is, when it started and since when the notice is owed | Until the notice is sent, or the restriction has been lifted or changed, usually within a minute of background jobs running | Yes |
+| `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, a random delivery ID, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
 | `sesame_account_notification_preferences` | Which emails the person wants | While the account exists | Yes |
 | `sesame_beta_eligibility` | Email addresses allowed into the beta, with a status and a note | No clean-up removes an eligible or revoked row | The registered row when the address was verified, and otherwise the row becomes eligible again |
 | `sesame_beta_invites` | Hashed invite codes, some bound to an email address | Until the invite expires or is revoked | No, it expires |
@@ -53,16 +55,18 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 ## Sesame Mail
 
-The server stores only mail directory metadata, verified OpenPGP public keys and abuse counters. It never stores decrypted email bodies or private keys.
+The server stores only mail directory metadata, verified OpenPGP public keys, abuse counters and, when the person uses it, a backup of their private key that the browser locked with their passphrase. It never stores decrypted email bodies, an unlocked private key or the passphrase.
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state | While the mailbox exists | Yes |
+| `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state with its end and number of extensions when the reason is withheld | While the mailbox exists | Yes |
 | `sesame_mail_aliases` | Email aliases, domains, Web Key Directory hashes and active flags | While the mailbox exists | Yes |
 | `sesame_mail_custom_domains` | Claimed custom domains, DNS verification tokens, DKIM selector and public key, verification status and pending expiry | Pending claims for 7 days; verified domains while configured | Yes |
 | `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
 | `sesame_mail_preferences` | Whether remote images load and whether summary cards show, with a version number and update time | While the mailbox exists | Yes |
 | `sesame_mail_key_pins` | The saved recipient key list, encrypted and signed in the browser with the person's own OpenPGP key so the server cannot read it, with a version number and update time | While the mailbox exists | Yes |
+| `sesame_mail_key_backups` | The person's OpenPGP private key, locked in the browser with their Mail passphrase before it is sent, with the key's fingerprint, a version number and update time. The passphrase is never sent, so the server cannot open it | Until the person removes it or publishes a different key. The version number and update time stay while the mailbox exists | Yes |
+| `sesame_mail_deletions` | The primary address and aliases of a deleted account's mailbox and when it was deleted, so the mail engine can find and remove the mail | Until the mail engine reports that the mail is gone, normally within a day | No, it is made by the deletion |
 | `sesame_name_claims` | A keyed hash of each username, mailbox name and alias name on a Sesame domain and the day it was claimed, so a name is never given to another person. It holds no readable name and no account id | Always | No, so a deleted person's username or address is never reused |
 | `sesame_name_key_check` | One check value for the server's name key and when existing names were first recorded, with nothing about a person | Always | Not applicable |
 | `sesame_mail_outbound_events` | Counts and timestamps of outbound sends, bounces and complaints used for abuse tripwires, with no recipient addresses or email contents | 30 days | Yes |
@@ -91,12 +95,12 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_support_requests` | The sender's email address, or blank for an anonymous child sexual abuse report, optional reporter name in the message body, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse, the good-faith confirmation, any message headers the reporter pasted, and any recorded abuse decision outcome and time | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first, except abuse reports marked `referred`, which stay open until staff close them | Yes, and also when it was sent while signed out from the account's verified address |
+| `sesame_support_requests` | The sender's email address, or blank for an anonymous report of child sexual abuse or of someone in danger, optional reporter name in the message body, subject, message, category, app version and diagnostics code. An abuse report also holds the reported address, the kind of abuse, the good-faith confirmation, any message headers the reporter pasted, and any recorded abuse decision outcome, its time and the time staff released a referred report | 90 days after closing. An open ticket with no activity or staff note for 60 days, or a waiting one with no activity for 14 days, is closed first. An abuse report marked `referred` isn't closed or deleted automatically until staff release it, and is then deleted 90 days after closing or release, whichever is later | Yes, and also when it was sent while signed out from the account's verified address. A `referred` report that staff haven't released stays, with its messages and notes |
 | `sesame_support_messages` | The thread of a ticket | With its ticket | Yes |
 | `sesame_support_notes` | Staff notes on a ticket | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
 | `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
-| `sesame_email_outbox` | Queued emails with the address, subject and body | 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
+| `sesame_email_outbox` | Queued emails with the address, subject and body. The outbox encrypts confirmation bodies and action links. | Superseded recovery messages are discarded at dispatch. Other rows stay for 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
 
 ## Administration
 

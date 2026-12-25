@@ -219,6 +219,7 @@ func main() {
 		RegistrationMode:          env("SESAME_REGISTRATION_MODE", "invite"),
 		WebBaseURL:                webOrigin,
 		EmailSender:               emailSender,
+		LiftsEndedRestrictions:    backgroundJobsOn,
 		SupportNotifyEmail:        supportNotifyEmail,
 		RecentAuthDuration:        10 * time.Minute,
 		TrustedProxies:            trustedProxies,
@@ -293,6 +294,9 @@ func main() {
 		config.MailInternalSecret = mailInternalSecret
 		config.MailOrigin = mailOrigin
 		config.MailTestHealthFile = os.Getenv("SESAME_MAIL_TEST_HEALTH_FILE")
+		if os.Getenv("SESAME_MAIL_RETRY") == "mail-test" {
+			config.MailRetrySocket = "/run/sesame-mail-retry/engine.sock"
+		}
 		config.MailUnsubscribe = unsubscribe.NewSender()
 		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
 	}
@@ -315,6 +319,12 @@ func main() {
 	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}})
+	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
+		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)
+	}})
+	jobs = append(jobs, backgroundJob{name: "restriction notices", run: func(ctx context.Context) {
+		runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, webOrigin))
+	}})
 	if backgroundJobsOn {
 		maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}
@@ -324,7 +334,7 @@ func main() {
 	if adminService != nil {
 		adminStats = adminService.PoolStats
 	}
-	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats)
+	metricsServer, err := startMetricsServer(strings.TrimSpace(os.Getenv("SESAME_METRICS_ADDR")), &config, store.DB().Stats, adminStats, store.UrgentReportsWaiting)
 	if err != nil {
 		slog.Error("Sesame API metrics could not start", "error", err)
 		os.Exit(1)
@@ -357,7 +367,9 @@ func main() {
 	<-shutdownDone
 }
 
-func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats) (*http.Server, error) {
+const urgentReportsTimeout = 2 * time.Second
+
+func startMetricsServer(address string, config *httpapi.Config, accountStats, adminStats func() sql.DBStats, urgentReports func(context.Context) (count, newest int64, err error)) (*http.Server, error) {
 	if address == "" {
 		return nil, nil
 	}
@@ -367,6 +379,23 @@ func startMetricsServer(address string, config *httpapi.Config, accountStats, ad
 		registry.AddPool("admin", adminStats)
 	}
 	registry.AddCounter("sesame_sync_conflict_retries_total", "Sync updates retried after a serialization conflict or deadlock.", pgstore.ConflictRetries)
+	readUrgentReports := func() (count, newest int64, known bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), urgentReportsTimeout)
+		defer cancel()
+		count, newest, err := urgentReports(ctx)
+		if err != nil {
+			slog.Warn("Sesame API could not count urgent abuse reports", "error", err)
+		}
+		return count, newest, err == nil
+	}
+	registry.AddGauge("sesame_urgent_reports_waiting", "Open urgent abuse reports without a recorded decision.", func() (int64, bool) {
+		count, _, known := readUrgentReports()
+		return count, known
+	})
+	registry.AddGauge("sesame_urgent_report_newest_timestamp_seconds", "Unix time the newest waiting urgent abuse report arrived, or 0 when none waits.", func() (int64, bool) {
+		_, newest, known := readUrgentReports()
+		return newest, known
+	})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, err
@@ -631,6 +660,48 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 			return
 		case <-ticker.C:
 			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+		}
+	}
+}
+
+const (
+	endedRestrictionsInterval = time.Minute
+	restrictionNoticesBudget  = 30 * time.Second
+)
+
+func runEndedRestrictions(ctx context.Context, db *sql.DB, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		lifted, failed, err := adminstore.LiftEndedRestrictions(ctx, db, time.Now().UTC())
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Sesame API could not lift every ended restriction and will try again", "failed", failed, "error", err)
+		}
+		if lifted > 0 {
+			slog.Info("lifted ended restrictions", "count", lifted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runRestrictionNotices(ctx context.Context, db *sql.DB, interval, budget time.Duration, tell adminstore.RestrictionTeller) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		passContext, cancel := context.WithTimeout(ctx, budget)
+		_, unsent, err := adminstore.SendOwedNotices(passContext, db, tell)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Sesame API could not send every owed restriction notice and will try again", "failed", unsent, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }
