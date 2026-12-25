@@ -72,10 +72,32 @@ const development = check('deploy/compose/compose.yaml', common)
 const developmentWithOverride = check(['deploy/compose/compose.yaml', 'deploy/compose/compose.dev.yaml'], common)
 const production = check('deploy/compose/compose.prod.yaml', productionValues)
 const candidate = check('deploy/compose/compose.candidate-check.yaml', productionValues)
-const projectValues = { ...productionValues, SESAME_DEPLOYMENT_PROFILE: 'project' }
+const mailLimits = {
+  SESAME_MAIL_NEW_FREE_LIMITS: '2,5',
+  SESAME_MAIL_ESTABLISHED_FREE_LIMITS: '6,11',
+  SESAME_MAIL_NEW_PLUS_LIMITS: '7,13',
+  SESAME_MAIL_ESTABLISHED_PLUS_LIMITS: '12,23',
+}
+const projectValues = { ...productionValues, ...mailLimits, SESAME_DEPLOYMENT_PROFILE: 'project' }
 const productionProject = check('deploy/compose/compose.prod.yaml', projectValues)
 const candidateProject = check('deploy/compose/compose.candidate-check.yaml', projectValues)
 const developmentTLS = check('deploy/compose/compose.yaml', { ...common, SESAME_SESSION_SECURE: 'true', SESAME_ADMIN_SESSION_SECURE: 'true' })
+
+for (const [prod, probe, limits] of [[production, candidate, {}], [productionProject, candidateProject, mailLimits]]) {
+  const environment = probe.services['candidate-api'].environment
+  for (const name of Object.keys(mailLimits)) {
+    const expected = limits[name] ?? ''
+    if (prod.services.api.environment[name] !== expected || environment[name] !== expected) {
+      throw new Error(`The production and candidate APIs must both receive ${name}.`)
+    }
+  }
+  for (const name of Object.keys(environment)) {
+    if (Object.hasOwn(mailLimits, name)) continue
+    if (name.startsWith('SESAME_MAIL_') || name.startsWith('SESAME_OIDC_') || name === 'SESAME_NAME_PEPPER') {
+      throw new Error(`The candidate API must not receive ${name}.`)
+    }
+  }
+}
 
 for (const stack of [development, developmentWithOverride, production]) {
   if (stack.services.api.environment.SESAME_NAME_PEPPER !== common.SESAME_NAME_PEPPER) {
@@ -239,7 +261,11 @@ function check(files, values, envFile) {
   const envArgs = envFile ? ['--env-file', envFile] : []
   const result = spawnSync('docker', ['compose', ...envArgs, ...fileArgs, 'config', '--format', 'json'], {
     encoding: 'utf8',
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('SESAME_'))), ...values },
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('SESAME_') && name !== 'COMPOSE_ENV_FILES')),
+      COMPOSE_DISABLE_ENV_FILE: '1',
+      ...values,
+    },
   })
   if (result.status !== 0) {
     process.stderr.write(result.stderr)

@@ -95,6 +95,17 @@ func renderFiles(spec specification) ([]renderedFile, error) {
 			renderedFile{name: caddyEnvName, data: []byte("SESAME_HOST=" + spec.host + "\n")},
 		)
 	}
+	if spec.mailDomain != "" {
+		overlay := strings.ReplaceAll(selfhostdeploy.MailCompose(), "{{domain}}", spec.mailDomain)
+		accounts, err := selfhostdeploy.MailAccounts(spec.mailDomain, spec.mailSMTPLoopback, spec.mailAutoRestart)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files,
+			renderedFile{name: "compose.mail.yaml", data: []byte(overlay)},
+			renderedFile{name: "compose.mail-accounts.yaml", data: []byte(accounts)},
+		)
+	}
 	return files, nil
 }
 

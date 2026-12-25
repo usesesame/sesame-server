@@ -48,7 +48,7 @@ export function fixtureInstallationFiles(container) {
     const directory = lstatSync('/input/plan')
     assert.ok(directory.isDirectory() && !directory.isSymbolicLink())
     const files = readdirSync('/input/plan').sort().map((name) => {
-      assert.ok(['.env', 'Caddyfile', 'caddy.env', 'compose.yaml', 'plan.json'].includes(name))
+      assert.ok(['.env', 'Caddyfile', 'caddy.env', 'compose.mail.yaml', 'compose.mail-accounts.yaml', 'compose.yaml', 'plan.json'].includes(name))
       const path = '/input/plan/' + name
       const info = lstatSync(path)
       assert.ok(info.isFile() && !info.isSymbolicLink() && info.size < 65536)

@@ -33,6 +33,7 @@ const (
 	PermissionLicencesWrite   Permission = "licences:write"
 	PermissionAdminsManage    Permission = "admins:manage"
 	PermissionAuditAll        Permission = "audit:all"
+	PermissionMailRetry       Permission = "mail:retry"
 	PermissionSystemRead      Permission = "system:read"
 	PermissionSupportManage   Permission = "support:manage"
 	PermissionSupportRead     Permission = "support:read"
@@ -70,8 +71,8 @@ func Allowed(role Role, permission Permission) bool {
 }
 
 func EffectivePermissions(role Role) []Permission {
-	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
-	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
+	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
+	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
 		if Allowed(role, permission) {
 			permissions = append(permissions, permission)
 		}
@@ -130,17 +131,22 @@ type UserLicence struct {
 
 type UserDetail struct {
 	UserSummary
-	SuspendedReason string        `json:"suspendedReason,omitempty"`
-	Sessions        []Session     `json:"sessions"`
-	Devices         []Device      `json:"devices"`
-	Licences        []UserLicence `json:"licences"`
-	Mailbox         *UserMailbox  `json:"mailbox,omitempty"`
+	SuspendedReason      string        `json:"suspendedReason,omitempty"`
+	SuspendedUntil       *time.Time    `json:"suspendedUntil,omitempty"`
+	SuspensionExtensions int           `json:"suspensionExtensions,omitempty"`
+	Sessions             []Session     `json:"sessions"`
+	Devices              []Device      `json:"devices"`
+	Licences             []UserLicence `json:"licences"`
+	Mailbox              *UserMailbox  `json:"mailbox,omitempty"`
 }
 
 type UserMailbox struct {
-	Address              string `json:"address"`
-	OutboundEnabled      bool   `json:"outboundEnabled"`
-	OutboundPausedReason string `json:"outboundPausedReason,omitempty"`
+	Address                 string     `json:"address"`
+	OutboundEnabled         bool       `json:"outboundEnabled"`
+	OutboundPausedReason    string     `json:"outboundPausedReason,omitempty"`
+	OutboundPausedAt        *time.Time `json:"outboundPausedAt,omitempty"`
+	OutboundPausedUntil     *time.Time `json:"outboundPausedUntil,omitempty"`
+	OutboundPauseExtensions int        `json:"outboundPauseExtensions,omitempty"`
 }
 
 type FeatureFlag struct {
@@ -459,6 +465,7 @@ type TicketDetail struct {
 	DiagnosticReportCode string          `json:"diagnosticReportCode,omitempty"`
 	AbuseDecisionOutcome string          `json:"abuseDecisionOutcome,omitempty"`
 	AbuseDecidedAt       *time.Time      `json:"abuseDecidedAt,omitempty"`
+	AbuseReleasedAt      *time.Time      `json:"abuseReleasedAt,omitempty"`
 	LinkedDevices        []Device        `json:"linkedDevices,omitempty"`
 	Messages             []TicketMessage `json:"messages"`
 	Notes                []TicketNote    `json:"notes"`

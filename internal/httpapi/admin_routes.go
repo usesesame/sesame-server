@@ -26,9 +26,10 @@ var pricePattern = regexp.MustCompile(`^\d{1,6}(\.\d{1,2})?$`)
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 type suspendUserRequest struct {
-	Reason  string `json:"reason"`
-	Source  string `json:"source,omitempty"`
-	Details string `json:"details,omitempty"`
+	Reason  string     `json:"reason"`
+	Source  string     `json:"source,omitempty"`
+	Details string     `json:"details,omitempty"`
+	EndsAt  *time.Time `json:"endsAt,omitempty"`
 }
 
 type warnUserRequest struct {
@@ -188,13 +189,13 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				if !decodeAdminJSON(response, request, &input) {
 					return
 				}
-				if !suspendReasons[input.Reason] {
+				if !adminstore.SuspendReasons[input.Reason] {
 					writeError(response, http.StatusBadRequest, "invalid_suspend_reason", "Choose a reason from the list.")
 					return
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "account_suspend", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, adminstore.MeasureSuspension, input)
 				if !okNotice {
 					return
 				}
@@ -221,7 +222,7 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 				}
 				reason = input.Reason
 				var okNotice bool
-				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, "mail_outbound_pause", reason, input.Source, input.Details)
+				notice, okNotice = a.buildRestrictionNotice(response, request, accountID, adminstore.MeasureMailPause, input)
 				if !okNotice {
 					return
 				}
@@ -285,21 +286,35 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 	}
 }
 
-var suspendReasons = map[string]bool{"abuse": true, "account_takeover": true, "payment_fraud": true, "legal_order": true, "person_asked": true}
-
-func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID, measure, reason, rawSource, rawDetails string) (adminstore.RestrictionNotice, bool) {
-	source := strings.TrimSpace(rawSource)
+func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID string, measure adminstore.Measure, input suspendUserRequest) (adminstore.RestrictionNotice, bool) {
+	reason := input.Reason
+	source := strings.TrimSpace(input.Source)
 	if !statementSources[source] {
 		writeError(response, http.StatusBadRequest, "invalid_statement_source", "Choose whether this decision came from a notice or from Sesame's own review.")
 		return adminstore.RestrictionNotice{}, false
 	}
-	details := strings.TrimSpace(rawDetails)
+	details := strings.TrimSpace(input.Details)
 	if utf8.RuneCountInString(details) > statementDetailsMax || strings.ContainsRune(details, '\x00') {
 		writeError(response, http.StatusBadRequest, "invalid_statement_details", "Facts for the statement of reasons must be 1,500 characters or fewer.")
 		return adminstore.RestrictionNotice{}, false
 	}
 	if details != "" && containsSecretShapedText(details) {
 		writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this statement of reasons.")
+		return adminstore.RestrictionNotice{}, false
+	}
+	if reason == adminstore.ReasonWithheld {
+		if source != "" || details != "" {
+			writeError(response, http.StatusBadRequest, "invalid_statement_details", "A withheld reason takes no source and no facts.")
+			return adminstore.RestrictionNotice{}, false
+		}
+		var until time.Time
+		if input.EndsAt != nil {
+			until = *input.EndsAt
+		}
+		return a.withheldNotice(response, request, accountID, measure, until)
+	}
+	if input.EndsAt != nil {
+		writeError(response, http.StatusBadRequest, "invalid_restriction_end", "Only a restriction whose reason is withheld takes an end.")
 		return adminstore.RestrictionNotice{}, false
 	}
 	if source == "" {
@@ -311,18 +326,16 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 	notice := adminstore.RestrictionNotice{
 		Source:     source,
 		HasDetails: details != "",
+		StoredOnly: a.config.EmailSender == nil,
 	}
-	if reason == "legal_order" || a.config.EmailSender == nil {
-		return notice, true
-	}
-	sender, transactional := a.config.EmailSender.(TransactionalEmailSender)
+	sender, transactional := a.restrictionSender()
 	if !transactional {
 		writeError(response, http.StatusServiceUnavailable, "email_unavailable", "Email is not configured.")
 		return adminstore.RestrictionNotice{}, false
 	}
 	notice.Send = func(tx *sql.Tx, email string) error {
 		message := noticeFor(accountID, statementOfReasonsEmail(email, measure, reason, source, details, a.config.WebBaseURL))
-		if measure == "account_suspend" {
+		if measure == adminstore.MeasureSuspension {
 			message.SuspensionReason = reason
 		}
 		return sender.SendAccountEmailTx(request.Context(), tx, message)
@@ -778,12 +791,19 @@ func csvSafe(value string) string {
 }
 
 func (a *api) adminSystemHealth(response http.ResponseWriter, request *http.Request) {
-	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionSystemRead); !ok {
+	actor, ok := a.requireAdminPermission(response, request, adminstore.PermissionSystemRead)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 	defer cancel()
-	writeJSON(response, http.StatusOK, a.config.OperationalSnapshot.Snapshot(ctx))
+	snapshot := a.config.OperationalSnapshot.Snapshot(ctx)
+	if snapshot.Mail != nil {
+		report := *snapshot.Mail
+		report.RetryAvailable = a.retryAvailable(actor, &report)
+		snapshot.Mail = &report
+	}
+	writeJSON(response, http.StatusOK, snapshot)
 }
 
 func (a *api) adminSystemConfig(response http.ResponseWriter, request *http.Request) {
@@ -1103,6 +1123,23 @@ func (a *api) adminSupportTicketRoute(response http.ResponseWriter, request *htt
 		}
 		a.enrichSupportDelivery(request.Context(), &ticket)
 		writeJSON(response, http.StatusOK, map[string]any{"ticket": ticket, "emailSent": emailSent})
+		return
+	}
+
+	if action == "release" {
+		actor, ok := a.requireAdminStepUp(response, request, adminstore.PermissionSupportManage)
+		if !ok {
+			return
+		}
+		if err := a.config.Admin.ReleaseReferredReport(request.Context(), actor, ticketID, a.adminIPHash(request)); err != nil {
+			if errors.Is(err, adminstore.ErrReportNotHeld) {
+				writeError(response, http.StatusConflict, "report_not_held", "This report isn't being held.")
+				return
+			}
+			adminStoreError(response, err)
+			return
+		}
+		response.WriteHeader(http.StatusNoContent)
 		return
 	}
 

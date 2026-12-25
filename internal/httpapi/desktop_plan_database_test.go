@@ -13,6 +13,7 @@ import (
 )
 
 type desktopAccountAnswer struct {
+	Billing  *bool           `json:"billing"`
 	Email    string          `json:"email"`
 	Username *string         `json:"username"`
 	Sync     desktopSyncPlan `json:"sync"`
@@ -395,4 +396,21 @@ func TestTheDesktopAccountAnswerNamesAUsernameAccountAndOnlyItsConfirmedEmail(t 
 	if answer.Username == nil || *answer.Username != "desktop-named" || answer.Email != named.id+"@example.invalid" {
 		t.Fatalf("a username account with a confirmed email read username %v and email %q", answer.Username, answer.Email)
 	}
+}
+
+func TestADesktopReadsWhetherBillingIsOn(t *testing.T) {
+	t.Run("on", func(t *testing.T) {
+		env := newBillingEnv(t)
+		account := env.newAccount("desktop-billing-on", true)
+		if answer := env.desktopAccountOf(account.token); answer.Billing == nil || !*answer.Billing {
+			t.Fatalf("billing with payments on = %v, want true", answer.Billing)
+		}
+	})
+	t.Run("off", func(t *testing.T) {
+		env := newSyncHostEnv(t, func(config *Config) { config.DeploymentProfile = DeploymentProfileProject })
+		account := env.newAccount("desktop-billing-off", true)
+		if answer := env.desktopAccountOf(account.token); answer.Billing == nil || *answer.Billing {
+			t.Fatalf("billing with payments off = %v, want false", answer.Billing)
+		}
+	})
 }

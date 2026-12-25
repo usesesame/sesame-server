@@ -906,6 +906,14 @@ func TestOIDCSelfHostedSQLiteCustomIssuerConcurrencyAndPurge(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("self-host token exchange failed: %d", st)
 	}
+	for session, want := range map[string]bool{"selfhost-sess-1": true, "selfhost-sess-9": false} {
+		if opened, err := backend.SessionHasOpenedClient(context.Background(), session, "sesame-mail"); err != nil || opened != want {
+			t.Fatalf("session %s opened = %v, %v", session, opened, err)
+		}
+	}
+	if opened, err := backend.SessionHasOpenedClient(context.Background(), "selfhost-sess-1", "sesame-other"); err != nil || opened {
+		t.Fatalf("another client opened = %v, %v", opened, err)
+	}
 	verified, err := provider.VerifyAccessToken(context.Background(), tok.AccessToken, "sesame-mail")
 	if err != nil {
 		t.Fatalf("verify self-host token: %v", err)

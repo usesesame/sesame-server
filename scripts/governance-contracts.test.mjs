@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { listPackages, raceParts, racePartArguments } from './race-part.mjs'
 import { jobEnvironment, steps as verifySteps } from './verify.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -203,7 +205,20 @@ test('the security policy tells a reporter where to send a vulnerability', () =>
 
 const verifiedJobs = ['server', 'account', 'admin', 'selfhost']
 
+const serverParts = [...jobBlock(read('.github', 'workflows', 'ci.yml'), 'server-part').matchAll(/^ {10}- part: (\S+)\n {12}command: (.+)$/gm)].map(([, part, command]) => ({ part, commands: command.split(' && ') }))
+const racePartCommand = 'npm run test:race:part -- '
+
+function serverSteps() {
+  const commands = serverParts.flatMap(({ commands }) => commands)
+  const firstRacePart = commands.findIndex((command) => command.startsWith(racePartCommand))
+  return commands
+    .map((command, index) => (index === firstRacePart ? 'npm run test:race' : command))
+    .filter((command) => !command.startsWith(racePartCommand))
+    .map((command) => ({ job: 'server', directory: '.', command }))
+}
+
 function workflowRunSteps(job) {
+  if (job === 'server') return serverSteps()
   const block = jobBlock(read('.github', 'workflows', 'ci.yml'), job)
   const jobDirectory = block.match(/^ {4}defaults:\n {6}run:\n {8}working-directory: (.+)$/m)?.[1].trim() ?? '.'
   return block
@@ -251,23 +266,76 @@ test('the server job leaves the plain Go test run to the race run', () => {
   assert.equal(scripts['test:race'], scripts.test.replace('test -p 1 ./...', 'test -race -p 1 ./...'), 'the race run must cover the same packages and flags as the plain run')
   assert.equal(scripts.test, 'node ./scripts/run-go.mjs test -p 1 ./...', 'the packages share one test database, so they must run one at a time')
   assert.equal(scripts.ci, 'npm run ci:checks && npm run test && npm run test:fuzz', 'the local command keeps the plain run')
-  const commands = workflowRunSteps('server').map((step) => step.command)
-  assert.deepEqual(commands, ['npm run ci:checks', 'npm run test:fuzz', 'npm run test:race', 'npm run hosted:smoke', 'npm run hosted:upgrade', 'npm run vuln:check'])
+  assert.deepEqual(serverParts, [
+    { part: 'checks', commands: ['npm run ci:checks', 'npm run vuln:check'] },
+    { part: 'fuzz', commands: ['npm run test:fuzz'] },
+    ...raceParts.map((part) => ({ part: `race-${part}`, commands: [`${racePartCommand}${part}`] })),
+    { part: 'hosted', commands: ['npm run hosted:smoke', 'npm run hosted:upgrade'] },
+  ])
   assert.doesNotMatch(scripts['ci:checks'], /npm run test(?![:\w])/, 'ci:checks must not run the plain Go tests')
 })
 
-test('the hosted checks run after the Go tests, fetch the tags they need and cannot skip', () => {
+test('the required server check passes only when every server part passed', () => {
+  const workflow = read('.github', 'workflows', 'ci.yml')
+  const part = jobBlock(workflow, 'server-part')
+  assert.match(part, /\n {6}fail-fast: false\n/)
+  assert.match(part, /\n {6}- run: \$\{\{ matrix\.command \}\}\n/)
+  assert.match(part, /\n {4}services:\n {6}postgres:\n/, 'every part that uses the database needs its own')
+  assert.equal(part.match(/^ {10}- part: /gm).length, serverParts.length, 'every part must name one command line')
+  assert.doesNotMatch(part, /continue-on-error|^ {4}if:|^ {6}(?:- | {2})if:/m, 'no part may be skipped or allowed to fail')
+  const required = jobBlock(workflow, 'server').trimEnd()
+  assert.equal(required, [
+    '  server:',
+    '    needs: server-part',
+    '    if: always()',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 5',
+    '    steps:',
+    '      - run: test "$SERVER_PARTS" = success',
+    '        env:',
+    '          SERVER_PARTS: ${{ needs.server-part.result }}',
+  ].join('\n'))
+})
+
+test('the race parts together run every package once with the flags of the whole race run', () => {
+  const race = JSON.parse(read('package.json')).scripts['test:race']
+  const packages = listPackages()
+  const flags = race.split(' ').slice(1, -1)
+  const covered = raceParts.flatMap((part) => {
+    const words = racePartArguments(race, packages, part)
+    assert.deepEqual(words.slice(0, flags.length), flags)
+    return words.slice(flags.length)
+  })
+  assert.deepEqual([...covered].sort(), [...packages].sort())
+  assert.throws(() => racePartArguments(race, packages, 'missing'), /Name one race part/)
+  assert.throws(() => racePartArguments(race, packages, undefined), /Name one race part/)
+  assert.throws(() => racePartArguments(race, ['example.invalid/cmd/api'], 'httpapi'), /holds no packages/)
+  assert.throws(() => racePartArguments('node ./scripts/run-go.mjs test ./internal/httpapi', packages, 'other'), /must run node and end with/)
+})
+
+test('a race part ends with the exit status of the Go tests', { skip: process.platform === 'win32' }, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'sesame-race-part-'))
+  try {
+    writeFileSync(join(directory, 'go'), '#!/bin/sh\nif [ "$1" = list ]; then echo example.invalid/internal/httpapi; exit 0; fi\nexit "$STUB_GO_STATUS"\n', { mode: 0o755 })
+    for (const status of [0, 7]) {
+      const environment = { ...process.env, GOCACHE: join(directory, 'cache'), PATH: `${directory}${delimiter}${process.env.PATH}`, STUB_GO_STATUS: String(status) }
+      const result = spawnSync(process.execPath, [join(root, 'scripts', 'race-part.mjs'), 'httpapi'], { env: environment, encoding: 'utf8' })
+      assert.equal(result.status, status, result.stderr)
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('the hosted checks have their own database, fetch the tags they need and cannot skip', () => {
   const scripts = JSON.parse(read('package.json')).scripts
   assert.equal(scripts['hosted:smoke'], 'node ./scripts/hosted-smoke.mjs')
   assert.equal(scripts['hosted:upgrade'], 'node ./scripts/hosted-upgrade-check.mjs')
   assert.equal(scripts['hosted:contract'], 'node --test scripts/hosted-stack.test.mjs')
   assert.ok(scripts['ci:checks'].includes('npm run hosted:contract'), 'ci:checks must run the hosted helper tests')
-  assert.doesNotMatch(scripts['ci:checks'], /hosted:(smoke|upgrade)/, 'the hosted journeys need the database, so they run after the Go tests')
-  const server = jobBlock(read('.github', 'workflows', 'ci.yml'), 'server')
+  assert.doesNotMatch(scripts['ci:checks'], /hosted:(smoke|upgrade)/, 'the hosted journeys need the database, so they run as their own part')
+  const server = jobBlock(read('.github', 'workflows', 'ci.yml'), 'server-part')
   assert.match(server, /actions\/checkout@[0-9a-f]{40} # v[0-9.]+\n {8}with:\n {10}fetch-depth: 0\n/, 'the upgrade check needs every release tag in the checkout')
-  const commands = workflowRunSteps('server').map((step) => step.command)
-  assert.ok(commands.indexOf('npm run test:race') < commands.indexOf('npm run hosted:smoke'), 'the hosted journey must run after the Go tests')
-  assert.equal(commands.indexOf('npm run hosted:smoke') + 1, commands.indexOf('npm run hosted:upgrade'))
   const environment = { ...process.env }
   delete environment.SESAME_TEST_DATABASE_URL
   for (const script of ['hosted-smoke.mjs', 'hosted-upgrade-check.mjs']) {
