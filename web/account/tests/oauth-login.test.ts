@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { describeOIDCScope, formatOIDCClientName, isValidOIDCRequestId, parseSafeOAuthNext } from '../src/lib/oidc'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describeOIDCScope, formatOIDCClientName, getOIDCRequest, isValidOIDCRequestId, parseSafeOAuthNext } from '../src/lib/oidc'
 
 describe('OIDC account login helpers', () => {
   it('accepts only exact /oauth/login?id=<safe> next targets', () => {
@@ -20,5 +20,18 @@ describe('OIDC account login helpers', () => {
     expect(formatOIDCClientName('sesame-mail')).toBe('Sesame Mail')
     expect(describeOIDCScope('openid')).toContain('identity')
     expect(describeOIDCScope('profile')).toBe('Read your Sesame username')
+  })
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+    ['true', false],
+  ])('skips the confirm press only when the server says so: %s', async (skipConfirm, expected) => {
+    const body = { requestId: 'req-1', clientId: 'sesame-mail', scopes: ['openid'], ...(skipConfirm === undefined ? {} : { skipConfirm }) }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    expect((await getOIDCRequest('req-1')).skipConfirm).toBe(expected)
   })
 })

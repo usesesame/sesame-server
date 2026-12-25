@@ -4,8 +4,11 @@ const usage = `Usage: sesame-server [command] [arguments]
 
 Commands:
   serve                 Run the server. This is the default.
-  install --profile local|caddy|tailscale --version <tag> --dir <path> [--host <name>] [--json]
+  install --profile local|caddy|tailscale --version <tag> --dir <path> [--host <name>] [--mail-domain <domain> [--mail-smtp-loopback] [--mail-auto-restart]] [--json]
                         Generate Compose files and a plan in a new private directory. Caddy and Tailscale need --host. Nothing is started.
+                        With Caddy, --mail-domain adds the local Mail services.
+                        Add --mail-smtp-loopback to receive from apps on this computer at 127.0.0.1:2525.
+                        Add --mail-auto-restart to restart Mail services after an exit or Docker restart.
   backup [--stdout] [path]
                         Write a backup of the database and secrets. With --stdout, write the archive to standard output.
   restore <file|->      Restore a backup into the data directory. Use - to read it from standard input.

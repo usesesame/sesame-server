@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,10 @@ func startMailDir(ctx context.Context, getenv func(string) string, db *sql.DB, n
 }
 
 func mailDirFromEnvironment(getenv func(string) string, db *sql.DB, claims *names.Claims) (*maildir.Service, string, string, error) {
+	limits, err := mailSendingLimits(getenv)
+	if err != nil {
+		return nil, "", "", err
+	}
 	primaryDomain := strings.TrimSpace(getenv("SESAME_MAIL_PRIMARY_DOMAIN"))
 	internalSecret := strings.TrimSpace(getenv("SESAME_MAIL_INTERNAL_SECRET"))
 	mailOriginRaw := strings.TrimSpace(getenv("SESAME_MAIL_ORIGIN"))
@@ -81,6 +86,7 @@ func mailDirFromEnvironment(getenv func(string) string, db *sql.DB, claims *name
 		mailOrigin = parsed
 	}
 	svc, err := maildir.New(db, maildir.Config{
+		SendingLimits:           limits,
 		PrimaryDomain:           primaryDomain,
 		AllowedDomains:          allowedDomains,
 		OIDCClientID:            strings.TrimSpace(getenv("SESAME_MAIL_OIDC_CLIENT_ID")),
@@ -104,4 +110,27 @@ func parseMailOrigin(raw string) (string, error) {
 		return "", errors.New("SESAME_MAIL_ORIGIN must use HTTPS (HTTP is allowed only for loopback development)")
 	}
 	return strings.TrimSuffix(parsed.String(), "/"), nil
+}
+
+func mailSendingLimits(getenv func(string) string) (maildir.SendingLimits, error) {
+	limits := maildir.DefaultSendingLimits()
+	for name, pair := range map[string]*maildir.RecipientLimits{
+		"SESAME_MAIL_NEW_FREE_LIMITS":         &limits.NewFree,
+		"SESAME_MAIL_ESTABLISHED_FREE_LIMITS": &limits.EstablishedFree,
+		"SESAME_MAIL_NEW_PLUS_LIMITS":         &limits.NewPlus,
+		"SESAME_MAIL_ESTABLISHED_PLUS_LIMITS": &limits.EstablishedPlus,
+	} {
+		raw := getenv(name)
+		if raw == "" {
+			continue
+		}
+		h, d, _ := strings.Cut(raw, ",")
+		hour, errHour := strconv.ParseUint(h, 10, 31)
+		day, errDay := strconv.ParseUint(d, 10, 31)
+		if errHour != nil || errDay != nil || hour == 0 || day < hour {
+			return limits, fmt.Errorf("%s must contain positive hourly,daily recipient counts in ascending order", name)
+		}
+		*pair = maildir.RecipientLimits{Hour: int64(hour), Day: int64(day)}
+	}
+	return limits, nil
 }

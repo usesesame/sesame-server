@@ -16,19 +16,12 @@ import (
 )
 
 const (
-	complaintPauseThreshold    int64 = 2
-	hardBounceAbsoluteCeiling  int64 = 5
-	hardBounceRatioMinSent     int64 = 10
-	hardBounceRatioPercent     int64 = 5
-	rampNewAccountMaxAge             = 7 * 24 * time.Hour
-	rampGrowingAccountMaxAge         = 30 * 24 * time.Hour
-	rampNewHourlyLimit         int64 = 20
-	rampNewDailyLimit          int64 = 50
-	rampGrowingHourlyLimit     int64 = 50
-	rampGrowingDailyLimit      int64 = 200
-	rampEstablishedHourlyLimit int64 = 100
-	rampEstablishedDailyLimit  int64 = 500
-	outboundFeedbackWindow           = 24 * time.Hour
+	complaintPauseThreshold   int64 = 2
+	hardBounceAbsoluteCeiling int64 = 5
+	hardBounceRatioMinSent    int64 = 10
+	hardBounceRatioPercent    int64 = 5
+	outboundFeedbackWindow          = 24 * time.Hour
+	suspensionRetryWindow           = 48 * time.Hour
 )
 
 func (s *Service) LookupDirectoryBySubject(ctx context.Context, subjectOrAddress string) (DirectoryRecord, error) {
@@ -120,6 +113,9 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	if err != nil {
 		return DirectoryRecord{}, err
 	}
+	if state.RecentlySuspended && state.Ready {
+		return DirectoryRecord{}, ErrRecentlySuspended
+	}
 	if state.Suspended {
 		return DirectoryRecord{}, ErrAccountSuspended
 	}
@@ -127,19 +123,19 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 		return DirectoryRecord{}, ErrEmailUnverified
 	}
 	var rec DirectoryRecord
-	var fp, armor, pausedReason sql.NullString
+	var fp, armor sql.NullString
 	var pgpExpires sql.NullTime
 	err = s.db.QueryRowContext(ctx, `
 		SELECT
 			id, oidc_sub, primary_address, mail_shard,
 			used_bytes, pgp_fingerprint, pgp_public_key_armor, pgp_expires_at,
-			outbound_enabled, outbound_paused_reason
+			outbound_enabled
 		FROM sesame_mail_mailboxes
 		WHERE account_id = $1
 	`, accountID).Scan(
 		&rec.MailboxID, &rec.Subject, &rec.PrimaryAddress, &rec.MailShard,
 		&rec.UsedBytes, &fp, &armor, &pgpExpires,
-		&rec.OutboundEnabled, &pausedReason,
+		&rec.OutboundEnabled,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirectoryRecord{}, ErrNotFound
@@ -150,9 +146,6 @@ func (s *Service) loadDirectoryRecordByAccountID(ctx context.Context, accountID 
 	rec.Active = true
 	rec.PlanTier = planTierString(state.PaidMail)
 	rec.QuotaBytes = s.quotaForPlan(state.PaidMail)
-	if pausedReason.Valid {
-		rec.OutboundPausedReason = pausedReason.String
-	}
 	if fp.Valid && armor.Valid && (!pgpExpires.Valid || pgpExpires.Time.After(now)) {
 		rec.PGPFingerprint = fp.String
 		rec.PGPPublicKeyArmor = armor.String
@@ -264,6 +257,7 @@ type recipientMailState struct {
 	MailboxID       string
 	AccountID       string
 	Suspended       bool
+	SuspendedLately bool
 	Ready           bool
 	PaidMail        bool
 	HasPGPKey       bool
@@ -276,14 +270,14 @@ type recipientMailState struct {
 
 func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, address string, now time.Time) (recipientMailState, bool, error) {
 	var st recipientMailState
-	var pgpExpires sql.NullTime
+	var pgpExpires, suspendedAt sql.NullTime
 	var aliasDomain string
 	err := q.QueryRowContext(ctx, `
 		SELECT
 			mb.id,
 			mb.account_id,
 			al.domain,
-			a.suspended_at IS NOT NULL,
+			a.suspended_at,
 			a.ready,
 			EXISTS (
 				SELECT 1 FROM sesame_licences l
@@ -305,7 +299,7 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 		WHERE lower(al.address) = $1 AND al.active = TRUE
 		LIMIT 1
 	`, address, accounts.MailProduct, now).Scan(
-		&st.MailboxID, &st.AccountID, &aliasDomain, &st.Suspended, &st.Ready, &st.PaidMail,
+		&st.MailboxID, &st.AccountID, &aliasDomain, &suspendedAt, &st.Ready, &st.PaidMail,
 		&st.HasPGPKey, &pgpExpires, &st.UsedBytes, &st.OutboundEnabled, &st.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -314,6 +308,8 @@ func (s *Service) lookupRecipientState(ctx context.Context, q queryRower, addres
 	if err != nil {
 		return recipientMailState{}, false, fmt.Errorf("lookup recipient mail state: %w", err)
 	}
+	st.Suspended = suspendedAt.Valid
+	st.SuspendedLately = recentlySuspended(suspendedAt, now)
 	if !s.isSystemDomain(aliasDomain) {
 		var verified bool
 		if err := q.QueryRowContext(ctx, `
@@ -450,8 +446,8 @@ func (s *Service) evaluateInboundDelivery(ctx context.Context, stage string, rec
 		if err != nil {
 			return MTAHookResponse{}, err
 		}
-		if !found || st.Suspended || !st.Ready {
-			return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+		if resp, blocked := checkRecipientAvailable(st, found); blocked {
+			return resp, nil
 		}
 		if resp, blocked := s.checkRecipientEncryptionAndQuota(st, stage, msgSize, now); blocked {
 			return resp, nil
@@ -510,8 +506,8 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 			return MTAHookResponse{}, err
 		}
 		if isLocal {
-			if localRec.Suspended || !localRec.Ready {
-				return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), nil
+			if resp, blocked := checkRecipientAvailable(localRec, true); blocked {
+				return resp, nil
 			}
 			if resp, blocked := s.checkRecipientEncryptionAndQuota(localRec, stage, msgSize, now); blocked {
 				return resp, nil
@@ -534,9 +530,6 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 	if externalCount == 0 {
 		return acceptHook(), nil
 	}
-	if !sender.PaidMail {
-		return rejectHook(550, "5.7.1", "External outbound mail requires a paid Sesame Mail plan"), nil
-	}
 	if stage != "DATA" {
 		return acceptHook(), nil
 	}
@@ -544,7 +537,7 @@ func (s *Service) evaluateAuthenticatedSubmission(ctx context.Context, stage, sa
 		return rejectHook(550, "5.7.1", "Recipient count exceeds limit"), nil
 	}
 
-	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount, now)
+	return s.recordAndEnforceOutboundBurst(ctx, sender, externalCount)
 }
 
 func (s *Service) checkSenderAddressOwned(ctx context.Context, mailboxID, address, label string) (MTAHookResponse, bool, error) {
@@ -608,6 +601,20 @@ func headerSenderAddresses(message *MTAHookMessage) ([]string, string) {
 	return addresses, ""
 }
 
+func recentlySuspended(suspendedAt sql.NullTime, now time.Time) bool {
+	return suspendedAt.Valid && now.Sub(suspendedAt.Time) < suspensionRetryWindow
+}
+
+func checkRecipientAvailable(rec recipientMailState, found bool) (MTAHookResponse, bool) {
+	if found && rec.Ready && rec.SuspendedLately {
+		return tempFailHook(451, "4.2.1", "Recipient mailbox unavailable, try again later"), true
+	}
+	if !found || rec.Suspended || !rec.Ready {
+		return rejectHook(550, "5.1.1", "Recipient mailbox unavailable"), true
+	}
+	return MTAHookResponse{}, false
+}
+
 func (s *Service) checkRecipientEncryptionAndQuota(rec recipientMailState, stage string, msgSize int64, now time.Time) (MTAHookResponse, bool) {
 	keyValid := rec.HasPGPKey && (rec.PGPExpiresAt == nil || rec.PGPExpiresAt.After(now))
 	if !keyValid {
@@ -634,22 +641,24 @@ func isOverQuota(usedBytes, quotaBytes, deltaBytes int64) bool {
 	return deltaBytes > quotaBytes-usedBytes
 }
 
-func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender recipientMailState, externalCount int, now time.Time) (MTAHookResponse, error) {
+func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender recipientMailState, externalCount int) (MTAHookResponse, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("begin outbound burst check: %w", err)
 	}
 	defer tx.Rollback()
 
+	if err := lockMailboxOwnerTx(ctx, tx, sender.MailboxID); err != nil {
+		return MTAHookResponse{}, err
+	}
 	var outboundEnabled bool
-	var createdAt time.Time
 	var resumedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT outbound_enabled, created_at, outbound_resumed_at
+		SELECT outbound_enabled, outbound_resumed_at
 		FROM sesame_mail_mailboxes
 		WHERE id = $1
 		FOR UPDATE
-	`, sender.MailboxID).Scan(&outboundEnabled, &createdAt, &resumedAt)
+	`, sender.MailboxID).Scan(&outboundEnabled, &resumedAt)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("lock mailbox for outbound check: %w", err)
 	}
@@ -657,32 +666,47 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
 	}
 
+	now := s.now()
+	account, err := s.loadAccountState(ctx, tx, sender.AccountID, now)
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if account.Suspended || !account.Ready {
+		return rejectHook(550, "5.7.1", "Sender account is not eligible to submit mail"), nil
+	}
+	if !account.EmailVerified {
+		return rejectHook(550, "5.7.1", "Verify your email address in Account before sending outside Sesame."), nil
+	}
+	established := now.Sub(account.CreatedAt) >= establishedAge && (!resumedAt.Valid || now.Sub(resumedAt.Time) >= establishedAge)
+	limits := s.cfg.SendingLimits.forAccount(account.PaidMail, established)
 	var sentHour, sentDay int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $2), 0)::BIGINT,
-			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $3), 0)::BIGINT
+			COALESCE(SUM(recipient_count), 0)::BIGINT
 		FROM sesame_mail_outbound_events
-		WHERE mailbox_id = $1 AND event_type = 'sent'
-	`, sender.MailboxID, windowStart(now, time.Hour, resumedAt), windowStart(now, 24*time.Hour, resumedAt)).Scan(&sentHour, &sentDay); err != nil {
+		WHERE mailbox_id = $1 AND event_type = 'sent' AND occurred_at > $3
+	`, sender.MailboxID, now.Add(-time.Hour), now.Add(-24*time.Hour)).Scan(&sentHour, &sentDay); err != nil {
 		return MTAHookResponse{}, fmt.Errorf("sum outbound recipients: %w", err)
 	}
 
-	hourlyLimit, dailyLimit := rampLimitsForAge(now.Sub(createdAt))
 	delta := int64(externalCount)
-	exceededHour := sentHour >= hourlyLimit || delta > hourlyLimit-sentHour
-	exceededDay := sentDay >= dailyLimit || delta > dailyLimit-sentDay
-
-	if exceededHour || exceededDay {
+	if delta > limits.Hour {
 		reason := "burst_rate_exceeded"
-		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", hourlyLimit, dailyLimit)
-		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after crossing hourly or daily ramp limit", limit, now); err != nil {
+		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", limits.Hour, limits.Day)
+		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after a large recipient burst", limit, now); err != nil {
 			return MTAHookResponse{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return MTAHookResponse{}, fmt.Errorf("commit outbound burst pause: %w", err)
 		}
-		return rejectHook(550, "5.7.1", "Outbound sending paused due to rate limit"), nil
+		return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. This message exceeds the limit of %d external recipients in 60 minutes. Contact Support for review.", limits.Hour)), nil
+	}
+	if delta > limits.Day-sentDay {
+		return recipientLimitResponse(limits.Day, "24 hours"), nil
+	}
+	if delta > limits.Hour-sentHour {
+		return recipientLimitResponse(limits.Hour, "60 minutes"), nil
 	}
 
 	eventID, err := randomID("ev")
@@ -699,17 +723,6 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 		return MTAHookResponse{}, fmt.Errorf("commit outbound sent event: %w", err)
 	}
 	return acceptHook(), nil
-}
-
-func rampLimitsForAge(age time.Duration) (int64, int64) {
-	switch {
-	case age < rampNewAccountMaxAge:
-		return rampNewHourlyLimit, rampNewDailyLimit
-	case age < rampGrowingAccountMaxAge:
-		return rampGrowingHourlyLimit, rampGrowingDailyLimit
-	default:
-		return rampEstablishedHourlyLimit, rampEstablishedDailyLimit
-	}
 }
 
 func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeedback) (FeedbackResult, error) {
@@ -734,6 +747,9 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, input DeliveryFeed
 		return FeedbackResult{}, err
 	}
 
+	if err := lockMailboxOwnerTx(ctx, tx, mailboxID); err != nil {
+		return FeedbackResult{}, err
+	}
 	var currentlyEnabled bool
 	var existingReason sql.NullString
 	var resumedAt sql.NullTime
@@ -860,6 +876,17 @@ func (s *Service) resolveMailboxIDTx(ctx context.Context, tx *sql.Tx, mailboxID,
 		return found, err
 	}
 	return "", ErrInvalidInput
+}
+
+func lockMailboxOwnerTx(ctx context.Context, tx *sql.Tx, mailboxID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		SELECT id FROM sesame_accounts
+		WHERE id = (SELECT account_id FROM sesame_mail_mailboxes WHERE id = $1)
+		FOR KEY SHARE
+	`, mailboxID); err != nil {
+		return fmt.Errorf("lock account of mailbox: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailboxID, severity, code, message, limit string, now time.Time) error {

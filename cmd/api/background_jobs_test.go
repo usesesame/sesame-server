@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,12 @@ func TestEveryBackgroundJobInMainGoesThroughTheSwitch(t *testing.T) {
 	source := readMainSource(t)
 	if !strings.Contains(source, `backgroundJobsEnabled(os.Getenv("SESAME_BACKGROUND_JOBS"))`) || !strings.Contains(source, "startBackgroundJobs(ctx, &backgroundJobs, backgroundJobsOn, jobs)") {
 		t.Fatal("main does not read the switch or does not start its jobs through it")
+	}
+}
+
+func TestAServerWithoutBackgroundJobsSaysItLiftsNothing(t *testing.T) {
+	if !regexp.MustCompile(`LiftsEndedRestrictions:\s+backgroundJobsOn,`).MatchString(readMainSource(t)) {
+		t.Fatal("main does not tell the API whether ended restrictions are lifted")
 	}
 }
 

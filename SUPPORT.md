@@ -194,7 +194,10 @@ This file records the current boundary and the remaining release work.
   same 30-day reopen window. The requester sees the automatic close in the
   portal. Deleting an account deletes the requests it opened, and when its
   email address was verified, also the requests sent from that address while
-  signed out.
+  signed out. Neither removes an abuse report referred to the authorities until
+  staff release it. A released report is deleted 90 days after closing or
+  release, whichever is later, or at once if its reporter deletes their account
+  after the release.
 
 ## Delivery status
 

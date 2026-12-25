@@ -10,6 +10,8 @@ import (
 	"usesesame.app/backend/internal/httpapi"
 )
 
+var errClaimSkipped = errors.New("outbox claim is no longer current")
+
 type Worker struct {
 	outbox       Outbox
 	sender       httpapi.EmailSender
@@ -86,11 +88,14 @@ func (w *Worker) deliverBatch(ctx context.Context) bool {
 			return false
 		}
 		if err := w.deliver(ctx, sender, item); err != nil {
+			if errors.Is(err, errClaimSkipped) {
+				continue
+			}
 			if ctx.Err() != nil {
 				return false
 			}
 			slog.Warn("email outbox delivery failed", "id", item.ID, "kind", item.Kind, "error", err)
-			if markErr := w.outbox.MarkFailed(ctx, item.ID, err); markErr != nil {
+			if markErr := w.outbox.MarkFailed(ctx, item, err); markErr != nil {
 				slog.Warn("email outbox mark-failed failed", "id", item.ID, "error", markErr)
 			}
 			continue
@@ -98,7 +103,7 @@ func (w *Worker) deliverBatch(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if markErr := w.outbox.MarkDelivered(ctx, item.ID); markErr != nil {
+		if markErr := w.outbox.MarkDelivered(ctx, item); markErr != nil {
 			slog.Warn("email outbox mark-delivered failed", "id", item.ID, "error", markErr)
 		}
 	}
@@ -112,9 +117,32 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 	if w.sealer == nil {
 		return errors.New("no action URL encryption configured")
 	}
-	actionURL, err := w.sealer.Open(item.Kind, item.To, item.SealedActionURL)
+	if !item.LeaseUntil.IsZero() && !time.Now().Before(item.LeaseUntil) {
+		return errClaimSkipped
+	}
+	purpose := item.Kind
+	if item.Kind == "contact-code" {
+		purpose = contactBodyPurpose(item.ID)
+	}
+	actionURL, err := w.sealer.Open(purpose, item.To, item.SealedActionURL)
 	if err != nil {
 		return fmt.Errorf("open action URL: %w", err)
+	}
+	var recovery RecoveryState
+	if item.Kind == "contact-code" || item.Kind == "recover-password" {
+		if actionURL == "" {
+			return errors.New("missing recovery payload")
+		}
+		if item.Kind == "contact-code" {
+			item.Body, actionURL = actionURL, ""
+		}
+		recovery, err = w.outbox.RecoveryPending(ctx, item, actionURL)
+		if err != nil {
+			return err
+		}
+		if !recovery.Pending {
+			return errClaimSkipped
+		}
 	}
 	message := httpapi.AccountEmail{
 		Kind:      item.Kind,
@@ -124,7 +152,16 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 		Subject:   item.Subject,
 		Body:      item.Body,
 	}
-	return sender.SendAccountEmail(ctx, message)
+	if recovery.Suspended {
+		if message, err = httpapi.SuspendedRecoveryEmail(message, recovery.Statement); err != nil {
+			return err
+		}
+	}
+	err = sender.SendAccountEmail(ctx, message)
+	if err != nil && (item.Kind == "contact-code" || item.Kind == "recover-password") {
+		return errors.New("recovery email delivery failed")
+	}
+	return err
 }
 
 // Synchronous helper for tests and graceful shutdown.

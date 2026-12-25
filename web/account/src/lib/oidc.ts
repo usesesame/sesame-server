@@ -7,6 +7,7 @@ export { isValidOIDCRequestId, parseSafeOAuthNext }
 export interface OIDCAuthRequest {
   requestId: string
   clientId: string
+  skipConfirm: boolean
   redirectUri: string
   scopes: string[]
   expiresAt: string
@@ -47,6 +48,7 @@ export async function getOIDCRequest(requestId: string): Promise<OIDCAuthRequest
   return {
     requestId: body.requestId,
     clientId: body.clientId,
+    skipConfirm: body.skipConfirm === true,
     redirectUri: typeof body.redirectUri === 'string' ? body.redirectUri : '',
     scopes: body.scopes.filter((item): item is string => typeof item === 'string'),
     expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',

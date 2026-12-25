@@ -67,7 +67,7 @@ func TestAutomaticPauseQueuesAnAutomatedStatementOfReasons(t *testing.T) {
 	}
 }
 
-func TestAdminReasonChangeFromLegalOrderSendsAStatement(t *testing.T) {
+func TestAdminReasonChangeSendsAFreshStatement(t *testing.T) {
 	queued := &lateQueuedEmail{}
 	env := newSyncHostEnv(t, func(config *Config) { config.EmailSender = queued })
 	queued.db = env.db
@@ -79,18 +79,18 @@ func TestAdminReasonChangeFromLegalOrderSendsAStatement(t *testing.T) {
 
 	for _, path := range []string{"/v1/admin/users/dsa-change/mail-outbound", "/v1/admin/users/dsa-change/suspend"} {
 		before := len(env.outboxRows(email))
-		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "legal_order"}); rec.Code != http.StatusNoContent {
-			t.Fatalf("%s legal_order = %d %s", path, rec.Code, rec.Body.String())
+		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "account_takeover"}); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s account_takeover = %d %s", path, rec.Code, rec.Body.String())
 		}
-		if got := len(env.outboxRows(email)); got != before {
-			t.Fatalf("%s legal_order queued %d emails", path, got-before)
+		if got := len(env.outboxRows(email)); got != before+1 {
+			t.Fatalf("%s account_takeover queued %d emails", path, got-before)
 		}
 		if rec := env.adminCall(support, time.Now().UTC(), http.MethodPost, path, map[string]any{"reason": "abuse"}); rec.Code != http.StatusNoContent {
 			t.Fatalf("%s abuse = %d %s", path, rec.Code, rec.Body.String())
 		}
 		sent := env.outboxRows(email)
-		if len(sent) != before+1 || !strings.HasPrefix(sent[len(sent)-1], "statement-of-reasons ") {
-			t.Fatalf("%s reason change from legal_order to abuse queued %v", path, sent)
+		if len(sent) != before+2 || !strings.HasPrefix(sent[len(sent)-1], "statement-of-reasons ") {
+			t.Fatalf("%s reason change from account_takeover to abuse queued %v", path, sent)
 		}
 	}
 }

@@ -70,6 +70,10 @@ func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]st
 	if inserted, _ := result.RowsAffected(); inserted == 0 {
 		return nil, ErrNotFound
 	}
+	return NoticeAddresses(ctx, tx, accountID)
+}
+
+func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT email FROM sesame_accounts
 		WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
@@ -115,8 +119,16 @@ func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]No
 }
 
 func (s *PostgresStore) LatestSuspensionStatement(ctx context.Context, accountID string) (Notice, bool, error) {
+	statement, err := SuspensionStatement(ctx, s.db, accountID)
+	if statement == nil {
+		return Notice{}, false, err
+	}
+	return *statement, true, nil
+}
+
+func SuspensionStatement(ctx context.Context, db *sql.DB, accountID string) (*Notice, error) {
 	var notice Notice
-	err := s.db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 		SELECT notice.id::text, notice.kind, notice.subject, notice.body, notice.created_at
 		FROM sesame_account_notices AS notice
 		JOIN sesame_accounts AS account ON account.id = notice.account_id
@@ -127,13 +139,13 @@ func (s *PostgresStore) LatestSuspensionStatement(ctx context.Context, accountID
 		LIMIT 1
 	`, accountID).Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Notice{}, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return Notice{}, false, err
+		return nil, err
 	}
 	notice.CreatedAt = notice.CreatedAt.UTC()
-	return notice, true, nil
+	return &notice, nil
 }
 
 func NewContactCode() (string, error) {
@@ -172,7 +184,7 @@ func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string
 		INSERT INTO sesame_contact_codes (account_id, email, code_hash, security_generation, attempts, expires_at)
 		VALUES ($1, $2, $3, $4, 0, $5)
 		ON CONFLICT (account_id) DO UPDATE
-		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash,
+		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash, delivery_id = EXCLUDED.delivery_id,
 			security_generation = EXCLUDED.security_generation, attempts = 0, expires_at = EXCLUDED.expires_at
 	`, accountID, email, codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
 		return err
@@ -340,7 +352,7 @@ func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, u
 	var user User
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, username, email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts
-		WHERE username = $1 AND email IS NOT NULL AND email_verified_at IS NOT NULL AND suspended_at IS NULL
+		WHERE username = $1 AND email IS NOT NULL AND email_verified_at IS NOT NULL
 		FOR NO KEY UPDATE
 	`, username).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	found := err == nil
@@ -351,7 +363,7 @@ func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, u
 	} else if err != nil {
 		return User{}, false, err
 	}
-	if err := replaceAccountTokenTx(ctx, tx, user.ID, TokenRecoverPassword, "", tokenHash, expiresAt); err != nil {
+	if err := replaceRecoveryTokenTx(ctx, tx, user.ID, found, tokenHash, expiresAt); err != nil {
 		return User{}, false, err
 	}
 	if err := tx.Commit(); err != nil {

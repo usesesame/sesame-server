@@ -1,11 +1,14 @@
 package install
 
 type Options struct {
-	Profile     string
-	Version     string
-	Host        string
-	Directory   string
-	ToolVersion string
+	Profile          string
+	Version          string
+	Host             string
+	MailDomain       string
+	MailSMTPLoopback bool
+	MailAutoRestart  bool
+	Directory        string
+	ToolVersion      string
 }
 
 type Plan struct {

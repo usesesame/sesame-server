@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+func readMailHealth(path string, now time.Time) *OperationalMail {
+	return Config{MailTestHealthFile: path, MailOrigin: "https://mail.example.test"}.readMailHealth(now)
+}
+
 func mailSample(t *testing.T, data string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "sample.json")
@@ -152,6 +156,38 @@ func TestMailHealthRemainingLifetime(t *testing.T) {
 			}
 		} else if got.Stale || wire.FreshForMS == nil || *wire.FreshForMS != 61000-age {
 			t.Fatalf("wrong lifetime at %d", age)
+		}
+	}
+}
+
+func TestMailHealthAccountStorage(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	read := func(value string, age time.Duration) string {
+		t.Helper()
+		file := mailSample(t, `{"accountStorage":`+value+","+exampleChecks+"}")
+		got := readMailHealth(file, now.Add(age))
+		body, err := json.Marshal(got)
+		if err != nil || strings.Contains(string(body), "private-marker") {
+			t.Fatal("unsafe storage summary")
+		}
+		if age == 0 && (got.UsedPercent == nil || *got.UsedPercent != 29 || got.Queued == nil) {
+			t.Fatal("storage suppressed disk or queue readings")
+		}
+		return string(body)
+	}
+	const measured = `{"usedBytes":2973,"quotaBytes":2147483648,"account":"private-marker"}`
+	if body := read(measured, 0); !strings.Contains(body, `"usedBytes":2973`) || !strings.Contains(body, `"quotaBytes":2147483648`) {
+		t.Error("missing totals")
+	}
+	if body := read(`{"usedBytes":0}`, 0); !strings.Contains(body, `"usedBytes":0`) || strings.Contains(body, "quotaBytes") {
+		t.Error("confused a measured zero with a missing quota")
+	}
+	if strings.Contains(read(measured, 61*time.Second), "accountStorage") {
+		t.Error("exposed stale storage")
+	}
+	for _, raw := range []string{`null`, `{}`, `"unknown"`, `{"quotaBytes":123}`, `{"usedBytes":1.5}`, `{"usedBytes":-1}`, `{"usedBytes":9007199254740992}`, `{"usedBytes":"0"}`, `{"usedBytes":1,"quotaBytes":0}`, `{"usedBytes":1,"quotaBytes":9007199254740992}`} {
+		if strings.Contains(read(raw, 0), "accountStorage") {
+			t.Errorf("accepted invalid reading %s", raw)
 		}
 	}
 }
