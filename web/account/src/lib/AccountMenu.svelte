@@ -303,6 +303,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .account-popover:not(.open) { display: none; }
     .account-popover, .account-trigger svg, .account-theme-options::before { transition: none; }
   }
 </style>

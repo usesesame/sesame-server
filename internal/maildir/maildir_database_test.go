@@ -384,6 +384,78 @@ func TestSuspensionBlocksEveryPathWithNoSelfReactivation(t *testing.T) {
 	}
 }
 
+func TestMailToASuspendedAccountIsRetriedForTwoDaysWhateverTheReason(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	ctx := context.Background()
+	for _, reason := range []string{"reason_withheld", "abuse"} {
+		clock := &fakeClock{now: time.Now().UTC()}
+		svc := newTestService(t, store, clock, newFakeDNS())
+		open := func(label string) maildir.Mailbox {
+			t.Helper()
+			accountID := seedAccount(t, store, label, true, false)
+			mb, _, err := openMailbox(t, svc, store, accountID, label+"-"+strings.ReplaceAll(reason, "_", "-"))
+			if err != nil {
+				t.Fatalf("activate %s: %v", label, err)
+			}
+			if _, err := svc.RegisterPublicKey(ctx, accountID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+				t.Fatalf("register key for %s: %v", label, err)
+			}
+			mb.AccountID = accountID
+			return mb
+		}
+		held, sender := open("held"), open("sender")
+		answers := func() (maildir.MTAHookResponse, maildir.MTAHookResponse, error) {
+			t.Helper()
+			to := []maildir.MTAHookAddress{{Address: held.PrimaryAddress}}
+			outside, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+				Context:  maildir.MTAHookContext{Stage: "RCPT"},
+				Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: "outside@partner.test"}, To: to},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			local, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
+				Context:  maildir.MTAHookContext{Stage: "RCPT", SASL: &maildir.MTAHookSASL{Login: sender.OIDCSub}},
+				Envelope: maildir.MTAHookEnvelope{From: &maildir.MTAHookAddress{Address: sender.PrimaryAddress}, To: to},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, lookup := svc.LookupDirectoryByRecipient(ctx, held.PrimaryAddress)
+			return outside, local, lookup
+		}
+		expect := func(when string, status int, recent bool) {
+			t.Helper()
+			outside, local, lookup := answers()
+			for from, answer := range map[string]maildir.MTAHookResponse{"outside": outside, "local": local} {
+				if answer.Action != "reject" || answer.Response == nil || answer.Response.Status != status {
+					t.Fatalf("%s, %s, from %s = %+v, want %d", reason, when, from, answer.Response, status)
+				}
+			}
+			if !errors.Is(lookup, maildir.ErrAccountSuspended) || errors.Is(lookup, maildir.ErrRecentlySuspended) != recent {
+				t.Fatalf("%s, %s, lookup = %v, want recent %v", reason, when, lookup, recent)
+			}
+		}
+		if outside, local, lookup := answers(); outside.Action != "accept" || local.Action != "accept" || lookup != nil {
+			t.Fatalf("before the suspension = %+v %+v %v", outside, local, lookup)
+		}
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = $2, suspended_reason = $3, suspended_until = $4 WHERE id = $1`, held.AccountID, clock.Now(), reason, clock.Now().Add(72*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		expect("at once", 451, true)
+		clock.Advance(48*time.Hour - time.Second)
+		expect("just before two days", 451, true)
+		clock.Advance(time.Second)
+		expect("after two days", 550, false)
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NULL, suspended_reason = NULL, suspended_until = NULL WHERE id = $1`, held.AccountID); err != nil {
+			t.Fatal(err)
+		}
+		if outside, local, lookup := answers(); outside.Action != "accept" || local.Action != "accept" || lookup != nil {
+			t.Fatalf("after the suspension = %+v %+v %v", outside, local, lookup)
+		}
+	}
+}
+
 func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
@@ -444,8 +516,8 @@ func TestInboundAndLocalToLocalPGPKeyAndExpiryGate(t *testing.T) {
 			To:   []maildir.MTAHookAddress{{Address: "outside@partner.test"}},
 		},
 	})
-	if err != nil || freeExt.Action != "reject" {
-		t.Fatalf("free external outbound got %+v err=%v, want reject", freeExt, err)
+	if err != nil || freeExt.Action != "accept" {
+		t.Fatalf("verified free external recipient got %+v err=%v, want accept", freeExt, err)
 	}
 
 	spoofResp, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
@@ -484,7 +556,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 
-	recipients := make([]maildir.MTAHookAddress, 21)
+	recipients := make([]maildir.MTAHookAddress, 31)
 	for i := range recipients {
 		recipients[i] = maildir.MTAHookAddress{Address: fmt.Sprintf("ext%d@partner.test", i)}
 	}
@@ -494,7 +566,7 @@ func TestMultiRecipientBurstTripwireAndFeedbackCeilings(t *testing.T) {
 		Message:  &maildir.MTAHookMessage{Size: 1024, Headers: fromHeader(mb.PrimaryAddress)},
 	})
 	if err != nil || resp.Action != "reject" {
-		t.Fatalf("21-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
+		t.Fatalf("31-recipient burst on new mailbox got %+v err=%v, want reject", resp, err)
 	}
 
 	subsequent, err := svc.EvaluateMTAHook(ctx, maildir.MTAHookRequest{
@@ -830,7 +902,7 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 	}
 }
 
-func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
+func TestStaffResumeRestartsFeedbackButPreservesRecipientWindows(t *testing.T) {
 	store := testdb.Open(t, accounts.Open)
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
 	svc := newTestService(t, store, clock, newFakeDNS())
@@ -885,20 +957,21 @@ func TestStaffResumeStartsTheLimitWindowsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response := send(sender, 20); response.Action == "reject" {
-		t.Fatalf("20 recipients on a new mailbox were refused: %+v", response)
+	if response := send(sender, 30); response.Action == "reject" {
+		t.Fatalf("30 recipients on a new Plus mailbox were refused: %+v", response)
 	}
-	if response := send(sender, 1); response.Action != "reject" {
-		t.Fatalf("the 21st recipient in an hour was accepted: %+v", response)
+	if response := send(sender, 31); response.Action != "reject" {
+		t.Fatalf("an oversized burst was accepted: %+v", response)
 	}
 	clock.Advance(time.Minute)
 	resume(sender.ID)
 	clock.Advance(time.Minute)
-	if response := send(sender, 1); response.Action == "reject" {
-		t.Fatalf("sends from before the resume refused the next one: %+v", response)
+	if response := send(sender, 1); response.Action != "reject" {
+		t.Fatalf("a resume cleared the rolling window: %+v", response)
 	}
-	if response := send(sender, 20); response.Action != "reject" {
-		t.Fatalf("the hourly limit no longer applies after a resume: %+v", response)
+	clock.Advance(58 * time.Minute)
+	if response := send(sender, 1); response.Action != "accept" {
+		t.Fatalf("an expired hour still blocked sending: %+v", response)
 	}
 }
 
@@ -956,7 +1029,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate burst: %v", err)
 	}
-	if resp, err := burstHook(svc, burst, 21); err != nil || resp.Action != "reject" {
+	if resp, err := burstHook(svc, burst, 31); err != nil || resp.Action != "reject" {
 		t.Fatalf("burst = %+v err=%v", resp, err)
 	}
 	if resp, err := burstHook(svc, burst, 1); err != nil || resp.Action != "reject" {
@@ -1005,7 +1078,7 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 	want := []struct {
 		account, reason, limit string
 	}{
-		{burstID, "burst_rate_exceeded", "tried to send to more recipients than its limit of 20 an hour or 50 a day"},
+		{burstID, "burst_rate_exceeded", "tried to send to more recipients than its limit of 30 an hour or 150 a day"},
 		{complaintID, "complaint_threshold_exceeded", "reported 2 or more messages from your address as spam within 24 hours"},
 		{bounceID, "hard_bounce_threshold_exceeded", "5 or more messages from your address went to addresses that do not exist"},
 		{ratioID, "hard_bounce_threshold_exceeded", "At least 5% of the messages from your address"},
@@ -1017,6 +1090,38 @@ func TestAutomaticPausesQueueOneStatementOfReasons(t *testing.T) {
 		got := recorder.pauses[i]
 		if got.AccountID != w.account || got.Email != accountEmail(t, store, w.account) || got.Reason != w.reason || !strings.Contains(got.Limit, w.limit) {
 			t.Fatalf("statement %d = %+v, want account %s reason %s limit %q", i, got, w.account, w.reason, w.limit)
+		}
+	}
+}
+
+func TestDeletingAnAccountAndPausingItsMailNeverAbortEachOther(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	svc := newTestService(t, store, clock, newFakeDNS())
+	svc.SetPauseNotifier(func(ctx context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
+		_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: pause.AccountID, Kind: "statement-of-reasons", Subject: "Fictional pause", Body: "Fictional body."})
+		return err
+	})
+	for name, act := range map[string]func(maildir.Mailbox) error{
+		"burst": func(mb maildir.Mailbox) error {
+			_, err := burstHook(svc, mb, 31)
+			return err
+		},
+		"complaint": func(mb maildir.Mailbox) error {
+			_, err := svc.RecordDeliveryFeedback(context.Background(), maildir.DeliveryFeedback{MailboxID: mb.ID, EventType: maildir.EventComplaint, RecipientCount: 2})
+			return err
+		},
+	} {
+		id := seedAccount(t, store, "order"+name, true, true)
+		mb, _, err := openMailbox(t, svc, store, id, "order-"+name)
+		if err != nil {
+			t.Fatalf("activate %s: %v", name, err)
+		}
+		acted, deleted := testdb.RaceWithDeletion(t, store.DB(), id, func() error { return act(mb) }, func() error {
+			return store.DeleteAccount(context.Background(), id)
+		})
+		if acted != nil || deleted != nil {
+			t.Fatalf("the %s pause ended with %v and the deletion with %v", name, acted, deleted)
 		}
 	}
 }
@@ -1041,7 +1146,7 @@ func TestAutomaticPauseRollsBackWhenTheStatementCannotBeQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
-	if _, err := burstHook(svc, burst, 21); err == nil {
+	if _, err := burstHook(svc, burst, 31); err == nil {
 		t.Fatal("hook succeeded although the statement could not be queued")
 	}
 
@@ -1563,11 +1668,11 @@ func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
 		t.Fatalf("verify app password: %v", err)
 	}
 
-	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action == "reject" {
-		t.Fatalf("one recipient = %+v err=%v, want it allowed", resp, err)
+	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action != "reject" || resp.Response == nil || !strings.Contains(resp.Response.Message, "Verify your email") {
+		t.Fatalf("unverified Plus submission = %+v err=%v, want verification required", resp, err)
 	}
-	if resp, err := burstHook(svc, mb, 21); err != nil || resp.Action != "reject" {
-		t.Fatalf("burst = %+v err=%v, want it refused", resp, err)
+	if result, err := svc.RecordDeliveryFeedback(ctx, maildir.DeliveryFeedback{MailboxID: mb.ID, EventType: maildir.EventComplaint, RecipientCount: 2}); err != nil || !result.OutboundPaused {
+		t.Fatalf("complaint pause: %+v %v", result, err)
 	}
 	if len(recorder.pauses) != 1 || recorder.pauses[0].AccountID != accountID || recorder.pauses[0].Email != "" {
 		t.Fatalf("pause statements = %+v, want one with no address", recorder.pauses)

@@ -15,8 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  server:
+  server-part:
+    name: server ${{ matrix.part }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: checks
+            command: npm run ci:checks && npm run vuln:check
+          - part: fuzz
+            command: npm run test:fuzz
+          - part: race-httpapi
+            command: npm run test:race:part -- httpapi
+          - part: race-selfhost
+            command: npm run test:race:part -- selfhost
+          - part: race-other
+            command: npm run test:race:part -- other
+          - part: hosted
+            command: npm run hosted:smoke && npm run hosted:upgrade
     services:
       postgres:
         image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
@@ -47,17 +65,17 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - run: npm run ci:checks
+      - run: ${{ matrix.command }}
 
-      - run: npm run test:fuzz
-
-      - run: npm run test:race
-
-      - run: npm run hosted:smoke
-
-      - run: npm run hosted:upgrade
-
-      - run: npm run vuln:check
+  server:
+    needs: server-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$SERVER_PARTS" = success
+        env:
+          SERVER_PARTS: ${{ needs.server-part.result }}
 
   secrets:
     runs-on: ubuntu-latest

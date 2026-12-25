@@ -1,0 +1,27 @@
+services:
+  mail-web:
+    logging: {driver: "none"}
+    build:
+      context: ${SESAME_MAIL_SOURCE:?Set SESAME_MAIL_SOURCE to a trusted Sesame Mail checkout}
+      args:
+        VITE_SESAME_OIDC_ISSUER: "https://api.{{domain}}"
+        VITE_SESAME_OIDC_CLIENT_ID: "sesame-mail"
+        VITE_SESAME_JMAP_URL: "https://mx1.{{domain}}"
+        VITE_SESAME_ACCOUNT_API_URL: "https://api.{{domain}}"
+        VITE_SESAME_ACCOUNT_ORIGIN: "https://account.{{domain}}"
+        VITE_SESAME_MAIL_DOMAIN: "{{domain}}"
+        VITE_SESAME_MAIL_HOSTNAME: "mx1.{{domain}}"
+    ports:
+      - "127.0.0.1:8788:8080"
+    networks:
+      - mail
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  mail: {}

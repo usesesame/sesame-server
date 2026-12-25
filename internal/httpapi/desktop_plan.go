@@ -69,8 +69,9 @@ func (a *api) desktopAccount(response http.ResponseWriter, request *http.Request
 		interval = a.config.Stripe.IntervalForPrice(plan.PriceID)
 	}
 	answer := map[string]any{
-		"email": user.Email,
-		"sync":  summarizeSyncPlan(access, granted, grantEnds, plan, interval),
+		"billing": a.billingAvailable(),
+		"email":   user.Email,
+		"sync":    summarizeSyncPlan(access, granted, grantEnds, plan, interval),
 	}
 	if user.Username != "" {
 		answer["username"] = user.Username

@@ -16,6 +16,7 @@ type adminMutatingRoute struct {
 }
 
 var adminMutatingRoutes = []adminMutatingRoute{
+	{http.MethodPost, "/v1/admin/system/mail-retry", true},
 	{http.MethodPost, "/v1/admin/auth/login", false},
 	{http.MethodPost, "/v1/admin/auth/logout", false},
 	{http.MethodPost, "/v1/admin/auth/step-up", false},
@@ -28,9 +29,11 @@ var adminMutatingRoutes = []adminMutatingRoute{
 	{http.MethodDelete, "/v1/admin/users/{accountID}/beta", true},
 	{http.MethodPost, "/v1/admin/users/{accountID}/suspend", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/suspend", true},
+	{http.MethodPost, "/v1/admin/users/{accountID}/suspend/extend", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/sessions", true},
 	{http.MethodPost, "/v1/admin/users/{accountID}/mail-outbound", true},
 	{http.MethodDelete, "/v1/admin/users/{accountID}/mail-outbound", true},
+	{http.MethodPost, "/v1/admin/users/{accountID}/mail-outbound/extend", true},
 	{http.MethodPost, "/v1/admin/users/{accountID}/warn", true},
 	{http.MethodPost, "/v1/admin/invites", true},
 	{http.MethodDelete, "/v1/admin/invites/{inviteID}", true},
@@ -50,6 +53,7 @@ var adminMutatingRoutes = []adminMutatingRoute{
 	{http.MethodPatch, "/v1/admin/admins/{adminID}", true},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/reply", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/decision", false},
+	{http.MethodPost, "/v1/admin/support/{ticketID}/release", true},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/notes", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/assign", false},
 	{http.MethodPost, "/v1/admin/support/{ticketID}/status", false},

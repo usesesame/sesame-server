@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { writable } from 'svelte/store'
   import { SvelteURLSearchParams } from 'svelte/reactivity'
-  import { APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
+  import { type MutationGuard, APIError, apiURL, mutate, onStepUpRequired, request } from './lib/api'
   import ExtensionStoresWorkspace from './lib/releases/ExtensionStoresWorkspace.svelte'
   import ReleaseWorkspace from './lib/releases/ReleaseWorkspace.svelte'
   import { loadHealth } from './lib/system/health'
@@ -11,6 +11,8 @@
   import BillingFacts from './lib/BillingFacts.svelte'
   import SignUpInvites from './lib/SignUpInvites.svelte'
   import ConfirmRow from './lib/ConfirmRow.svelte'
+  import EndField from './lib/EndField.svelte'
+  import { EXTEND_LIMIT, FIRST_LIMIT, REASON_WITHHELD, choosableReasons, endInRange, extensionCount, withheldEnd, type Measure } from './lib/withheld'
   import { desktopLabel } from './lib/projectNumbers'
   import ProjectNumbersPanel from './lib/ProjectNumbers.svelte'
   import { ABUSE_DECISION_OUTCOME_LABELS, OUTBOUND_PAUSE_REASON_LABELS, REFUND_REASON_LABELS, REGISTRATION_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, auditActor, outboundState, requesterName, statementDelivery, flagCopy, formatCount, formatMinorAmount, registrationEffect, roleLabel, sentenceCase } from './lib/labels'
@@ -67,7 +69,8 @@
   let stepUpCode = ''
   let stepUpError = ''
   let stepUpBusy = false
-  let stepUpResolvers: ((renewed: boolean) => void)[] = []
+  type StepUpWaiter = { active: () => boolean; finish: (renewed: boolean) => void }
+  let stepUpWaiters = new Set<StepUpWaiter>()
   let overview: Overview | null = null
   let projectNumbers: ProjectNumbers | null = null
   let projectNumbersUnavailable = false
@@ -136,6 +139,7 @@
   let pauseReason = ''
   let pauseSource = 'own_initiative'
   let pauseDetails = ''
+  let restrictionEnd = ''
   let warnReason = ''
   let stagedFlag: { key: string; value: string } | null = null
   let stagedRole: { id: string; role: Role } | null = null
@@ -251,22 +255,39 @@
     }
   }
 
-  function requestStepUp(): Promise<boolean> {
-    if (stepUpResolvers.length === 0) {
+  function requestStepUp(guard?: MutationGuard): Promise<boolean> {
+    if (stepUpWaiters.size === 0) {
       stepUpPassword = ''
       stepUpCode = ''
       stepUpError = ''
       stepUpBusy = false
       stepUpOpen = true
     }
-    return new Promise((resolve) => { stepUpResolvers.push(resolve) })
+    return new Promise((resolve) => {
+      const waiter = {
+        active: () => !guard || (guard.active() && Date.now() < guard.deadline),
+        finish(renewed: boolean) {
+          guard?.signal?.removeEventListener('abort', cancel)
+          resolve(renewed)
+        },
+      }
+      function cancel() {
+        stepUpWaiters.delete(waiter)
+        waiter.finish(false)
+        if (!stepUpWaiters.size) finishStepUp(false)
+      }
+      stepUpWaiters.add(waiter)
+      guard?.signal?.addEventListener('abort', cancel, { once: true })
+    })
   }
 
   function finishStepUp(renewed: boolean) {
     stepUpOpen = false
-    const resolvers = stepUpResolvers
-    stepUpResolvers = []
-    for (const resolve of resolvers) resolve(renewed)
+    stepUpPassword = ''
+    stepUpCode = ''
+    const waiters = stepUpWaiters
+    stepUpWaiters = new Set()
+    for (const waiter of waiters) waiter.finish(renewed)
   }
 
   function focusField(node: HTMLElement) {
@@ -275,17 +296,22 @@
 
   async function submitStepUp(event?: SubmitEvent) {
     event?.preventDefault()
-    if (stepUpBusy || !stepUpReady) return
+    if (!stepUpOpen || stepUpBusy || !stepUpReady) return
+    const waiters = stepUpWaiters
+    const active = () => waiters === stepUpWaiters && Array.from(waiters).some(waiter => waiter.active())
+    if (!active()) return finishStepUp(false)
     const body = { password: stepUpPassword, code: stepUpCode }
     stepUpBusy = true
     stepUpError = ''
     try {
-      await mutate('/v1/admin/auth/step-up', 'POST', body)
-      finishStepUp(true)
+      await mutate('/v1/admin/auth/step-up', 'POST', body, { active, deadline: Infinity })
+      if (waiters === stepUpWaiters) finishStepUp(true)
     } catch (reason) {
+      if (waiters !== stepUpWaiters) return
+      if (!active()) return finishStepUp(false)
       stepUpError = reason instanceof Error ? reason.message : 'The request failed.'
     } finally {
-      stepUpBusy = false
+      if (waiters === stepUpWaiters) stepUpBusy = false
     }
   }
 
@@ -540,7 +566,11 @@
       if (ticketDrafts[id] !== source) return
       const loaded = await refreshQueueAfterWrite()
       if (loaded && refreshed && current()) showNotice(message)
-    } catch (reason) { if (current()) showError(reason) } finally { finishTicketWrite(source) }
+    } catch (reason) {
+      if (!current()) return
+      if (reason instanceof APIError && reason.code === 'report_not_held') await inspectTicket(id)
+      if (current()) showError(reason)
+    } finally { finishTicketWrite(source) }
   }
 
   function finishTicketWrite(source: typeof draft) {
@@ -639,11 +669,18 @@
 
   function restrictionPayload(reason: string, source: string, details: string) {
     const payload: Record<string, string> = { reason }
-    if (reason !== 'legal_order' && reason !== 'person_asked') {
+    if (reason === REASON_WITHHELD) return { reason, endsAt: new Date(restrictionEnd).toISOString() }
+    if (reason !== 'person_asked') {
       if (source && source !== 'own_initiative') payload.source = source
       if (details.trim()) payload.details = details.trim()
     }
     return payload
+  }
+
+  async function releaseReport() {
+    const confirmation = pending
+    await updateTicket('release', {}, 'Report released.')
+    if (pending === confirmation) cancelPending()
   }
 
   function setTicketStatus(select: HTMLSelectElement) {
@@ -746,7 +783,7 @@
     } catch (reason) { showError(reason) } finally { busy = false }
   }
 
-  function cancelPending() { pending = ''; suspendReason = ''; suspendSource = 'own_initiative'; suspendDetails = ''; pauseReason = ''; pauseSource = 'own_initiative'; pauseDetails = ''; warnReason = ''; licenceEnd = ''; refundReason = ''; refundAction = ''; refundPreview = null; refundPreviewError = '' }
+  function cancelPending() { pending = ''; suspendReason = ''; suspendSource = 'own_initiative'; suspendDetails = ''; pauseReason = ''; pauseSource = 'own_initiative'; pauseDetails = ''; restrictionEnd = ''; warnReason = ''; licenceEnd = ''; refundReason = ''; refundAction = ''; refundPreview = null; refundPreviewError = '' }
 
   async function openRefund() {
     if (!selectedUser || busy) return
@@ -846,6 +883,19 @@
     }
     cancelPending()
     pending = 'user-suspend'
+  }
+
+  function mayLift(user: User, measure: Measure) {
+    return me?.role === 'super' || !withheldEnd(user, measure)
+  }
+
+  function openExtend(measure: Measure) {
+    cancelPending()
+    pending = `extend-${measure}`
+  }
+
+  function extendRestriction(measure: Measure) {
+    return confirmUserAction(`${measure}/extend`, 'POST', { endsAt: new Date(restrictionEnd).toISOString() })
   }
 
   function openPauseMail() {
@@ -1443,6 +1493,16 @@
                   <h3>Abuse decision</h3>
                   {#if selectedTicket.abuseDecisionOutcome}
                     <p class="empty">Decision recorded: {ABUSE_DECISION_OUTCOME_LABELS[selectedTicket.abuseDecisionOutcome] ?? selectedTicket.abuseDecisionOutcome}{#if selectedTicket.abuseDecidedAt} · {date(selectedTicket.abuseDecidedAt)}{/if}.</p>
+                    {#if selectedTicket.abuseDecisionOutcome === 'referred'}
+                      {#if selectedTicket.abuseReleasedAt}
+                        <p class="empty">Released {date(selectedTicket.abuseReleasedAt)}.</p>
+                      {:else if pending === `release-report:${selectedTicket.id}`}
+                        <ConfirmRow message="Release this report? It's deleted 90 days after it's closed or released, whichever is later, or when its reporter deletes their account. You can't hold it again." action="Release report" busy={draft.posting} onConfirm={releaseReport} onCancel={cancelPending} />
+                      {:else}
+                        <p class="empty">Kept until staff release it.</p>
+                        {#if canSupport}<button disabled={draft.posting} onclick={() => { cancelPending(); pending = `release-report:${selectedTicket!.id}` }}>Release report</button>{/if}
+                      {/if}
+                    {/if}
                   {:else if canSupport && selectedTicket.status !== 'closed'}
                     <div class="reply-composer">
                       <label>Outcome<select aria-label="Abuse decision outcome" disabled={draft.posting} bind:value={draft.outcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
@@ -1501,15 +1561,17 @@
           {/if}
           {#if selectedUser}<aside class="detail"><div class="detail-head"><h2>{accountName(selectedUser)}</h2><button aria-label="Close details" onclick={() => { selectedUser = null; cancelPending() }}>×</button></div><dl><div><dt>Created</dt><dd>{date(selectedUser.createdAt)}</dd></div>{#if selectedUser.username}<div><dt>Username</dt><dd>{selectedUser.username}</dd></div><div><dt>Recovery email</dt><dd>{selectedUser.email ? `${selectedUser.email}${selectedUser.emailVerified ? '' : ', not confirmed'}` : 'None'}</dd></div>{:else}<div><dt>Email</dt><dd>{selectedUser.emailVerified ? 'Verified' : 'Not verified'}</dd></div>{/if}</dl>
             {#if selectedUser.betaAccess && !selectedUser.ready}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
-            {#if canEditUsers}<div class="action-grid"><button onclick={() => userAction('beta', selectedUser!.betaAccess ? 'DELETE' : 'POST')} disabled={busy}>{selectedUser.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => { cancelPending(); pending = 'user-sessions' }} disabled={busy || pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => { cancelPending(); pending = 'user-warn' }} disabled={busy || pending === 'user-warn'}>Warn</button>{#if selectedUser.mailbox}{#if selectedUser.mailbox.outboundEnabled}<button onclick={openPauseMail} disabled={busy || pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else}<button onclick={() => { cancelPending(); pending = 'user-resume-mail' }} disabled={busy || pending === 'user-resume-mail'}>Resume outgoing mail</button>{/if}{/if}<button onclick={toggleUserSuspension} disabled={busy || pending === 'user-suspend'}>{selectedUser.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if me.role === 'super'}<button class="danger" onclick={() => { cancelPending(); pending = 'user-delete' }} disabled={busy || pending === 'user-delete'}>Delete account</button>{/if}</div>
+            {#if canEditUsers}<div class="action-grid"><button onclick={() => userAction('beta', selectedUser!.betaAccess ? 'DELETE' : 'POST')} disabled={busy}>{selectedUser.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => { cancelPending(); pending = 'user-sessions' }} disabled={busy || pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => { cancelPending(); pending = 'user-warn' }} disabled={busy || pending === 'user-warn'}>Warn</button>{#if selectedUser.mailbox}{#if selectedUser.mailbox.outboundEnabled}<button onclick={openPauseMail} disabled={busy || pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else if mayLift(selectedUser, 'mail-outbound')}<button onclick={() => { cancelPending(); pending = 'user-resume-mail' }} disabled={busy || pending === 'user-resume-mail'}>Resume outgoing mail</button>{#if withheldEnd(selectedUser, 'mail-outbound')}<button onclick={() => openExtend('mail-outbound')} disabled={busy || pending === 'extend-mail-outbound'}>Extend mail pause</button>{/if}{/if}{/if}{#if mayLift(selectedUser, 'suspend')}<button onclick={toggleUserSuspension} disabled={busy || pending === 'user-suspend'}>{selectedUser.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if withheldEnd(selectedUser, 'suspend')}<button onclick={() => openExtend('suspend')} disabled={busy || pending === 'extend-suspend'}>Extend suspension</button>{/if}{/if}{#if me.role === 'super'}<button class="danger" onclick={() => { cancelPending(); pending = 'user-delete' }} disabled={busy || pending === 'user-delete'}>Delete account</button>{/if}</div>
               {#if pending === 'user-sessions'}
                 <ConfirmRow message={`Sign ${accountName(selectedUser)} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('sessions', 'DELETE')} onCancel={cancelPending} />
               {:else if pending === 'user-suspend'}
-                <ConfirmRow message={`Suspend ${accountName(selectedUser)}? Every website session ends now, and the account stays suspended until someone unsuspends it. ${suspendReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'suspend')}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== ''} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(SUSPEND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                  {#if suspendReason && suspendReason !== 'legal_order' && suspendReason !== 'person_asked'}
+                <ConfirmRow message={`Suspend ${accountName(selectedUser)}? ${suspendReason === REASON_WITHHELD ? 'Every website session ends now. The person will be told, and it ends by itself.' : `Every website session ends now, and the account stays suspended until someone unsuspends it. ${statementDelivery(selectedUser, 'suspend')}`}`} action="Suspend account" busy={confirmBusy || busy} ready={suspendReason !== '' && (suspendReason !== REASON_WITHHELD || endInRange(restrictionEnd, FIRST_LIMIT))} onConfirm={() => confirmUserAction('suspend', 'POST', restrictionPayload(suspendReason, suspendSource, suspendDetails))} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason<select bind:value={suspendReason}><option value="" disabled>Choose a reason</option>{#each choosableReasons(SUSPEND_REASON_LABELS, me.role) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                  {#if suspendReason === REASON_WITHHELD}
+                    <EndField bind:value={restrictionEnd} limit={FIRST_LIMIT} hint="At most 48 hours from now." />
+                  {:else if suspendReason && suspendReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={suspendSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                    <label class="confirm-field">Facts for the email, optional<textarea bind:value={suspendDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
+                    <label class="confirm-field">Facts for the statement, optional<textarea bind:value={suspendDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons."></textarea></label>
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-warn'}
@@ -1517,20 +1579,29 @@
                   <label class="confirm-field">Reason, shown in the warning<select bind:value={warnReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(WARNING_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
                 </ConfirmRow>
               {:else if pending === 'user-pause-mail'}
-                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}? Mail to them still arrives. ${pauseReason === 'legal_order' ? 'No email is sent for a legal order.' : statementDelivery(selectedUser, 'pause')}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== ''} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
-                  <label class="confirm-field">Reason<select bind:value={pauseReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(OUTBOUND_PAUSE_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                  {#if pauseReason && pauseReason !== 'legal_order' && pauseReason !== 'person_asked'}
+                <ConfirmRow message={`Pause outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}? Mail to them still arrives. ${pauseReason === REASON_WITHHELD ? 'The person will be told, and it ends by itself.' : statementDelivery(selectedUser, 'pause')}`} action="Pause outgoing mail" busy={confirmBusy || busy} ready={pauseReason !== '' && (pauseReason !== REASON_WITHHELD || endInRange(restrictionEnd, FIRST_LIMIT))} onConfirm={() => confirmUserAction('mail-outbound', 'POST', restrictionPayload(pauseReason, pauseSource, pauseDetails))} onCancel={cancelPending}>
+                  <label class="confirm-field">Reason<select bind:value={pauseReason}><option value="" disabled>Choose a reason</option>{#each choosableReasons(OUTBOUND_PAUSE_REASON_LABELS, me.role) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+                  {#if pauseReason === REASON_WITHHELD}
+                    <EndField bind:value={restrictionEnd} limit={FIRST_LIMIT} hint="At most 48 hours from now." />
+                  {:else if pauseReason && pauseReason !== 'person_asked'}
                     <label class="confirm-field">How this was found<select bind:value={pauseSource}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-                    <label class="confirm-field">Facts for the email, optional<textarea bind:value={pauseDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons email."></textarea></label>
+                    <label class="confirm-field">Facts for the statement, optional<textarea bind:value={pauseDetails} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons."></textarea></label>
                   {/if}
                 </ConfirmRow>
               {:else if pending === 'user-resume-mail'}
                 <ConfirmRow tone="change" message={`${outboundState(false, selectedUser.mailbox?.outboundPausedReason ?? '')}. Resume outgoing mail for ${selectedUser.mailbox?.address ?? accountName(selectedUser)}?`} action="Resume outgoing mail" busy={confirmBusy || busy} onConfirm={() => confirmUserAction('mail-outbound', 'DELETE')} onCancel={cancelPending} />
+              {:else if pending === 'extend-suspend' || pending === 'extend-mail-outbound'}
+                {@const measure = pending === 'extend-suspend' ? 'suspend' : 'mail-outbound'}
+                {@const end = withheldEnd(selectedUser, measure)}
+                <ConfirmRow message={`Extend the ${measure === 'suspend' ? 'suspension of' : 'mail pause for'} ${accountName(selectedUser)}? It now ends ${date(end)}. The person will be told the new end.`} action={measure === 'suspend' ? 'Extend suspension' : 'Extend mail pause'} busy={confirmBusy || busy} ready={endInRange(restrictionEnd, EXTEND_LIMIT, end)} onConfirm={() => extendRestriction(measure)} onCancel={cancelPending}>
+                  <EndField bind:value={restrictionEnd} limit={EXTEND_LIMIT} hint="Later than the current end, at most 30 days from now." />
+                </ConfirmRow>
               {:else if pending === 'user-delete'}
                 <ConfirmRow message={`Delete ${accountName(selectedUser)} permanently? This removes the account and cannot be undone.`} action="Delete permanently" busy={confirmBusy || busy} onConfirm={deleteUser} onCancel={cancelPending} />
               {/if}
             {/if}
-            {#if selectedUser.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{selectedUser.mailbox.address}</small><small>{outboundState(selectedUser.mailbox.outboundEnabled, selectedUser.mailbox.outboundPausedReason)}</small></div></div>{/if}
+            {#if withheldEnd(selectedUser, 'suspend')}<div class="compact-row"><div><strong>Suspended</strong><small>{SUSPEND_REASON_LABELS[REASON_WITHHELD]}</small><small>Started {date(selectedUser.suspendedAt ?? '')}</small><small>Ends {date(withheldEnd(selectedUser, 'suspend'))}</small><small>{extensionCount(selectedUser.suspensionExtensions)}</small></div></div>{/if}
+            {#if selectedUser.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{selectedUser.mailbox.address}</small><small>{outboundState(selectedUser.mailbox.outboundEnabled, selectedUser.mailbox.outboundPausedReason)}</small>{#if withheldEnd(selectedUser, 'mail-outbound')}<small>Started {date(selectedUser.mailbox.outboundPausedAt ?? '')}</small><small>Ends {date(withheldEnd(selectedUser, 'mail-outbound'))}</small><small>{extensionCount(selectedUser.mailbox.outboundPauseExtensions)}</small>{/if}</div></div>{/if}
             {#if canOwnerRelease}<div class="compact-row owner-release"><div><strong>Owner update ring</strong><small>Grants this verified beta account owner-channel updates as well as beta updates. It does not publish a release.</small></div><button onclick={publishToOwnerDevices}>Add to owner update ring</button></div>{/if}
             <h3>Sync licences</h3>
             {#if selectedUser.licences?.length}
