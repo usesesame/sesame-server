@@ -119,6 +119,7 @@ describe('the next administrator', () => {
 
 test('an expired session leaves no earlier totals, queue, account, flags or service state on the page', async () => {
   const server = start()
+  await screen.findByText('Account activity')
   await openSection('System')
   await screen.findByText('abc123')
   await openSection('Feature flags')
@@ -327,6 +328,17 @@ describe('leaving a page and coming back', () => {
     await settled()
     expect(server.reads()).toEqual(['/v1/admin/support?size=100&page=1&priority=high', '/v1/admin/support/assignees', '/v1/admin/saved-replies'])
     expect((await field('Reply to user')).value).toBe('Unsent reply')
+  })
+
+  test('shows no earlier service state while System loads again', async () => {
+    const server = start()
+    await openSection('System')
+    await screen.findByText('abc123')
+    await openSection('Audit log')
+    hold(server, 'GET /v1/admin/system/health')
+    await openSection('System')
+    expect(screen.getByText('Loading system status.')).toBeTruthy()
+    expect(screen.queryByText('abc123')).toBeNull()
   })
 
   test('shows the last known list while the page loads again', async () => {
