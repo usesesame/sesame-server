@@ -3452,6 +3452,41 @@
         "x-sesame-registration-pattern": "/v1/admin/invites/{inviteID}"
       }
     },
+    "/v1/admin/mail/health": {
+      "get": {
+        "operationId": "getV1AdminMailHealth",
+        "summary": "GET admin mail health",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminMailHealth",
+        "x-sesame-registration-pattern": "/v1/admin/mail/health"
+      }
+    },
     "/v1/admin/overview": {
       "get": {
         "operationId": "getV1AdminOverview",
@@ -6826,6 +6861,40 @@
         "x-sesame-registration-pattern": "/v1/internal/mail/feedback"
       }
     },
+    "/v1/internal/mail/health": {
+      "post": {
+        "operationId": "postV1InternalMailHealth",
+        "summary": "POST mail internal record health",
+        "tags": [
+          "mail-internal"
+        ],
+        "security": [
+          {
+            "mailHealthSecret": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "mail-health-secret",
+        "x-sesame-availability": "configured-mail-only",
+        "x-sesame-handler": "mailInternalRecordHealth",
+        "x-sesame-registration-pattern": "/v1/internal/mail/health"
+      }
+    },
     "/v1/internal/mail/mta-hook": {
       "post": {
         "operationId": "postV1InternalMailMtaHook",
@@ -8796,6 +8865,12 @@
         "in": "header",
         "name": "X-Sesame-Mail-Secret",
         "description": "Shared secret authenticating the Sesame Mail engine to internal directory and MTA hook endpoints."
+      },
+      "mailHealthSecret": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Sesame-Mail-Health-Secret",
+        "description": "Secret of the collector on the Mail host. It opens the health endpoint only."
       }
     },
     "schemas": {
@@ -8835,5 +8910,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 220
+  "x-sesame-operation-count": 222
 }

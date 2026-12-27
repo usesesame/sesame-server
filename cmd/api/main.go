@@ -38,7 +38,6 @@ import (
 	"usesesame.app/backend/internal/releases"
 	"usesesame.app/backend/internal/syncsvc"
 	"usesesame.app/backend/internal/syncsvc/pgstore"
-	"usesesame.app/backend/internal/unsubscribe"
 )
 
 const shutdownTimeout = 8 * time.Second
@@ -283,22 +282,9 @@ func main() {
 		config.OIDC = oidcProvider
 		slog.Info("Sesame OIDC provider is on", "issuer", oidcProvider.Issuer())
 	}
-	mailDirService, nameClaims, mailInternalSecret, mailOrigin, mailDirErr := startMailDir(ctx, os.Getenv, store.DB(), time.Now().UTC())
-	if mailDirErr != nil {
-		slog.Error("Sesame API could not start the mail directory", "error", mailDirErr)
+	if err := startMail(ctx, os.Getenv, store.DB(), time.Now().UTC(), &config); err != nil {
+		slog.Error("Sesame API could not start Mail", "error", err)
 		os.Exit(1)
-	}
-	config.Names = nameClaims
-	if mailDirService != nil {
-		config.MailDir = mailDirService
-		config.MailInternalSecret = mailInternalSecret
-		config.MailOrigin = mailOrigin
-		config.MailTestHealthFile = os.Getenv("SESAME_MAIL_TEST_HEALTH_FILE")
-		if os.Getenv("SESAME_MAIL_RETRY") == "mail-test" {
-			config.MailRetrySocket = "/run/sesame-mail-retry/engine.sock"
-		}
-		config.MailUnsubscribe = unsubscribe.NewSender()
-		slog.Info("Sesame Mail directory is on", "primaryDomain", mailDirService.PrimaryDomain())
 	}
 	var billingProvider billing.Provider
 	if stripeClient != nil {

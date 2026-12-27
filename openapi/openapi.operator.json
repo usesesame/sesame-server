@@ -7795,6 +7795,12 @@
         "in": "header",
         "name": "X-Sesame-Mail-Secret",
         "description": "Shared secret authenticating the Sesame Mail engine to internal directory and MTA hook endpoints."
+      },
+      "mailHealthSecret": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Sesame-Mail-Health-Secret",
+        "description": "Secret of the collector on the Mail host. It opens the health endpoint only."
       }
     },
     "schemas": {

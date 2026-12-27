@@ -78,7 +78,12 @@ api.usesesame.app {
 		reverse_proxy 127.0.0.1:8787
 	}
 	header -Server
-	log
+	log {
+		format filter {
+			request>headers>X-Sesame-Mail-Secret delete
+			request>headers>X-Sesame-Mail-Health-Secret delete
+		}
+	}
 }
 
 # Serves only requests the API signed with the shared gateway key. Unsigned
