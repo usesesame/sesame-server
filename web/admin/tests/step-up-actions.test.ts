@@ -4,7 +4,7 @@ import App from '../src/App.svelte'
 import type { Role, User } from '../src/lib/types'
 import { FakeAdminServer, account, lookUp, openSection, openTicket, press, signOutAndIn, ticket, type } from './fakeAdminServer'
 
-type Action = { name: string; sends: string; body?: unknown; role?: Role; account?: Partial<User>; run: () => Promise<unknown> }
+type Action = { name: string; sends: string; body?: unknown; role?: Role; account?: Partial<User>; mailTest?: boolean; run: () => Promise<unknown> }
 
 async function confirmStrip(action: string) {
   await fireEvent.click(within(await screen.findByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: action }))
@@ -26,6 +26,8 @@ const withheld: Partial<User> = { suspendedAt: '2026-12-01T00:00:00Z', suspended
 const paused = { address: 'one@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedUntil: withheld.suspendedUntil }
 const manualLicence: Partial<User> = { licences: [{ id: 'licence-one', product: 'sync', source: 'manual', status: 'active', issuedAt: '2026-01-01T00:00:00Z' }] }
 const user = '/v1/admin/users/account-one'
+
+const unusedLink = { id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }
 
 const actions: Action[] = [
   { name: 'granting beta', sends: `POST ${user}/beta`, run: () => onAccount(() => press('Grant beta')) },
@@ -53,6 +55,8 @@ const actions: Action[] = [
   { name: 'withdrawing a release', sends: 'POST /v1/admin/releases/release-live/withdraw', body: { expectedManifestRevision: 4 }, role: 'ops', run: async () => { await openSection('Releases'); await press('Withdraw'); await confirmStrip('Withdraw release') } },
   { name: 'showing the extension', sends: 'PATCH /v1/admin/flags/browser_extension_visible', body: { value: 'true' }, role: 'ops', run: async () => { await openSection('Releases'); await choose('Show the Chrome extension on the website', 'true') } },
   { name: 'moving a store package on', sends: 'POST /v1/admin/extension-publications/publication-test/transition', body: { expectedStateRevision: 1, to: 'uploaded', evidence: {} }, role: 'ops', run: async () => { await openSection('Releases'); await fireEvent.click(await screen.findByText('Mark uploaded')); await fireEvent.click(document.querySelector('.package-records .confirm-actions button')!) } },
+  { name: 'recording a store package', sends: 'POST /v1/admin/extension-publications', body: { store: 'chrome', version: '0.2.0', packageSha256: 'd'.repeat(64), filename: 'fictional.zip', packageBytes: 42 }, role: 'ops', run: async () => { await openSection('Releases'); await type('Version', '0.2.0'); await type('Package sha256', 'd'.repeat(64)); await type('Package bytes', '42'); await type('File name', 'fictional.zip'); await fireEvent.click(screen.getByText('Record built package')) } },
+  { name: 'revoking a sign-up link', sends: `DELETE /v1/admin/invites/${unusedLink.id}`, role: 'support', mailTest: true, run: async () => { await openSection('Users'); await press('Revoke link eeeeeeeeeeee'); await confirmStrip('Revoke link') } },
   { name: 'inviting an administrator', sends: 'POST /v1/admin/admins', body: { email: 'new@example.invalid', role: 'support' }, run: async () => { await openSection('Administrators'); await type('Administrator email', 'new@example.invalid'); await press('Create setup link') } },
   { name: 'changing a role', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'billing', suspended: false }, run: async () => { await openSection('Administrators'); await choose('Role for ops@example.invalid', 'billing'); await confirmStrip('Change role') } },
   { name: 'suspending an administrator', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'ops', suspended: true }, run: async () => { await openSection('Administrators'); await fireEvent.click((await screen.findAllByRole('button', { name: 'Suspend' }))[1]) } },
@@ -60,10 +64,12 @@ const actions: Action[] = [
   { name: 'releasing a held report', sends: 'POST /v1/admin/support/ticket-held/release', body: {}, role: 'support', run: async () => { await openSection('Support'); await openTicket('ticket-held'); await press('Release report'); await confirmStrip('Release report') } },
 ]
 
-function serve(action: Pick<Action, 'role' | 'account'>) {
+function serve(action: Pick<Action, 'role' | 'account' | 'mailTest'>) {
   const server = new FakeAdminServer(action.role ?? 'super')
   server.accounts = [account('account-one', action.account)]
   server.tickets = [ticket('ticket-held', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' })]
+  server.mailTestInvites = action.mailTest === true
+  server.routes['GET /v1/admin/invites'] = () => ({ invites: [unusedLink], more: false })
   server.stepUpNeeded = true
   render(App)
   return server
