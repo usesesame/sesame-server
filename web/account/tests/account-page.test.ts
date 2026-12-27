@@ -1372,4 +1372,25 @@ test('details that failed to load are never shown as empty, and trying again fil
   await fireEvent.click(within(details).getByRole('button', { name: 'Try again' }))
   expect(await within(details).findByText('2 connected', { exact: false })).toBeTruthy()
   expect(within(details).queryByRole('alert')).toBeNull()
+  await vi.waitFor(() => expect(document.activeElement).toBe(within(details).getByRole('heading', { name: 'Account' })))
+})
+
+test('details that are still loading are never shown as empty', async () => {
+  let finish: (value: ReturnType<typeof bootstrap>) => void = () => {}
+  auth.getAccountBootstrap.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  const details = await screen.findByRole('region', { name: 'Account' })
+  expect(within(details).getByRole('status').textContent).toContain('Loading your details')
+  for (const claim of ['None connected', 'Not granted', 'None yet', 'Up to date']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
+
+  finish(bootstrap())
+  expect(await within(details).findByText('None connected', { exact: false })).toBeTruthy()
+  expect(within(details).queryByRole('status')).toBeNull()
+})
+
+test('an unverified email can still be verified when the details failed to load', async () => {
+  auth.getAccountBootstrap.mockRejectedValueOnce(new Error('offline'))
+  const unverified = { ...account, ready: false }
+  render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'overview' })
+  expect(await screen.findByRole('button', { name: 'Send verification email' })).toBeTruthy()
 })

@@ -79,6 +79,7 @@
   let accessLoaded = false
   let accessLoading = false
   let accessFailed = false
+  let detailsHeading: HTMLHeadingElement
   let credentialSetupRequired = false
   let passwordSet = true
   let connectedDesktops = 0
@@ -206,7 +207,7 @@
   $: liveSyncLicence = access?.licences.some((licence) => licence.product === 'sync' && (licence.status === 'grace_period' || (licence.status === 'active' && (!licence.expiresAt || Date.parse(licence.expiresAt) > now)))) ?? false
   $: if (tab === 'devices' && billingAvailable && syncVault?.hasVault && !liveSyncLicence && !billingRequested) { billingRequested = true; void loadBillingState() }
   $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
-  $: step = account && accessLoaded
+  $: step = account && (accessLoaded || (accessFailed && !account.ready))
     ? nextStep({
         email: account.email ?? '',
         ready: account.ready,
@@ -259,6 +260,13 @@
       accessFailed = false
     } catch { accessFailed = true }
     finally { accessLoading = false }
+  }
+
+  async function retryAccess() {
+    await loadAccess()
+    if (!accessLoaded) return
+    await tick()
+    if (document.activeElement === document.body) detailsHeading?.focus()
   }
 
   function supportReplyNoticeUnseen() {
@@ -824,11 +832,13 @@
         </section>
       {/if}
       <section class="group" aria-labelledby="details-title">
-        <h2 class="section-title" id="details-title">Account</h2>
+        <h2 class="section-title" id="details-title" tabindex="-1" bind:this={detailsHeading}>Account</h2>
         {#if accessFailed}
           <Notice kind="danger" title="Your account details could not be loaded." role="alert">
-            <button slot="action" class="button button-secondary button-sm" type="button" on:click={loadAccess} disabled={accessLoading}>{accessLoading ? 'Loading…' : 'Try again'}</button>
+            <button slot="action" class="button button-secondary button-sm" type="button" on:click={retryAccess} disabled={accessLoading}>{accessLoading ? 'Loading…' : 'Try again'}</button>
           </Notice>
+        {:else if !accessLoaded}
+          <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your details</p></div>
         {:else}
           <dl class="spec-rows">
             {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
