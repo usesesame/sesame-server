@@ -1359,3 +1359,17 @@ test('security stops requesting a password if delivery stops while adding an add
   expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
   expect(document.getElementById('recovery-email-form')).toBeNull()
 })
+
+test('details that failed to load are never shown as empty, and trying again fills them in', async () => {
+  auth.getAccountBootstrap.mockRejectedValueOnce(new Error('offline'))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  const details = await screen.findByRole('region', { name: 'Account' })
+  expect((await within(details).findByRole('alert')).textContent).toContain('Your account details could not be loaded.')
+  for (const claim of ['None connected', 'Not granted', 'None yet', 'Up to date']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
+  expect(document.querySelector('.next-step')).toBeNull()
+
+  auth.getAccountBootstrap.mockResolvedValue(bootstrap({ security: { activeSessions: 1, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
+  await fireEvent.click(within(details).getByRole('button', { name: 'Try again' }))
+  expect(await within(details).findByText('2 connected', { exact: false })).toBeTruthy()
+  expect(within(details).queryByRole('alert')).toBeNull()
+})
