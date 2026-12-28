@@ -62,7 +62,7 @@ describe('the next administrator', () => {
 
   test('starts without the account, links, plan edits, audit filters and pending deletion of the previous one', async () => {
     const server = start()
-    await openSection('Product plans')
+    await openSection('Plans')
     await type('Name', 'Unsaved plan name')
     await openSection('Audit log')
     await type('Action', 'user.delete')
@@ -80,12 +80,12 @@ describe('the next administrator', () => {
     await handOver(server)
 
     const waiting = hold(server, 'GET /v1/admin/plans')
-    await openSection('Users')
+    await openSection('Accounts')
     expect(confirmation()).toBeNull()
     expect(screen.queryByText('account-one')).toBeNull()
     expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
     expect((await field('Find a user')).value).toBe('')
-    await openSection('Product plans')
+    await openSection('Plans')
     expect(screen.queryByLabelText('Name')).toBeNull()
     waiting.resolve({ plans: [] })
     await openSection('Administrators')
@@ -113,7 +113,7 @@ describe('the next administrator', () => {
     expect(screen.queryByText('Administrator updated.')).toBeNull()
     expect(screen.queryByText('ops@example.invalid')).toBeNull()
     const menu = within(screen.getByRole('navigation', { name: 'Admin sections' }))
-    expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Overview', 'Users', 'Product plans', 'Audit log'])
+    expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Overview', 'Accounts', 'Plans', 'Audit log'])
   })
 })
 
@@ -149,7 +149,7 @@ test('read-only staff can look at releases and store packages but change nothing
 
 test('an expired session leaves no earlier totals, queue, account, flags or service state on the page', async () => {
   const server = start()
-  await screen.findByText('Account activity')
+  await screen.findByText('Growth')
   await openSection('System')
   await screen.findByText('abc123')
   await openSection('Feature flags')
@@ -160,7 +160,7 @@ test('an expired session leaves no earlier totals, queue, account, flags or serv
   await screen.findByRole('heading', { level: 2, name: 'account-one' })
   const expired = () => refusal(401, 'admin_session_required', 'Sign in again.')
   for (const path of ['overview', 'support', 'flags', 'system/health', 'system/config', 'users']) server.routes[`GET /v1/admin/${path}`] = expired
-  for (const [page, earlier] of [['Overview', 'Account activity'], ['Support', 'Subject of ticket-one'], ['Users', 'account-one'], ['Feature flags', 'Registration'], ['System', 'abc123']]) {
+  for (const [page, earlier] of [['Overview', 'Growth'], ['Support', 'Subject of ticket-one'], ['Accounts', 'account-one'], ['Feature flags', 'Registration'], ['System', 'abc123']]) {
     await openSection(page)
     await settled()
     expect(screen.queryByText(earlier)).toBeNull()
@@ -298,7 +298,7 @@ describe('a late answer', () => {
     const first = hold(server, 'GET /v1/admin/users/account-one')
     await lookUp('account-one@example.invalid')
     await openSection('Overview')
-    await openSection('Users')
+    await openSection('Accounts')
     await act(() => first.resolve({ user: account('account-one') }))
     await settled()
     expect(screen.queryByRole('heading', { level: 2, name: 'account-one' })).toBeNull()
@@ -383,7 +383,7 @@ describe('a late answer', () => {
 
   test('from an earlier visit changes neither the totals nor the flags shown now', async () => {
     const server = start()
-    await screen.findByText('Account activity')
+    await screen.findByText('Growth')
     const totals = (users: number) => ({ overview: { users, newUsersThisWeek: 2, betaUsers: 3, unverifiedUsers: 1, suspendedUsers: 0, activeAdminSessions: 1, openTickets: 2, unassignedTickets: 1, urgentTickets: 0, overdueTickets: 1 } })
     const earlier = hold(server, 'GET /v1/admin/overview')
     await openSection('Overview')
@@ -392,11 +392,11 @@ describe('a late answer', () => {
     await openSection('Overview')
     await act(() => earlier.resolve(totals(7111)))
     await settled()
-    expect(screen.getByText('Loading totals…')).toBeTruthy()
+    expect(screen.getAllByText('Loading…').length).toBeTruthy()
     expect(screen.queryByText('7,111')).toBeNull()
     await act(() => later.resolve(totals(8222)))
     expect(await screen.findByText('8,222')).toBeTruthy()
-    expect(screen.queryByText('Loading totals…')).toBeNull()
+    expect(screen.queryByText('Loading…')).toBeNull()
 
     const flags = (value: string) => ({ flags: [{ key: 'registration_mode', value, updatedAt: '2026-09-01T00:00:00Z' }] })
     const first = hold(server, 'GET /v1/admin/flags')
@@ -451,7 +451,7 @@ describe('a late answer', () => {
   })
 
   const lists = [
-    ['Overview', '/v1/admin/overview'], ['Support', '/v1/admin/support'], ['Feature flags', '/v1/admin/flags'], ['Product plans', '/v1/admin/plans'],
+    ['Overview', '/v1/admin/overview'], ['Support', '/v1/admin/support'], ['Feature flags', '/v1/admin/flags'], ['Plans', '/v1/admin/plans'],
     ['Releases', '/v1/admin/releases'], ['Administrators', '/v1/admin/admins'],
   ]
 
@@ -553,7 +553,7 @@ describe('leaving a page and coming back', () => {
   }
 
   const confirmations: [string, () => Promise<unknown>][] = [
-    ['Users', async () => { await lookUp('account-one@example.invalid'); await press('Delete account') }],
+    ['Accounts', async () => { await lookUp('account-one@example.invalid'); await press('Delete account') }],
     ['Administrators', async () => { await openSection('Administrators'); await fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[1]) }],
     ['Administrators', async () => { await openSection('Administrators'); await choose('Role for ops@example.invalid', 'billing') }],
     ['Feature flags', async () => { await openSection('Feature flags'); await choose('Registration setting', 'public') }],
@@ -596,13 +596,13 @@ describe('leaving a page and coming back', () => {
 
   test('clears the notice and the error of the page before', async () => {
     const server = start()
-    await openSection('Product plans')
+    await openSection('Plans')
     await press('Save plan')
     await screen.findByText('Sesame Sync saved.')
     await openSection('Audit log')
     expect(screen.queryByText('Sesame Sync saved.')).toBeNull()
     server.routes['PATCH /v1/admin/plans/plan-sync'] = () => refusal(503, 'down', 'The plan could not be saved.')
-    await openSection('Product plans')
+    await openSection('Plans')
     await press('Save plan')
     await screen.findByText('The plan could not be saved.')
     await openSection('Audit log')
@@ -612,7 +612,7 @@ describe('leaving a page and coming back', () => {
   test('still reports a change that finishes after leaving', async () => {
     const server = start()
     const saving = hold(server, 'PATCH /v1/admin/plans/plan-sync')
-    await openSection('Product plans')
+    await openSection('Plans')
     await press('Save plan')
     await openSection('Audit log')
     await act(() => saving.resolve(undefined))
@@ -623,13 +623,13 @@ describe('leaving a page and coming back', () => {
   test('still reports a change that fails after leaving, until the next page opens', async () => {
     const server = start()
     const saving = hold(server, 'PATCH /v1/admin/plans/plan-sync')
-    await openSection('Product plans')
+    await openSection('Plans')
     await press('Save plan')
     await openSection('Audit log')
     await act(() => saving.resolve(refusal(503, 'down', 'The plan could not be saved.')))
     expect(await screen.findByText('The plan could not be saved.')).toBeTruthy()
     expect(screen.getByRole('heading', { level: 1, name: 'Audit log' })).toBeTruthy()
-    await openSection('Product plans')
+    await openSection('Plans')
     expect(screen.queryByText('The plan could not be saved.')).toBeNull()
   })
 
@@ -663,19 +663,19 @@ describe('leaving a page and coming back', () => {
     expect(server.changes()).toEqual([])
   })
 
-  test('pressing Users while on it keeps a link that waits to be revoked, and leaving drops it', async () => {
+  test('pressing Accounts while on it keeps a link that waits to be revoked, and leaving drops it', async () => {
     const server = new FakeAdminServer('support')
     server.mailTestInvites = true
     server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })
     const lists = () => server.reads().filter((path) => path.startsWith('/v1/admin/invites'))
     render(App)
-    await openSection('Users')
+    await openSection('Accounts')
     await press('Revoke link eeeeeeeeeeee')
-    await openSection('Users')
+    await openSection('Accounts')
     await settled()
     expect(confirmation()).toBeTruthy()
     expect(lists()).toHaveLength(1)
-    await thereAndBack('Users')
+    await thereAndBack('Accounts')
     expect(await screen.findByRole('button', { name: 'Revoke link eeeeeeeeeeee' })).toBeTruthy()
     expect(confirmation()).toBeNull()
     expect(lists()).toHaveLength(2)
@@ -746,11 +746,11 @@ describe('leaving a page and coming back', () => {
 
   test('shows the last known list while the page loads again', async () => {
     const server = start()
-    await openSection('Product plans')
+    await openSection('Plans')
     await screen.findByLabelText('Name')
     await openSection('Overview')
     const again = hold(server, 'GET /v1/admin/plans')
-    await openSection('Product plans')
+    await openSection('Plans')
     expect((await field('Name')).value).toBe('Sesame Sync')
     await act(() => again.resolve({ plans: [] }))
     await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
@@ -758,11 +758,12 @@ describe('leaving a page and coming back', () => {
 })
 
 const visits: [string, string[]][] = [
-  ['Overview', ['/v1/admin/overview', '/v1/admin/system/health']],
+  ['Overview', ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/mail/health']],
+  ['Mail', ['/v1/admin/mail/health']],
   ['Support', ['/v1/admin/support?size=100&page=1', '/v1/admin/support/assignees', '/v1/admin/saved-replies']],
   ['Feature flags', ['/v1/admin/flags']],
   ['Releases', ['/v1/admin/releases', '/v1/admin/extension-publications']],
-  ['Product plans', ['/v1/admin/plans']],
+  ['Plans', ['/v1/admin/plans']],
   ['Administrators', ['/v1/admin/admins']],
   ['Audit log', ['/v1/admin/audit?size=100']],
   ['System', ['/v1/admin/system/config', '/v1/admin/system/health']],
@@ -772,7 +773,7 @@ test.each(visits)('%s asks the server again on every visit and once per visit', 
   const server = start()
   await screen.findByRole('navigation', { name: 'Admin sections' })
   await settled()
-  for (const from of ['Users', 'Users', page]) {
+  for (const from of ['Accounts', 'Accounts', page]) {
     if (from !== page) await openSection(from)
     await settled()
     server.forget()

@@ -72,7 +72,7 @@ Every administrative mutation writes an allowlisted audit record in the same
 database transaction. If the audit write fails, the change fails. Opening one
 user, one support ticket or one diagnostics report writes a `user.read`,
 `ticket.read` or `diagnostics.read` record. A ticket list writes
-`ticket.list`. The Users page finds one account by its full email address or
+`ticket.list`. The Accounts page finds one account by its full email address or
 account id and never lists every account. A user lookup or a ticket search
 writes `user.search` or `ticket.search` with a keyed fingerprint of the term
 instead of the term, at most once a minute per administrator for the same
@@ -121,9 +121,10 @@ npm run openapi:generate
 npm run openapi:check
 ```
 
-The portal has Overview, Support, Users, Feature flags, Releases, Product
-plans, Administrators, Audit log, and System views. The API enforces every
-permission independently of those role-filtered links.
+The portal has Overview, Support, Accounts, Mail, Releases, Feature flags,
+Plans, System, Administrators, and Audit log pages. Mail, Releases, and Plans
+appear only with the project profile. The API enforces every permission
+independently of those role-filtered links.
 
 ## Explicit non-capabilities
 

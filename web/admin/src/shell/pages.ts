@@ -1,18 +1,21 @@
-export type Page = 'overview' | 'support' | 'users' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
+export type Page = 'overview' | 'support' | 'users' | 'mail' | 'flags' | 'releases' | 'plans' | 'admins' | 'audit' | 'system'
 
 export const pageNames: Record<Page, string> = {
-  overview: 'Overview', support: 'Support', users: 'Users', flags: 'Feature flags', releases: 'Releases',
-  plans: 'Product plans', admins: 'Administrators', audit: 'Audit log', system: 'System',
+  overview: 'Overview', support: 'Support', users: 'Accounts', mail: 'Mail', flags: 'Feature flags', releases: 'Releases',
+  plans: 'Plans', admins: 'Administrators', audit: 'Audit log', system: 'System',
 }
 
+export const pageGroups: Page[][] = [['overview', 'support', 'users', 'mail'], ['releases', 'flags', 'plans'], ['system', 'admins', 'audit']]
+
 export const pageIcons: Record<Page, string> = {
-  overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  support: 'M4 13V11a8 8 0 0 1 16 0v7q0 3-4 3h-3M4 12H3v5h4v-5zM20 12h1v5h-4v-5z',
-  users: 'M14 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 20a7 5 0 0 1 14 0M17 5a3 3 0 0 1 0 6M18 15q3 1 3 5',
-  flags: 'M5 21V4c6-4 8 4 15 0v10c-7 4-9-4-15 0',
-  releases: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
-  plans: 'M3 5h18v14H3zM3 10h18M7 15h4',
-  admins: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5',
-  audit: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3',
-  system: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1',
+  overview: 'M4 4h6.500v6.500H4zM13.500 4H20v6.500h-6.500zM4 13.500h6.500V20H4zM13.500 13.500H20V20h-6.500z',
+  support: 'M4 5h16v11H10l-4.500 4v-4H4z',
+  users: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.500 20c.8-3.500 3.700-5 7.500-5s6.700 1.500 7.500 5',
+  mail: 'M3.500 6h17v12.500h-17zM4 7l8 6 8-6',
+  flags: 'M5.500 21V4c5-3 7.500 3 13 0v9.500c-5.500 3-8-3-13 0',
+  releases: 'M12 15V4M7.500 8.500 12 4l4.500 4.500M4 14v6h16v-6',
+  plans: 'M3.500 5.500h17v13h-17zM3.500 10h17M7 14.500h4',
+  admins: 'M12 3 4.500 6v5.500c0 4.500 3 7.500 7.500 9.500 4.500-2 7.500-5 7.500-9.500V6zM9 12l2.200 2.200L15.200 10',
+  audit: 'M6 3.500h12v17H6zM9 8h6M9 12h6M9 16h3.500',
+  system: 'M4 4.500h16v6H4zM4 13.500h16v6H4zM7.500 7.500h.1M7.500 16.500h.1',
 }

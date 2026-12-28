@@ -63,7 +63,7 @@ test('the user page shows the plan, the refunds and the last invoices', async ()
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -84,7 +84,7 @@ test('the panel says when Stripe could not list the invoices and hides when bill
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -97,7 +97,7 @@ test('the panel says when Stripe could not list the invoices and hides when bill
     return {}
   }, false)
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -172,7 +172,7 @@ test('the panel loads once per account and not again when the same user is reloa
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -226,7 +226,7 @@ test('labels follow the plan state, and earlier withdrawals, refusals and the in
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -254,7 +254,7 @@ test('the panel loads again after a refund from the console', async () => {
   })
   api.mutate.mockResolvedValue({ refund: { action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false } })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -283,7 +283,7 @@ test('a tripped limit says so and offers to try again', async () => {
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
@@ -304,7 +304,7 @@ test('an ended plan names its paid period and an unpaid plan says when it starte
       return {}
     })
     render(App)
-    await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+    await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
     await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
     await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })

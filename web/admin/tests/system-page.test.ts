@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { OperationalSnapshot } from '../src/lib/types'
 
@@ -20,6 +20,12 @@ const healthy: OperationalSnapshot = {
 }
 
 afterEach(() => { cleanup(); api.request.mockReset(); api.mutate.mockReset() })
+
+function service(name: string) {
+  return within(screen.getByRole('region', { name: 'Health' })).getByText(name).nextElementSibling?.textContent?.trim()
+}
+
+const healthLoaded = () => screen.findByText('API and database')
 
 function admin() {
   return { id: 'ops', email: 'ops@example.invalid', role: 'ops', mfaVerified: true, suspended: false, createdAt: '', permissions: ['system:read'] }
@@ -76,13 +82,13 @@ test('keeps health and queue failures independent and never requests mail config
     return { ...healthy, maintenance: { status: 'not_run' }, database: { status: 'unavailable', timedOut: true } }
   })
   render(App)
-  await screen.findByText('Health check unavailable.')
-  expect(screen.getByRole('button', { name: '0 active tickets' })).toBeTruthy()
+  await screen.findByText('Health could not be checked.')
+  expect(screen.getByRole('button', { name: '0 open tickets' })).toBeTruthy()
   failed = false
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByText('Database · Unavailable')).toBeTruthy()
-  expect(screen.getByText('Maintenance · Not run')).toBeTruthy()
-  expect(screen.queryByText('All systems ready')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByRole('button', { name: /^API and database ?Database unavailable$/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /^Maintenance ?Not run$/ })).toBeTruthy()
+  expect(screen.queryByText('Nothing needs you')).toBeNull()
   expect(api.request).not.toHaveBeenCalledWith('/v1/admin/system/config')
 })
 
@@ -96,13 +102,14 @@ test('an earlier health check cannot replace a newer snapshot after returning to
     return healthy
   })
   render(App)
-  await screen.findByText('Checking services…')
+  await screen.findByText('Checking…')
   pending = false
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
-  await screen.findByText('All systems ready')
+  await screen.findAllByText('Working')
   resolve({ ...healthy, api: { status: 'degraded' } })
   await new Promise((done) => setTimeout(done, 0))
-  expect(screen.getByText('All systems ready')).toBeTruthy()
+  expect(screen.queryByText('API degraded')).toBeNull()
+  expect(screen.getAllByText('Working').length).toBeGreaterThan(1)
   expect(screen.getByText('No overview.')).toBeTruthy()
 })
 
@@ -114,11 +121,12 @@ test.each(['ops', 'billing'])('limits overview data for %s without system access
   render(App)
   await screen.findByRole('heading', { name: 'Overview' })
   expect(api.request).not.toHaveBeenCalledWith('/v1/admin/system/health')
-  expect(screen.queryByText('Support queue')).toBeNull()
+  expect(screen.queryByText('Needs you')).toBeNull()
+  expect(screen.queryByText(/open ticket/)).toBeNull()
   expect(screen.queryByText('Admin sessions')).toBeNull()
-  if (role === 'billing') await screen.findByText('Account activity')
-  else expect(screen.queryByText('Account activity')).toBeNull()
-  expect(!!screen.queryByText('Activity history is unavailable.')).toBe(role === 'billing')
+  if (role === 'billing') await screen.findByText('Account details')
+  else expect(screen.queryByText('Account details')).toBeNull()
+  expect(!!screen.queryByText('Charts could not be loaded.')).toBe(role === 'billing')
 })
 
 test('shows health during a slow overview and ignores its error after navigation', async () => {
@@ -130,8 +138,8 @@ test('shows health during a slow overview and ignores its error after navigation
     return { flags: [] }
   })
   render(App)
-  await screen.findByText('Account email · 100+ pending, 100+ failed')
-  expect(screen.getByText('Loading totals…')).toBeTruthy()
+  await screen.findAllByText('100+ pending, 100+ failed')
+  expect(screen.getByText('Loading…')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Feature flags' }))
   reject(new Error('Old totals failed'))
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -158,7 +166,7 @@ test('refreshes Mail health and removes the report if access changes', async () 
     return { supportNotifyEmailConfigured: false, emailDeliveryConfigured: false }
   })
   render(App)
-  await screen.findByText('All systems ready')
+  await healthLoaded()
   vi.useFakeTimers()
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'View system' }))
@@ -186,9 +194,10 @@ test('a late account notification does not implicate mailbox delivery', async ()
     } }
   })
   render(App)
-  await screen.findByText('Account email · Degraded')
-  expect(screen.queryByText('Sesame Mail · Degraded')).toBeNull()
-  expect(screen.queryByText('All systems ready')).toBeNull()
+  await healthLoaded()
+  expect(service('Account email')).toBe('Degraded')
+  expect(service('Test Mail server')).toBe('Working')
+  expect(screen.queryByText('Nothing needs you')).toBeNull()
 })
 
 test('a slow or failed configuration leaves both queues visible and recovers on refresh', async () => {
@@ -296,7 +305,8 @@ test('a failed refresh clears monitored counts and Retry resumes polling in plac
     }
   })
   render(App)
-  await screen.findByText('Account email · 3 pending, 0 failed')
+  await healthLoaded()
+  expect(service('Account email')).toBe('3 pending, 0 failed')
   vi.useFakeTimers()
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'View system' }))
@@ -338,9 +348,9 @@ test.each([-120000, 120000])('Mail expires by elapsed time with a browser offset
     })
     render(App)
     await vi.advanceTimersByTimeAsync(0)
-    expect(screen.getByText('Account email · 3 pending, 0 failed')).toBeTruthy()
+    expect(service('Account email')).toBe('3 pending, 0 failed')
     await vi.advanceTimersByTimeAsync(1250)
-    expect(screen.getByText('Sesame Mail · Unavailable')).toBeTruthy()
+    expect(service('Test Mail server')).toBe('Unavailable')
     expect(screen.queryByText(/3 pending/)).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: 'View system' }))
     await vi.advanceTimersByTimeAsync(0)
@@ -360,6 +370,7 @@ test('a late response cannot extend Mail freshness or replace the next reading',
     api.request.mockImplementation(async (path: string) => {
       if (path.endsWith('/me')) return { admin: admin() }
       if (path.endsWith('/overview')) return { overview: {} }
+      if (path.endsWith('/mail/health')) return { configured: false }
       const first = ++calls === 1
       if (first) await new Promise(resolve => setTimeout(resolve, 2000))
       return { ...healthy, mail: {
@@ -370,12 +381,14 @@ test('a late response cannot extend Mail freshness or replace the next reading',
     })
     render(App)
     await vi.advanceTimersByTimeAsync(2000)
-    expect(screen.getByText('Sesame Mail · Unavailable')).toBeTruthy()
+    expect(service('Test Mail server')).toBe('Unavailable')
     await vi.advanceTimersByTimeAsync(30000)
-    expect(screen.getByText('All systems ready')).toBeTruthy()
+    expect(service('Test Mail server')).toBe('Working')
+    expect(screen.getByText('Nothing needs you')).toBeTruthy()
     await vi.advanceTimersByTimeAsync(61000)
     expect(calls).toBe(4)
-    expect(screen.getByText('All systems ready')).toBeTruthy()
+    expect(service('Test Mail server')).toBe('Working')
+    expect(screen.getByText('Nothing needs you')).toBeTruthy()
   } finally { vi.useRealTimers() }
 })
 
@@ -389,8 +402,9 @@ test.each([undefined, null, -1, 0, 61001, '60000', 0.5])('rejects a Mail lifetim
     } }
   })
   render(App)
-  await screen.findByText('Sesame Mail · Unavailable')
-  expect(screen.queryByText('All systems ready')).toBeNull()
+  await healthLoaded()
+  expect(service('Test Mail server')).toBe('Unavailable')
+  expect(screen.queryByText('Nothing needs you')).toBeNull()
 })
 
 test('leaving System releases the outstanding preview without retrying delivery', async () => {

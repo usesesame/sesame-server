@@ -57,7 +57,7 @@ afterEach(() => {
 test('loads product plans with their billing state', async () => {
   mockApp((path) => path === '/v1/admin/plans' ? { plans: [plan()] } : {})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Product plans' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Plans' }))
   expect(await screen.findByRole('heading', { name: 'Starter' })).toBeTruthy()
   expect(api.request).toHaveBeenCalledWith('/v1/admin/plans')
   expect((screen.getByLabelText('Price') as HTMLInputElement).value).toBe('4.99')
@@ -70,7 +70,7 @@ test('saves plan changes', async () => {
   mockApp((path) => path === '/v1/admin/plans' ? { plans: [plan()] } : {})
   api.mutate.mockResolvedValue({})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Product plans' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Plans' }))
   await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Starter Plus' } })
   await fireEvent.input(screen.getByLabelText('Price'), { target: { value: '5.99' } })
   await fireEvent.click(screen.getByLabelText('Available'))
@@ -87,7 +87,7 @@ test('saves plan changes', async () => {
 test('readonly staff cannot edit plans', async () => {
   mockApp((path) => path === '/v1/admin/plans' ? { plans: [plan()] } : {}, { role: 'readonly', permissions: [] })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Product plans' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Plans' }))
   expect((await screen.findByLabelText('Name') as HTMLInputElement).disabled).toBe(true)
   expect((screen.getByLabelText('Price') as HTMLInputElement).disabled).toBe(true)
   expect((screen.getByLabelText('Available') as HTMLInputElement).disabled).toBe(true)

@@ -1,34 +1,70 @@
-import { formatCount } from '../lib/labels'
-import type { Overview, ProjectNumbers } from '../lib/types'
+import { plural } from '../lib/format'
+import { formatCount, sentenceCase } from '../lib/labels'
+import { accountEmail, maintenanceAge, staleMail } from '../lib/system/health'
+import type { OperationalSnapshot, OperationalStatus, Overview, ProjectNumbers } from '../lib/types'
 
 export type QueueFilter = { priority?: string; assigned?: string; overdue?: boolean }
-type QueueLink = { label: string; count: number; filter: QueueFilter }
+export type Need = { title: string; level: 'bad' | 'warn'; filter: QueueFilter }
+export type Service = { name: string; level: 'ok' | 'warn' | 'bad'; text: string; page?: 'mail' }
 
-export function queueLinks(value: Overview): QueueLink[] {
-  const links: (Omit<QueueLink, 'count'> & { count?: number })[] = [
-    { label: 'Active', count: value.openTickets, filter: {} },
-    { label: 'Unassigned', count: value.unassignedTickets, filter: { assigned: 'unassigned' } },
-    { label: 'Urgent', count: value.urgentTickets, filter: { priority: 'urgent' } },
-    { label: 'Overdue', count: value.overdueTickets, filter: { overdue: true } },
+export function ticketNeeds(value: Overview): Need[] {
+  const needs: [number | undefined, string, Need['level'], QueueFilter][] = [
+    [value.urgentTickets, 'urgent', 'bad', { priority: 'urgent' }],
+    [value.overdueTickets, 'overdue', 'bad', { overdue: true }],
+    [value.unassignedTickets, 'unassigned', 'warn', { assigned: 'unassigned' }],
   ]
-  return links.filter((link): link is QueueLink => typeof link.count === 'number')
+  return needs.flatMap(([count, word, level, filter]) => count ? [{ title: plural(count, `${word} ticket`, `${word} tickets`), level, filter }] : [])
 }
 
-function availableCounts(entries: [string, number | undefined][]) {
-  return entries.filter((entry): entry is [string, number] => typeof entry[1] === 'number').map(([label, count]) => [label, formatCount(count)])
+function level(status: OperationalStatus): Service['level'] {
+  if (status === 'ready') return 'ok'
+  return status === 'unavailable' ? 'bad' : 'warn'
 }
 
-export function accountFigures(value: Overview, numbers: ProjectNumbers | null) {
-  return availableCounts([
-    ['Accounts', value.users], ['New · 7 days', value.newUsersThisWeek],
-    ['Web users · 30 days', numbers?.webActive30d], ['Active desktops · 7 days', numbers?.desktopsActive7d],
-  ])
+function worst(name: string, parts: [string, OperationalStatus][]): Service {
+  const failing = parts.filter(([, status]) => status !== 'ready')
+  if (!failing.length) return { name, level: 'ok', text: 'Working' }
+  return {
+    name,
+    level: failing.some(([, status]) => status === 'unavailable') ? 'bad' : 'warn',
+    text: failing.map(([part, status]) => `${part} ${sentenceCase(status).toLowerCase()}`).join(', '),
+  }
 }
 
-export function extraFigures(value: Overview, numbers: ProjectNumbers | null, includeAdmins: boolean) {
-  return availableCounts([
-    ['Beta grants', value.betaUsers], ['Setup incomplete', value.unverifiedUsers], ['Suspended', value.suspendedUsers],
-    ['Admin sessions', includeAdmins ? value.activeAdminSessions : undefined], ['New in 30 days', numbers?.newAccounts30d],
-    ['Sync vaults', numbers?.syncVaults], ['Accounts with Sync', numbers?.syncLicences],
-  ])
+function emailText({ status, counts }: ReturnType<typeof accountEmail>) {
+  if (counts && !counts.startsWith('0 pending, 0 failed') && (status === 'ready' || status === 'degraded')) return counts
+  return status === 'ready' ? 'Working' : sentenceCase(status)
+}
+
+export function services(snapshot: OperationalSnapshot, now: number, downloads: boolean): Service[] {
+  const email = accountEmail(snapshot, now)
+  const maintenance = snapshot.maintenance
+  const rows: Service[] = [
+    worst('API and database', [['API', snapshot.api.status], ['Database', snapshot.database.status], ['Schema', snapshot.schema.status]]),
+    { name: 'Account email', level: level(email.status), text: emailText(email) },
+    ...(downloads ? [worst('Downloads', [['Release checks', snapshot.releasePipeline.status], ['Delivery', snapshot.artifactDelivery.status]])] : []),
+    { name: 'Maintenance', level: level(maintenance.status), text: maintenance.status === 'ready' ? maintenanceAge(maintenance.lastRunAt) : sentenceCase(maintenance.status) },
+  ]
+  if (snapshot.mail) {
+    const status = staleMail(snapshot.mail, now) ? 'unavailable' : snapshot.mail.status
+    rows.push({ name: 'Test Mail server', level: level(status), text: status === 'ready' ? 'Working' : sentenceCase(status) })
+  }
+  return rows
+}
+
+export function accountStates(value: Overview, numbers: ProjectNumbers | null, includeAdmins: boolean): [string, string][] {
+  const states: [string, number | undefined][] = [
+    ['Accounts', numbers ? undefined : value.users], ['New in 7 days', value.newUsersThisWeek], ['New in 30 days', numbers?.newAccounts30d],
+    ['Setup incomplete', value.unverifiedUsers], ['Beta access', value.betaUsers], ['Suspended', value.suspendedUsers],
+    ['Admin sessions', includeAdmins ? value.activeAdminSessions : undefined],
+  ]
+  return states.flatMap(([label, count]) => typeof count === 'number' ? [[label, formatCount(count)] as [string, string]] : [])
+}
+
+const PLATFORM_NAMES: Record<string, string> = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
+
+export function desktopLabel(name: string, kind: 'platform' | 'version'): string {
+  if (!name) return 'Unknown'
+  if (name === 'other') return 'Other'
+  return kind === 'platform' ? PLATFORM_NAMES[name] ?? name : name
 }

@@ -46,11 +46,11 @@ const actions: Action[] = [
   { name: 'ending Sync', sends: `DELETE ${user}/sync-licence`, role: 'billing', account: manualLicence, run: () => onAccount(() => press('End Sync'), () => confirmStrip('End Sync')) },
   { name: 'refunding a payment', sends: `POST ${user}/billing/refund`, body: { action: 'refund_end', reason: 'goodwill', invoiceId: 'in_fictional0001' }, role: 'billing', run: () => onAccount(() => press('Refund the latest payment'), async () => fireEvent.click(await screen.findByLabelText('End the plan now')), () => choose('Reason, shown only to staff', 'goodwill'), () => confirmStrip('Refund payment')) },
   { name: 'joining the owner update ring', sends: `POST ${user}/owner-release`, run: () => onAccount(() => press('Add to owner update ring')) },
-  { name: 'creating a sign-up link', sends: 'POST /v1/admin/invites', body: { expiresInHours: 72 }, role: 'support', run: async () => { await openSection('Users'); await press('Create invite link') } },
+  { name: 'creating a sign-up link', sends: 'POST /v1/admin/invites', body: { expiresInHours: 72 }, role: 'support', run: async () => { await openSection('Accounts'); await press('Create invite link') } },
   { name: 'changing registration', sends: 'PATCH /v1/admin/flags/registration_mode', body: { value: 'closed' }, role: 'ops', run: async () => { await openSection('Feature flags'); await choose('Registration setting', 'closed'); await confirmStrip('Apply change') } },
   { name: 'pausing Mail test registration', sends: 'PATCH /v1/admin/flags/registration_mode', body: { value: 'closed', mailTestUpdatedAt: '2026-09-01T00:00:00Z' }, role: 'ops', mailTest: true, run: async () => { await openSection('Feature flags'); await choose('Mail test registration setting', 'closed'); await confirmStrip('Pause registration') } },
   { name: 'switching a flag', sends: 'PATCH /v1/admin/flags/public_download', body: { value: 'true' }, role: 'ops', run: async () => { await openSection('Feature flags'); await choose('Public download setting', 'true') } },
-  { name: 'saving a plan', sends: 'PATCH /v1/admin/plans/plan-sync', body: { id: 'plan-sync', name: 'Sesame Sync', price: '2.00 EUR', annualPrice: '10.00 EUR', billing: 'monthly', description: 'Keeps desktops in step.', available: true, includes: [] }, role: 'billing', run: async () => { await openSection('Product plans'); await type('Price', '2.00 EUR'); await press('Save plan') } },
+  { name: 'saving a plan', sends: 'PATCH /v1/admin/plans/plan-sync', body: { id: 'plan-sync', name: 'Sesame Sync', price: '2.00 EUR', annualPrice: '10.00 EUR', billing: 'monthly', description: 'Keeps desktops in step.', available: true, includes: [] }, role: 'billing', run: async () => { await openSection('Plans'); await type('Price', '2.00 EUR'); await press('Save plan') } },
   { name: 'publishing a release', sends: 'POST /v1/admin/releases/release-draft/publish', body: { expectedManifestRevision: 4 }, role: 'ops', run: async () => { await openSection('Releases'); await press('Publish'); await confirmStrip('Publish now') } },
   { name: 'changing a rollout', sends: 'POST /v1/admin/releases/release-live/rollout', body: { expectedManifestRevision: 4, rolloutPercent: 25 }, role: 'ops', run: async () => { await openSection('Releases'); await type('Rollout percentage', '25'); await press('Set rollout') } },
   { name: 'stopping a release', sends: 'POST /v1/admin/releases/release-live/emergency-stop', body: { expectedManifestRevision: 4 }, role: 'ops', run: async () => { await openSection('Releases'); await press('Emergency stop'); await confirmStrip('Stop now') } },
@@ -58,7 +58,7 @@ const actions: Action[] = [
   { name: 'showing the extension', sends: 'PATCH /v1/admin/flags/browser_extension_visible', body: { value: 'true' }, role: 'ops', run: async () => { await openSection('Releases'); await choose('Show the Chrome extension on the website', 'true') } },
   { name: 'moving a store package on', sends: 'POST /v1/admin/extension-publications/publication-test/transition', body: { expectedStateRevision: 1, to: 'uploaded', evidence: {} }, role: 'ops', run: async () => { await openSection('Releases'); await fireEvent.click(await screen.findByText('Mark uploaded')); await fireEvent.click(document.querySelector('.package-records .confirm-actions button')!) } },
   { name: 'recording a store package', sends: 'POST /v1/admin/extension-publications', body: { store: 'chrome', version: '0.2.0', packageSha256: 'd'.repeat(64), filename: 'fictional.zip', packageBytes: 42 }, role: 'ops', run: async () => { await openSection('Releases'); await type('Version', '0.2.0'); await type('Package sha256', 'd'.repeat(64)); await type('Package bytes', '42'); await type('File name', 'fictional.zip'); await fireEvent.click(screen.getByText('Record built package')) } },
-  { name: 'revoking a sign-up link', sends: `DELETE /v1/admin/invites/${unusedLink.id}`, role: 'support', mailTest: true, run: async () => { await openSection('Users'); await press('Revoke link eeeeeeeeeeee'); await confirmStrip('Revoke link') } },
+  { name: 'revoking a sign-up link', sends: `DELETE /v1/admin/invites/${unusedLink.id}`, role: 'support', mailTest: true, run: async () => { await openSection('Accounts'); await press('Revoke link eeeeeeeeeeee'); await confirmStrip('Revoke link') } },
   { name: 'inviting an administrator', sends: 'POST /v1/admin/admins', body: { email: 'new@example.invalid', role: 'support' }, run: async () => { await openSection('Administrators'); await type('Administrator email', 'new@example.invalid'); await press('Create setup link') } },
   { name: 'changing a role', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'billing', suspended: false }, run: async () => { await openSection('Administrators'); await choose('Role for ops@example.invalid', 'billing'); await confirmStrip('Change role') } },
   { name: 'suspending an administrator', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'ops', suspended: true }, run: async () => { await openSection('Administrators'); await fireEvent.click((await screen.findAllByRole('button', { name: 'Suspend' }))[1]) } },
@@ -133,6 +133,34 @@ test('cancelling the confirmation leaves Mail test registration as it was, witho
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('Escape on a change that waits to be confirmed sends nothing', async () => {
+  const server = serve({})
+  await onAccount(() => press('Delete account'))
+  const action = within(await screen.findByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Delete permanently' })
+  action.focus()
+  for (const type of ['keyDown', 'keyUp'] as const) await fireEvent[type](action, { key: 'Escape' })
+  await settled()
+  expect(server.changes()).toEqual([])
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('Escape cancels the confirmation, but not while it is being checked', async () => {
+  const server = serve({})
+  await onAccount(() => press('Grant beta'))
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await settled()
+  expect(server.changes()).toHaveLength(1)
+
+  await press('Grant beta')
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  server.routes['POST /v1/admin/auth/step-up'] = () => new Promise(() => {})
+  await confirmIdentity()
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.getByRole('dialog', { name: 'Confirm it is you' })).toBeTruthy()
+})
+
 test('signing out with a confirmation open drops it, and the next administrator confirms only their own action', async () => {
   const server = serve({})
   server.nextSignIn = { ...server.signedIn, id: 'admin-next', email: 'next@example.invalid' }
@@ -143,7 +171,7 @@ test('signing out with a confirmation open drops it, and the next administrator 
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(server.changes()).toHaveLength(1)
 
-  await openSection('Product plans')
+  await openSection('Plans')
   await press('Save plan')
   const own = await screen.findByRole('dialog', { name: 'Confirm it is you' })
   expect((within(own).getByLabelText('Admin password') as HTMLInputElement).value).toBe('')

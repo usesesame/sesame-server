@@ -13,6 +13,7 @@
         "lint": "eslint .",
         "check": "svelte-check --tsconfig ./tsconfig.json && node ./node_modules/@typescript/native/bin/tsc --noEmit",
         "design:tokens:check": "node scripts/design-tokens-contract.mjs",
+        "design:tokens:sync": "node scripts/design-tokens-contract.mjs --write",
         "test": "vitest run",
         "release:check": "npm run design:tokens:check && npm run lint && npm run check && npm run build",
         "ci": "npm run design:tokens:check && npm run lint && npm run check"

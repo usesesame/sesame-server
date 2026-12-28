@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/svelte'
 import { vi } from 'vitest'
-import type { AdminAccount, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Permission, Plan, ProjectNumbers, Release, Role, SavedReply, TicketDetail, User } from '../src/lib/types'
+import type { AdminAccount, DiagnosticsReport, ExtensionPublication, Flag, LiveMailReport, OperationalSnapshot, Permission, Plan, ProjectNumbers, Release, Role, SavedReply, TicketDetail, User } from '../src/lib/types'
 
 export type Call = { method: string; path: string; body?: unknown }
 export type Route = (call: Call) => unknown
@@ -52,13 +52,13 @@ export function release(id: string, overrides: Partial<Release> = {}): Release {
 
 const publication: ExtensionPublication = { id: 'publication-test', store: 'chrome', version: '0.1.0', packageSha256: 'c'.repeat(64), packageBytes: 48213, filename: 'sesame-extension-0.1.0-chrome.zip', status: 'built', evidence: {}, stateRevision: 1, createdAt: '2026-09-07T00:00:00Z', updatedAt: '2026-09-07T00:00:00Z', audit: [] }
 
-const health: OperationalSnapshot = {
+export const health: OperationalSnapshot = {
   api: { status: 'ready' }, version: { version: '0.7.11', commit: 'abc123' }, schema: { status: 'ready', version: '36' }, database: { status: 'ready', timedOut: false }, releasePipeline: { status: 'ready' }, artifactDelivery: { status: 'not_configured' }, emailOutbox: { status: 'ready', pending: 2, failed: 0 }, maintenance: { status: 'ready', lastRunAt: '2026-12-01T10:00:00Z' },
 }
 
 const numbers: ProjectNumbers = {
   accounts: 12, verifiedAccounts: 11, newAccounts30d: 3, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, platforms: [{ name: 'linux', count: 4 }, { name: 'windows', count: 2 }], versions: [{ name: '0.8.0', count: 6 }],
-  days: ['2026-11-16', '2026-11-23', '2026-11-30'].map((day, index) => ({ day, accounts: 10 + index, verifiedAccounts: 9, newAccounts: 1, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, newTickets: 0 })),
+  days: [15, 8, 1].map((ago, index) => ({ day: new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10), accounts: 10 + index, verifiedAccounts: 9, newAccounts: 1, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, newTickets: 0 })),
 }
 
 const plan: Plan = { id: 'plan-sync', name: 'Sesame Sync', price: '1.00 EUR', annualPrice: '10.00 EUR', billing: 'monthly', description: 'Keeps desktops in step.', available: true, includes: [] }
@@ -135,7 +135,7 @@ export class FakeAdminServer {
       return {}
     }
     if (method !== 'GET') return this.change(path)
-    if (path === 'overview') return { overview: { users: 12, newUsersThisWeek: 2, betaUsers: 3, unverifiedUsers: 1, suspendedUsers: 0, activeAdminSessions: 1, openTickets: 2, unassignedTickets: 1, urgentTickets: 0, overdueTickets: 1 }, numbers }
+    if (path === 'overview') return this.overview()
     if (path === 'support') return { tickets: this.tickets, total: this.tickets.length }
     if (path === 'support/assignees') return { assignees: [{ id: 'admin-support', email: 'support@example.invalid' }] }
     if (path.startsWith('support/')) return { ticket: this.tickets.find((item) => item.id === path.slice(8)), mail: { deliveryConfigured: true, staffNotifyConfigured: true } }
@@ -152,8 +152,22 @@ export class FakeAdminServer {
     if (path === 'admins') return { admins: [staff('super'), staff('ops', { mfaVerified: false, lastLoginAt: undefined })] }
     if (path === 'audit' || path === 'audit/me') return { entries: [{ id: 1, adminEmail: this.signedIn.email, action: 'user.suspend', targetType: 'account', targetId: 'account-one', detail: {}, createdAt: '2026-11-01T00:00:00Z' }] }
     if (path === 'system/health') return health
+    if (path === 'mail/health') return { configured: false } satisfies LiveMailReport
     if (path === 'system/config') return { supportNotifyEmailConfigured: true, emailDeliveryConfigured: true }
     return refusal(404, 'not_found', 'Not found.')
+  }
+
+  private overview() {
+    const { role, permissions } = this.signedIn
+    const support = permissions.includes('support:read')
+    return {
+      overview: {
+        ...(permissions.includes('users:read') && { users: 12, newUsersThisWeek: 2, betaUsers: 3, unverifiedUsers: 1, suspendedUsers: 0 }),
+        ...(support && { openTickets: 2, unassignedTickets: 1, urgentTickets: 0, overdueTickets: 1 }),
+        ...(['super', 'readonly'].includes(role) && { activeAdminSessions: 1 }),
+      },
+      ...(permissions.includes('users:read') && { numbers: support ? numbers : { ...numbers, days: numbers.days.map((day) => ({ ...day, newTickets: undefined })) } }),
+    }
   }
 
   private identity() {
@@ -192,7 +206,7 @@ export async function press(name: string | RegExp) {
 }
 
 export async function lookUp(query: string) {
-  await openSection('Users')
+  await openSection('Accounts')
   await type('Find a user', query)
   await press('Find')
 }

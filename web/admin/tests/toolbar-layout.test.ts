@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, test } from 'vitest'
 
@@ -16,7 +16,7 @@ function sheet() {
 function declarations(rules: CSSRuleList, selector: string) {
   return [...rules]
     .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
-    .filter((rule) => rule.selectorText.split(',').map((part) => part.trim()).includes(selector))
+    .filter((rule) => rule.selectorText === selector || rule.selectorText.split(',').map((part) => part.trim()).includes(selector))
     .map((rule) => rule.style)
 }
 
@@ -72,24 +72,25 @@ test('keeps the page title, workspaces and resting fields free of bars and outli
   }
 })
 
-test('uses the current portal title, action and keyboard focus styles', () => {
+test('uses the display title, gold action and thin field ring', () => {
   const rules = sheet().cssRules
   const value = (selector: string, property: string) => declarations(rules, selector)
     .map((style) => style.getPropertyValue(property)).filter(Boolean).at(-1)
-  expect(value('.page-head h1', 'font-family')).toBe('var(--font-ui)')
-  expect(value(':root', '--portal-panel')).toBe('light-dark(#fffefb, #1e2922)')
-  expect(value(':root', '--portal-primary')).toBe('#f6cb5d')
-  expect(value('.primary', 'background')).toBe('var(--portal-primary)')
-  expect(value('.sidebar nav button[aria-current="page"]', 'background')).toBe('var(--portal-nav-active)')
-  expect(value(':focus-visible', 'outline')).toBe('var(--focus-outline)')
-  expect(value('textarea:focus', 'box-shadow')).toBe('var(--field-ring)')
+  expect(css).toContain('var(--type-6)/1.2 var(--font-display)')
+  expect(value('.primary', 'background')).toBe('var(--gold)')
+  expect(value('.marker', 'background')).toBe('var(--frame-key)')
+  expect(value(':is(input, select, textarea):focus', 'box-shadow')).toBe('var(--well-focus)')
+  expect(value(':focus-visible', 'outline')).toBe('.125rem solid var(--focus-ring)')
 })
 
-test('account details use the same heading and touch size as the workspace', () => {
-  const rules = sheet().cssRules
-  const values = (selector: string, property: string) => declarations(rules, selector)
-    .map((style) => style.getPropertyValue(property)).filter(Boolean)
-  expect(values('.detail-head h2', 'font-family')).toContain('var(--font-ui)')
-  expect(values('.detail-head button', 'min-width')).toContain('var(--portal-tap)')
-  expect(values('.detail-head button', 'min-height')).toContain('var(--portal-tap)')
+test('the close button of an opened account is large enough to touch', () => {
+  const style = declarations(sheet().cssRules, '.detail-head button').at(-1)!
+  expect(style.getPropertyValue('min-width')).toBe('var(--control-lg)')
+  expect(style.getPropertyValue('min-height')).toBe('var(--control-lg)')
+})
+
+test('every image in the styles is a file of our own, because the page refuses inline ones', () => {
+  const images = [...css.matchAll(/url\("?([^")]+)"?\)/g)].map((match) => match[1])
+  expect(images.length).toBeGreaterThan(0)
+  for (const image of images) expect(existsSync(path.join(process.cwd(), 'public', image)), image).toBe(true)
 })

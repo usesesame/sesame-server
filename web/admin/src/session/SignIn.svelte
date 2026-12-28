@@ -1,5 +1,6 @@
 <script lang="ts">
   import { mutate } from '../lib/api'
+  import Brand from '../shell/Brand.svelte'
   import type { AdminIdentity, AdminSetup, SessionState } from './session.svelte'
 
   const { session, setup }: { session: SessionState; setup: AdminSetup | null } = $props()
@@ -39,7 +40,7 @@
 
 <main class="auth-shell">
   <section class="auth-panel">
-    <div class="brand"><img src="/favicon.svg" alt="" /><span>Sesame</span><small>Administration</small></div>
+    <Brand />
     {#if setup}
       <h1>Secure your admin account</h1><p>Use an authenticator app to add this key, then confirm a current code. MFA is required for every administrator.</p>
       <form onsubmit={completeSetup}>
@@ -51,7 +52,7 @@
         <button type="submit" class="primary" disabled={session.busy || password.length < 12 || code.length !== 6}>Finish setup</button>
       </form>
     {:else}
-      <h1>Admin sign in</h1><p>This is separate from a Sesame website account.</p>
+      <h1>Admin sign in</h1>
       <form onsubmit={login}>
         <label>Email<input type="email" bind:value={email} autocomplete="username" /></label>
         <label>Password<input type="password" bind:value={password} autocomplete="current-password" /></label>

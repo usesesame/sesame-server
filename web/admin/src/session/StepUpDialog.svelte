@@ -58,6 +58,10 @@
     for (const waiter of finished) waiter.finish(renewed)
   }
 
+  function closeOnEscape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && open && !busy) finish(false)
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault()
     if (!open || busy || !ready) return
@@ -79,6 +83,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={closeOnEscape} />
 
 {#if visible && open}
   <div class="stepup-backdrop">

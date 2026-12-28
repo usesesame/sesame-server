@@ -1,20 +1,31 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const DESKTOP_COMMIT = 'e8309076790ad6b7bd54a6699faa5401ee840adf'
-const TOKENS_SHA256 = 'f9f0937aa9dd860e02ed94e97ebee37e9928563e35e9925318f93a4101e78a3d'
-const tokensBytes = readFileSync(join(root, 'design', 'tokens.css'))
-const tokensDigest = createHash('sha256').update(tokensBytes).digest('hex')
-assert.equal(
-  tokensDigest,
-  TOKENS_SHA256,
-  `design/tokens.css does not match the desktop token copy at ${DESKTOP_COMMIT}: ${tokensDigest}`,
-)
-const tokens = tokensBytes.toString('utf8')
+const tokens = readFileSync(join(root, 'design', 'tokens.css'), 'utf8')
+const TOKENS_SHA256 = 'ce22fdf2e3845482c3dc672a29af66dabc4a1a363616ba22e62ae522a0e1f752'
+const tokensDigest = createHash('sha256').update(tokens, 'utf8').digest('hex')
+assert.equal(tokensDigest, TOKENS_SHA256, `design/tokens.css is not the native desktop copy: ${tokensDigest}`)
+
+const darkPath = join(root, 'src', 'dark-tokens.css')
+const darkRules = tokens.match(/:root\[data-theme="dark"\] \{\n([\s\S]*?)\n\}/)
+assert.ok(darkRules, 'design/tokens.css has no dark palette')
+const darkTokens = [
+  '/* GENERATED FILE. Do not edit. Written from design/tokens.css by npm run design:tokens:sync. */',
+  '',
+  '@media (prefers-color-scheme: dark) {',
+  '  :root:not([data-theme="light"]) {',
+  ...darkRules[1].split('\n').map((line) => (line ? `  ${line}` : line)),
+  '  }',
+  '}',
+  '',
+].join('\n')
+if (process.argv.includes('--write')) writeFileSync(darkPath, darkTokens)
+assert.equal(readFileSync(darkPath, 'utf8'), darkTokens, 'src/dark-tokens.css is out of date. Run npm run design:tokens:sync.')
+
 const files = readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile() && /\.(?:css|svelte|ts)$/.test(entry.name))
   .map((entry) => ({ path: join(entry.parentPath, entry.name), text: readFileSync(join(entry.parentPath, entry.name), 'utf8') }))
@@ -30,7 +41,7 @@ const required = new Set(usages.filter((match) => !match[2].includes(',')).map((
 const missing = [...required].filter((name) => !defined.has(name)).sort()
 
 assert.deepEqual(missing, [], `undefined admin design tokens: ${missing.join(', ')}`)
-assert.match(main, /import ['"]\.\.\/design\/tokens\.css['"]/)
+assert.match(main, /import ['"]\.\.\/design\/tokens\.css['"]\nimport ['"]\.\/dark-tokens\.css['"]\nimport ['"]\.\/app\.css['"]/)
 assert.doesNotMatch(main, /\.\.\/\.\.\/design/)
 
 for (const file of files.filter((file) => file.path.endsWith('.svelte'))) {
@@ -40,11 +51,11 @@ for (const file of files.filter((file) => file.path.endsWith('.svelte'))) {
 for (const retired of ['--border-input-focus', '--focus-glow', '--field-border-focus']) {
   assert.ok(
     !tokens.includes(`${retired}:`),
-    `${retired} is declared again. Focus is --field-ring alone; hover is --field-border-hover.`,
+    `${retired} is declared again. Focus is --well-focus alone; hover is --input-bg-hover.`,
   )
 }
-assert.match(tokens, /--field-ring:/)
-assert.match(tokens, /--field-border-hover:/)
+assert.match(tokens, /--well-focus:/)
+assert.match(tokens, /--input-bg-hover:/)
 
 const cssChunks = (path, text) => {
   if (path.endsWith('.css')) return [text]
@@ -116,7 +127,7 @@ for (const block of appBlocks) {
 }
 const unsilenced = []
 for (const block of appBlocks) {
-  if (!/box-shadow:[^;{}]*var\(--field-ring(-danger)?\)/.test(block.body)) continue
+  if (!/box-shadow:[^;{}]*var\(--well-focus\)/.test(block.body)) continue
   for (const part of selectorParts(block.selector)) {
     const wrapper = part.match(/^(.+?)(:focus-within|:has\(input:focus\))$/)
     if (!wrapper) continue
@@ -129,4 +140,4 @@ for (const block of appBlocks) {
 }
 assert.deepEqual(unsilenced, [], `a field would draw two concentric halos:\n  ${unsilenced.join('\n  ')}`)
 
-console.log(`Admin design contract: ${used.size} used tokens resolve inside the repository. Tokens match desktop ${DESKTOP_COMMIT} (${TOKENS_SHA256}).`)
+console.log(`Admin design contract: ${used.size} used tokens resolve inside the repository. Tokens match the native desktop (${TOKENS_SHA256}).`)
