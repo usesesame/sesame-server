@@ -117,6 +117,15 @@ describe('the next administrator', () => {
   })
 })
 
+test('support staff get no way to delete an account or change the owner update ring', async () => {
+  const server = start('support')
+  await lookUp('account-one@example.invalid')
+  expect(await screen.findByRole('button', { name: 'Suspend' })).toBeTruthy()
+  expect(server.profile).toBe('project')
+  expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add to owner update ring' })).toBeNull()
+})
+
 test('an expired session leaves no earlier totals, queue, account, flags or service state on the page', async () => {
   const server = start()
   await screen.findByText('Account activity')
