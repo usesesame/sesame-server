@@ -1,6 +1,6 @@
 <script lang="ts">
   import Chart from '../lib/charts/Chart.svelte'
-  import { DAY, WEEK, dailyPoints, periodStart, recordedSum, shortDay, sumBetween, weeklySums, type Point } from '../lib/charts/points'
+  import { DAY, HOUR, WEEK, dailyPoints, periodStart, recordedSum, shortDay, sumBetween, weeklySums, type Point } from '../lib/charts/points'
   import Range from '../lib/charts/Range.svelte'
   import { plural } from '../lib/format'
   import { formatCount } from '../lib/labels'
@@ -13,7 +13,8 @@
   let cursor = $state<number | null>(null)
 
   const onPoint = (at: number | null) => { cursor = at }
-  const points = $derived((pick: (day: DailyTotals) => (number | undefined)[]) => dailyPoints(numbers.days, pick))
+  const settled = () => Date.now() - 2 * HOUR
+  const points = $derived((pick: (day: DailyTotals) => (number | undefined)[]) => dailyPoints(numbers.days, pick, settled()))
   const accounts = $derived(points((day) => [day.accounts, day.verifiedAccounts]))
   const joined = $derived(points((day) => [day.newAccounts]))
   const desktops = $derived(points((day) => [day.desktopsActive7d, day.desktopsLinked]))
@@ -25,7 +26,7 @@
   const end = $derived((accounts.at(-1)?.t ?? 0) + DAY)
   const period = $derived(start.whole ? `in ${periods.find((item) => item.id === days)!.name}` : `since ${shortDay(start.from)}`)
   const grain = $derived(days === 28 ? DAY : WEEK)
-  const columns = $derived((daily: Point[]) => days === 28 ? daily : weeklySums(daily, Date.now()))
+  const columns = $derived((daily: Point[]) => days === 28 ? daily : weeklySums(daily, settled()))
 
   const signed = (value: number) => value === 0 ? 'No change' : `${value > 0 ? '+' : '−'}${formatCount(Math.abs(value))}`
 

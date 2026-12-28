@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
 import { DAY, HOUR } from '../src/lib/charts/points'
-import { byteScale, duration, hourlyPoints, mailFacts, peaks } from '../src/lib/mail/readings'
+import { byteScale, duration, hourlyPoints, liveMailNews, mailFacts, peaks } from '../src/lib/mail/readings'
 import type { LiveMailReport, MailHour, MailReading, Role } from '../src/lib/types'
 import { deferred } from './deferred'
 import { FakeAdminServer, health, openSection, press, refusal, signOutAndIn } from './fakeAdminServer'
@@ -175,6 +175,25 @@ test('a page that stays open keeps the newest reading and never calls it old', a
   expect(reads(server)).toBeGreaterThanOrEqual(7)
 })
 
+test.each(['Overview', 'Mail'])('a reading that ran out on the way never looks current on %s', async (page) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const slow = deferred()
+  start(() => slow.promise)
+  await openSection(page)
+  const seen = new Set<string>()
+  const watcher = new MutationObserver(() => {
+    const text = page === 'Mail' ? status() : [within(screen.getByRole('region', { name: 'Health' })).queryByText('Mail')?.nextElementSibling?.textContent?.trim()]
+    for (const item of text) if (item) seen.add(item)
+  })
+  watcher.observe(document.body, { subtree: true, childList: true, characterData: true })
+  await act(() => vi.advanceTimersByTimeAsync(3_000))
+  await act(() => slow.resolve(answer({ freshForMs: 2_000 })))
+  await waitFor(() => expect(seen.size).toBeGreaterThan(0))
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  watcher.disconnect()
+  expect([...seen]).toEqual([expect.stringMatching(/^No numbers since /)])
+})
+
 test('the time an answer took counts against how long its reading is current', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const slow = deferred()
@@ -248,6 +267,9 @@ test('free disk space is counted exactly', () => {
   for (let percent = 0; percent <= 100; percent++) expect(free((100 - percent) * 8e8, 80e9)).toBe(`${percent}%`)
   expect(free(80e9 * 0.85 + 1, 80e9)).toBe('14%')
   expect(free(80e9 - 1, 80e9)).toBe('0%')
+  const full = { ...healthy, diskUsedBytes: 74.4e9, diskTotalBytes: 80e9, problems: ['disk' as const] }
+  expect(mailFacts(full, null).find((item) => item.name === 'Disk free')).toMatchObject({ value: '7%', level: 'bad' })
+  expect(liveMailNews({ report: { configured: true, current: full, deletions: { waiting: 0 }, hours: [] }, failed: false })).toEqual([{ level: 'bad', text: 'Disk has 7% free' }])
 })
 
 test('a hidden tab waits and checks once when it is seen again', async () => {

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import Chart from '../src/lib/charts/Chart.svelte'
 import { DAY, HOUR, WEEK, type Point } from '../src/lib/charts/points'
+import { peaks } from '../src/lib/mail/readings'
 
 const monday = Date.parse('2026-11-02T00:00:00Z')
 const every = (step: number, values: (number | null)[]): Point[] => values.map((value, index) => ({ t: monday + index * step, values: [value] }))
@@ -93,6 +94,49 @@ test('local days and hours keep their names across a clock change', () => {
   cleanup()
   const hourly = Array.from({ length: 13 }, (_, index) => ({ t: Date.parse('2026-10-24T21:00:00Z') + index * HOUR, values: [3] }))
   expect(draw({ kind: 'line', points: hourly, from: hourly[0].t, step: HOUR, local: true }).texts('.tick')).toEqual(['09:00 AM', '06:00 AM', '03:00 AM', '12:00 AM'])
+  cleanup()
+  const spring = Array.from({ length: 12 }, (_, index) => ({ t: Date.parse('2026-03-28T22:00:00Z') + index * HOUR, values: [3] }))
+  expect(draw({ kind: 'line', points: spring, from: spring[0].t, step: HOUR, local: true }).texts('.tick')).toEqual(['12:00 PM', '09:00 AM', '06:00 AM', '04:00 AM', '12:00 AM'])
+})
+
+test('the first and the last column of a window keep the hour that a clock change adds', async () => {
+  vi.stubEnv('TZ', 'Europe/Vilnius')
+  const hours = (from: string, count: number, first: number) => Array.from({ length: count }, (_, index) => ({ t: Date.parse(from) + index * HOUR, values: [index ? 3 : first] }))
+  for (const [from, count, size, label] of [['2026-10-25T03:00:00Z', 168, 6 * HOUR, 'Sun, Oct 25, 12:00 AM to 06:00 AM'], ['2026-10-25T21:00:00Z', 720, DAY, 'Sun, Oct 25']] as const) {
+    const points = peaks(hours(from, count, 96), size)
+    const { read, readout } = draw({ kind: 'columns', points, from: Date.parse(from), step: size, local: true, cursor: points[0].t })
+    expect(read('d', 'path.column')).toHaveLength(points.length)
+    expect(readout()).toBe(`96${label}`)
+    cleanup()
+  }
+  const day = peaks(hours('2026-10-23T21:00:00Z', 49, 9), DAY)
+  const last = Date.parse('2026-10-25T21:30:00Z')
+  expect(draw({ kind: 'columns', points: day, from: day[0].t, step: DAY, local: true, cursor: last }).readout()).toBe('3Sun, Oct 25')
+  cleanup()
+  const { slider, onPoint, read } = draw({ kind: 'columns', points: day, from: day[0].t, step: DAY, local: true })
+  expect(slider().getAttribute('aria-valuemax')).toBe('1')
+  await fireEvent.pointerMove(slider(), { clientX: 540 })
+  expect(onPoint).toHaveBeenLastCalledWith(Date.parse('2026-10-25T22:00:00Z') - 1)
+  const centres = read('d', 'path.column').map((path) => { const [left, right] = [/^M([\d.]+)/, /Q([\d.]+) [\d.]+ [\d.]+ [\d.]+V/].map((part) => Number(part.exec(path!)![1])); return (left + right) / 2 })
+  expect(centres[0]).toBeCloseTo(40 + 500 * 12 / 49, 3)
+  expect(centres[1]).toBeCloseTo(40 + 500 * 36.5 / 49, 3)
+})
+
+test('an open table that runs out of numbers closes its button too', async () => {
+  const points = every(HOUR, [3, 4, null, null, null])
+  const props = { title: 'Fictional', kind: 'line' as const, points, from: monday, step: HOUR, headline: '9', note: 'now', cursor: null, onPoint: vi.fn() }
+  const { rerender } = render(Chart, props)
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Show fictional as a table' })
+  const state = () => [button.getAttribute('aria-pressed'), button.title, button.disabled, !!screen.queryByRole('table')]
+  const closed = button.querySelector('path')?.getAttribute('d')
+  await fireEvent.click(button)
+  expect(state()).toEqual(['true', 'Show the chart', false, true])
+  expect(button.querySelector('path')?.getAttribute('d')).not.toBe(closed)
+  await rerender({ from: monday + 2 * HOUR })
+  expect(state()).toEqual(['false', 'Show as a table', true, false])
+  expect(button.querySelector('path')?.getAttribute('d')).toBe(closed)
+  await rerender({ from: monday })
+  expect(state()).toEqual(['true', 'Show the chart', false, true])
 })
 
 test('the marked point says when it was, and the end of a week belongs to the next one', () => {

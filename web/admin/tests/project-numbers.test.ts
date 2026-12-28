@@ -68,6 +68,28 @@ test('a missing day stays a gap and a week with missing days says so', () => {
   ])
 })
 
+test('the current week names its missing days, and days not recorded lately are missing too', () => {
+  const now = Date.parse('2026-11-01T12:00:00Z')
+  const week = everyDay('2026-10-26', 6)
+  const last = (days: DailyTotals[]) => weeklySums(dailyPoints(days, (item) => [item.newAccounts], now), now).at(-1)
+  expect(last(week)).toEqual({ t: dayTime('2026-10-26'), values: [6], note: 'so far' })
+  expect(last(week.filter((item) => item.day !== '2026-10-28'))).toEqual({ t: dayTime('2026-10-26'), values: [5], note: 'so far, 1 day missing' })
+  expect(last(week.slice(0, 4))).toEqual({ t: dayTime('2026-10-26'), values: [4], note: 'so far, 2 days missing' })
+})
+
+test('yesterday is not missing before the server had time to record it', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  mockApp(numbers(everyDay('2026-07-06', 174)))
+  for (const [time, missing] of [['2026-12-28T01:59:00Z', false], ['2026-12-28T02:01:00Z', true]] as const) {
+    vi.setSystemTime(new Date(time))
+    render(App)
+    expect(!!(await chart('New accounts')).queryByText('in 12 weeks, 1 day missing')).toBe(missing)
+    await fireEvent.keyDown((await chart('New accounts')).getByRole('slider'), { key: 'End' })
+    expect((await chart('New accounts')).getByText(missing ? 'Week of Dec 21, 6 of 7 days recorded' : 'Week of Dec 21, so far')).toBeTruthy()
+    cleanup()
+  }
+})
+
 test('a period covers whole weeks and never claims more history than there is', () => {
   const long = joined(everyDay('2026-08-03', 146))
   expect(new Date(long.at(-1)!.t).toISOString().slice(0, 10)).toBe('2026-12-26')

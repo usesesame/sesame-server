@@ -3,7 +3,7 @@
   import { cubicOut } from 'svelte/easing'
   import { Tween, prefersReducedMotion } from 'svelte/motion'
   import { formatCount } from '../labels'
-  import { DAY, HOUR, axisTop, clock, localStart, localStep, longDay, shortDay, type Point } from './points'
+  import { DAY, HOUR, axisTop, clock, localNext, localStart, longDay, shortDay, type Point } from './points'
 
   type Props = {
     title: string
@@ -29,13 +29,16 @@
   const bottom = 24
   let width = $state(480)
   let table = $state(false)
-  const shown = $derived(points.filter((point) => kind === 'columns' ? point.t + step > from : point.t >= from))
+  const next = $derived((t: number) => local && step > HOUR ? localNext(t, step) : t + step)
+  const shown = $derived(points.filter((point) => kind === 'columns' ? next(point.t) > from : point.t >= from))
   const recorded = $derived(shown.filter((point) => point.values[0] !== null))
+  const open = $derived(table && recorded.length > 0)
   const values = $derived(recorded.flatMap((point) => point.values.filter((value) => value !== null)))
   const biggest = $derived(Math.max(0, limit?.value ?? 0, ...values))
   const smallest = $derived(values.length ? Math.min(...values) : 0)
   const start = $derived(kind === 'columns' ? shown[0]?.t ?? from : from)
-  const end = $derived((points.at(-1)?.t ?? from + step) + (kind === 'columns' ? step : 0))
+  const last = $derived(points.at(-1)?.t ?? from + step)
+  const end = $derived(kind === 'columns' ? next(last) : last)
   const lifted = $derived(kind === 'line' && !limit && smallest > biggest * 0.8)
   const spread = $derived(lifted ? axisTop((biggest - smallest) * 1.25) : 0)
   const target = $derived.by(() => {
@@ -59,17 +62,17 @@
   const x = $derived((t: number) => left + ((t - view.current.start) / (view.current.end - view.current.start)) * plot.width)
   const y = $derived((value: number) => top + plot.height - ((value - view.current.low) / (view.current.high - view.current.low)) * plot.height)
   const band = $derived((plot.width * step) / (view.current.end - view.current.start))
+  const middle = $derived((t: number) => (x(t) + x(next(t))) / 2)
   const bar = $derived(Math.min(24, Math.max(1.5, band - Math.max(2, band * 0.24))))
-  const drawn = $derived(kind === 'columns' ? points.filter((point) => point.t + step > view.current.start) : points)
+  const drawn = $derived(kind === 'columns' ? points.filter((point) => next(point.t) > view.current.start) : points)
 
   const ticks = $derived.by(() => {
     const room = Math.max(2, Math.floor(plot.width / 84))
     const span = target.end - target.start
     const sizes = [3, 6, 12, 24, 48, 24 * 7, 24 * 14, 24 * 21, 24 * 28, 24 * 42, 24 * 56].map((hours) => hours * HOUR)
     const size = sizes.find((option) => option >= step && span / option <= room) ?? sizes.at(-1)!
-    const last = points.at(-1)?.t ?? target.end
     const marks: number[] = []
-    const before = (t: number) => local ? localStart(localStep(t, -size), size) : t - size
+    const before = (t: number) => local ? localNext(t, -size) : t - size
     for (let t = local ? localStart(last, size) : last; t >= target.start; t = before(t)) marks.push(t)
     return marks.map((t) => ({ t, text: size < DAY ? clock(t) : shortDay(t, local) }))
   })
@@ -100,7 +103,7 @@
   const figure = $derived(!pointed ? headline : pointed.values[0] === null ? 'No data' : unit(pointed.values[0]))
 
   function describe(point: Point): string {
-    if (step < DAY) return `${longDay(point.t, local)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(localStep(point.t, step))}` : ''}`
+    if (step < DAY) return `${longDay(point.t, local)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(next(point.t))}` : ''}`
     if (step > DAY && kind === 'columns') return `Week of ${shortDay(point.t)}${point.note ? `, ${point.note}` : ''}`
     return longDay(point.t, local)
   }
@@ -131,8 +134,8 @@
 <section class="card chart-card" aria-labelledby="{id}-title">
   <header>
     <h2 id="{id}-title">{title}</h2>
-    <button class="icon-button" type="button" aria-pressed={table} disabled={!recorded.length} aria-label="Show {title.toLowerCase()} as a table" title={table ? 'Show the chart' : 'Show as a table'} onclick={() => (table = !table)}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={table ? 'M4 19V5M4 19h16M8 15l4-5 3 3 5-6' : 'M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9'} /></svg>
+    <button class="icon-button" type="button" aria-pressed={open} disabled={!recorded.length} aria-label="Show {title.toLowerCase()} as a table" title={open ? 'Show the chart' : 'Show as a table'} onclick={() => (table = !table)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={open ? 'M4 19V5M4 19h16M8 15l4-5 3 3 5-6' : 'M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9'} /></svg>
     </button>
   </header>
   <div class="readout">
@@ -146,7 +149,7 @@
       </ul>
     {/if}
   </div>
-  {#if table && recorded.length}
+  {#if open}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="chart-table" style:height="{height}px" tabindex="0" role="region" aria-label="{title} table">
       <table>
@@ -167,14 +170,14 @@
           <g class="grid"><line x1={left} x2={width - 6} y1={Math.round(y(value)) + 0.5} y2={Math.round(y(value)) + 0.5} class:base={value === target.low} /><text x={left - 8} y={y(value) + 4} text-anchor="end">{formatCount(value)}</text></g>
         {/each}
         {#each ticks as tick (tick.t)}
-          {@const at = x(tick.t) + (kind === 'columns' ? band / 2 : 0)}
+          {@const at = kind === 'columns' ? middle(tick.t) : x(tick.t)}
           {#if at > left - 2}<text class="tick" x={Math.min(width - 20, Math.max(left + 14, at))} y={height - 5} text-anchor="middle">{tick.text}</text>{/if}
         {/each}
         <g clip-path="url(#{id}-clip)">
           {#if kind === 'columns'}
             {#key step}
               {#each drawn as item, index (item.t)}
-                {#if item.values[0]}<path class="column" class:partial={!!item.note} class:dim={pointed !== null && pointed.t !== item.t} style:animation-delay="{(index - drawn.length + shown.length) * (260 / shown.length)}ms" d={column(item.values[0], x(item.t) + band / 2)} />{/if}
+                {#if item.values[0]}<path class="column" class:partial={!!item.note} class:dim={pointed !== null && pointed.t !== item.t} style:animation-delay="{(index - drawn.length + shown.length) * (260 / shown.length)}ms" d={column(item.values[0], middle(item.t))} />{/if}
               {/each}
             {/key}
           {:else}

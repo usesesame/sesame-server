@@ -1,3 +1,4 @@
+import { plural } from '../format'
 import type { DailyTotals } from '../types'
 
 export type Point = { t: number; values: (number | null)[]; note?: string }
@@ -15,35 +16,36 @@ export function localStart(t: number, size: number): number {
   return day.setHours(size < DAY ? Math.floor(day.getHours() / hours) * hours : 0, 0, 0, 0)
 }
 
-export function localStep(t: number, size: number): number {
+export function localNext(t: number, size: number): number {
   const day = new Date(t)
-  return Math.abs(size) < DAY ? day.setHours(day.getHours() + size / HOUR) : day.setDate(day.getDate() + size / DAY)
+  const moved = Math.abs(size) < DAY ? day.setHours(day.getHours() + size / HOUR) : day.setDate(day.getDate() + size / DAY)
+  return localStart(moved, Math.abs(size))
 }
 
-export function dailyPoints(days: DailyTotals[], pick: (day: DailyTotals) => (number | undefined)[]): Point[] {
+export function dailyPoints(days: DailyTotals[], pick: (day: DailyTotals) => (number | undefined)[], now = 0): Point[] {
   const recorded = new Map(days.map((day) => [dayTime(day.day), pick(day).map((value) => value ?? null)]))
   const times = [...recorded.keys()]
   if (!times.length) return []
   const missing = recorded.get(times[0])!.map(() => null)
   const first = Math.min(...times)
-  return Array.from({ length: Math.round((Math.max(...times) - first) / DAY) + 1 }, (_, index) => {
+  return Array.from({ length: Math.round((Math.max(...times, Math.floor(now / DAY) * DAY - DAY) - first) / DAY) + 1 }, (_, index) => {
     const t = first + index * DAY
     return { t, values: recorded.get(t) ?? missing }
   })
 }
 
 export function weeklySums(points: Point[], now: number): Point[] {
-  const weeks = new Map<number, { sum: number; days: number }>()
+  const weeks = new Map<number, { sum: number; days: number; missing: number }>()
   for (const point of points) {
     const start = weekStart(point.t)
-    const week = weeks.get(start) ?? { sum: 0, days: 0 }
-    if (point.values[0] !== null) weeks.set(start, { sum: week.sum + point.values[0], days: week.days + 1 })
-    else weeks.set(start, week)
+    const week = weeks.get(start) ?? { sum: 0, days: 0, missing: 0 }
+    if (point.values[0] !== null) weeks.set(start, { ...week, sum: week.sum + point.values[0], days: week.days + 1 })
+    else weeks.set(start, { ...week, missing: week.missing + 1 })
   }
-  return [...weeks].map(([t, { sum, days }]) => {
+  return [...weeks].map(([t, { sum, days, missing }]) => {
     if (days === 0) return { t, values: [null] }
     if (days === 7) return { t, values: [sum] }
-    return { t, values: [sum], note: t === weekStart(now) ? 'so far' : `${days} of 7 days recorded` }
+    return { t, values: [sum], note: t === weekStart(now) ? `so far${missing ? `, ${plural(missing, 'day', 'days')} missing` : ''}` : `${days} of 7 days recorded` }
   })
 }
 
