@@ -36,7 +36,7 @@ func TestParseAcceptsOnlyPlausibleNumbers(t *testing.T) {
 		t.Fatalf("the largest time gave %v", err)
 	}
 	padded := string(body(sampleTime, wholeReading))
-	if _, err := Parse([]byte(padded+strings.Repeat(" ", MaxBodyBytes-len(padded))), sampleTime); err != nil {
+	if _, err := Parse([]byte(padded+strings.Repeat(" ", 4096-len(padded))), sampleTime); err != nil {
 		t.Fatalf("a body of exactly the size limit gave %v", err)
 	}
 	for name, input := range map[string]string{
@@ -67,7 +67,7 @@ func TestParseAcceptsOnlyPlausibleNumbers(t *testing.T) {
 		"a second document":          `{"sampledAt":1798400000,"queued":1}{}`,
 		"a list":                     `[]`,
 		"nothing":                    ``,
-		"a body past the size limit": `{"sampledAt":1798400000,"queued":1` + strings.Repeat(" ", MaxBodyBytes) + `}`,
+		"a body past the size limit": `{"sampledAt":1798400000,"queued":1` + strings.Repeat(" ", 4097-len(`{"sampledAt":1798400000,"queued":1}`)) + `}`,
 	} {
 		if reading, err := Parse([]byte(input), sampleTime); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s was accepted as %+v, %v", name, reading, err)

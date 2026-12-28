@@ -68,7 +68,7 @@ func TestMailHealthSecretOpensOneRoute(t *testing.T) {
 	if refused.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("a reading sent as text answered %d %s", refused.Code, refused.Body)
 	}
-	oversized := reading + strings.Repeat(" ", mailhealth.MaxBodyBytes+1-len(reading))
+	oversized := reading + strings.Repeat(" ", 4097-len(reading))
 	if response := mailHealthCall(handler, http.MethodPost, path, mailHealthAuthHeader, testMailHealthSecret, oversized); response.Code != http.StatusBadRequest {
 		t.Fatalf("a reading past the size limit answered %d %s", response.Code, response.Body)
 	}
@@ -78,7 +78,7 @@ func TestMailHealthSecretOpensOneRoute(t *testing.T) {
 	for _, step := range []struct {
 		body string
 		code int
-	}{{reading, http.StatusNoContent}, {reading, http.StatusConflict}, {`{"sampledAt":1,"address":"mira@harbour.example"}`, http.StatusBadRequest}, {strings.Repeat(" ", mailhealth.MaxBodyBytes+1), http.StatusBadRequest}} {
+	}{{reading, http.StatusNoContent}, {reading, http.StatusConflict}, {`{"sampledAt":1,"address":"mira@harbour.example"}`, http.StatusBadRequest}, {strings.Repeat(" ", 4097), http.StatusBadRequest}} {
 		if response := mailHealthCall(handler, http.MethodPost, path, mailHealthAuthHeader, testMailHealthSecret, step.body); response.Code != step.code {
 			t.Fatalf("%.60s answered %d %s", step.body, response.Code, response.Body)
 		}
@@ -217,6 +217,19 @@ func TestMailHealthIsForSystemReaders(t *testing.T) {
 			answer.Deletions.Waiting != 1 || answer.Deletions.OldestAgeSeconds < 7200 || answer.Deletions.OldestAgeSeconds > 7260 {
 			t.Fatalf("%s reads %s", role, response.Body)
 		}
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_mail_health_latest; DELETE FROM sesame_mail_health_hours`); err != nil {
+		t.Fatal(err)
+	}
+	if response := read(config, adminstore.RoleSuper); !strings.Contains(response.Body.String(), `"current":null`) || !strings.Contains(response.Body.String(), `"hours":[]`) {
+		t.Fatalf("before the first reading the answer is %s", response.Body)
+	}
+	whole := fmt.Sprintf(`{"sampledAt":%d,"queued":3,"overdueSeconds":12,"mailboxBytes":4096,"diskUsedBytes":60,"diskTotalBytes":200,"backupAgeSeconds":600,"certificateDaysLeft":40}`, time.Now().Unix())
+	if response := mailHealthCall(New(config), http.MethodPost, "/v1/internal/mail/health", mailHealthAuthHeader, testMailHealthSecret, whole); response.Code != http.StatusNoContent {
+		t.Fatalf("a whole reading answered %d %s", response.Code, response.Body)
+	}
+	if response := read(config, adminstore.RoleSuper); !strings.Contains(response.Body.String(), `"problems":[]`) {
+		t.Fatalf("a healthy reading is shown as %s", response.Body)
 	}
 	closed, err := accounts.Open(ctx, testdb.URL(t))
 	if err != nil {

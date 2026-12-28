@@ -168,6 +168,54 @@ func TestAnHourWithoutAMeasurementShowsNone(t *testing.T) {
 			t.Fatalf("the hours are %s instead of %s, %v", hours, want, err)
 		}
 	}
+	if err := record(t, store, sampleTime.Add(2*time.Second), wholeReading); err != nil {
+		t.Fatal(err)
+	}
+	report, err := store.Report(context.Background(), sampleTime.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"hour":"2026-12-27T19:00:00Z","readings":3,"queuedPeak":3,"overdueSecondsPeak":12,"mailboxBytes":4096,"diskFreeBytesMin":140}]`
+	if hours, err := json.Marshal(report.Hours); err != nil || string(hours) != want {
+		t.Fatalf("the hours are %s instead of %s, %v", hours, want, err)
+	}
+}
+
+func TestReportShowsOneMoment(t *testing.T) {
+	store, database := openStore(t)
+	ctx := context.Background()
+	lock, err := database.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(ctx, `LOCK TABLE sesame_mail_deletions IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	var report Report
+	finished := make(chan error, 1)
+	go func() {
+		var err error
+		report, err = store.Report(ctx, sampleTime)
+		finished <- err
+	}()
+	for waiting, deadline := 0, time.Now().Add(10*time.Second); waiting == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the report never waited for the locked table")
+		}
+		if err := lock.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks WHERE relation = 'sesame_mail_deletions'::regclass AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := record(t, store, sampleTime, `"queued":1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil || report.Current != nil || len(report.Hours) != 0 {
+		t.Fatalf("the report mixes two moments: %+v, %+v, %v", report.Current, report.Hours, err)
+	}
 }
 
 func TestAReadingIsSavedWholeOrNotAtAll(t *testing.T) {

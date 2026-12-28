@@ -87,6 +87,19 @@ func TestStartingMailTakesHealthReadings(t *testing.T) {
 	if config.MailInternalSecret != engineSecret || config.MailHealthSecret != secret || config.MailOrigin != "https://mail.harbour.example" || config.MailTestHealthFile != "/fictional/health.json" || config.MailRetrySocket != "/run/sesame-mail-retry/engine.sock" || config.MailDir == nil || config.MailUnsubscribe == nil || !config.Names.Ready() {
 		t.Fatal("a Mail setting is missing or in the wrong place")
 	}
+	live := map[string]string{}
+	for name, value := range settings {
+		if name != "SESAME_MAIL_TEST_HEALTH_FILE" && name != "SESAME_MAIL_RETRY" {
+			live[name] = value
+		}
+	}
+	config = httpapi.Config{Accounts: store, DeploymentProfile: httpapi.DeploymentProfileProject}
+	if err := startMail(ctx, func(name string) string { return live[name] }, store.DB(), time.Now().UTC(), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.MailTestHealthFile != "" || config.MailRetrySocket != "" {
+		t.Fatal("a test Mail setting is on without being set")
+	}
 	now := time.Now()
 	request := httptest.NewRequest(http.MethodPost, "/v1/internal/mail/health", strings.NewReader(fmt.Sprintf(`{"sampledAt":%d,"queued":3}`, now.Unix())))
 	request.Header.Set("Content-Type", "application/json")
