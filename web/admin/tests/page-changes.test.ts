@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { deferred } from './deferred'
-import { FakeAdminServer, account, lookUp, openSection, openTicket, press, refundPreview, refusal, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
+import { FakeAdminServer, account, lookUp, openSection, openTicket, press, refundPreview, refusal, report, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
 
 function start(role: Role = 'super') {
   const server = new FakeAdminServer(role)
@@ -126,6 +126,27 @@ test('support staff get no way to delete an account or change the owner update r
   expect(screen.queryByRole('button', { name: 'Add to owner update ring' })).toBeNull()
 })
 
+test('a server without the project profile offers no owner update ring', async () => {
+  const server = new FakeAdminServer('super')
+  server.profile = 'operator'
+  render(App)
+  await lookUp('account-one@example.invalid')
+  expect(await screen.findByRole('button', { name: 'Delete account' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Add to owner update ring' })).toBeNull()
+})
+
+test('read-only staff can look at releases and store packages but change nothing', async () => {
+  const server = start('readonly')
+  await openSection('Releases')
+  expect(await screen.findByText(/^Sesame 0.8.1/)).toBeTruthy()
+  await fireEvent.click(await screen.findByText('Package records'))
+  expect(await screen.findByText(/sesame-extension-0.1.0-chrome.zip/)).toBeTruthy()
+  for (const name of ['Publish', 'Set rollout', 'Emergency stop', 'Withdraw']) expect(screen.queryByRole('button', { name })).toBeNull()
+  for (const text of ['Mark uploaded', 'Record built package']) expect(screen.queryByText(text)).toBeNull()
+  expect((await field('Show the Chrome extension on the website')).disabled).toBe(true)
+  expect(server.changes()).toEqual([])
+})
+
 test('an expired session leaves no earlier totals, queue, account, flags or service state on the page', async () => {
   const server = start()
   await screen.findByText('Account activity')
@@ -164,6 +185,20 @@ describe('a late answer', () => {
     server.forget()
     await press('Post reply')
     await waitFor(() => expect(server.changes()).toEqual([{ method: 'POST', path: '/v1/admin/support/ticket-two/reply', body: { body: 'Reply for two' } }]))
+  })
+
+  test('to a search left behind does not add its account beside the one searched later', async () => {
+    const server = start('support')
+    const first = deferred()
+    server.routes['GET /v1/admin/users'] = ({ path }) => path.includes('account-one') ? first.promise : { users: [account('account-two')] }
+    await lookUp('account-one@example.invalid')
+    await lookUp('account-two@example.invalid')
+    await screen.findByRole('heading', { level: 2, name: 'account-two' })
+    await act(() => first.resolve({ users: [account('account-one')] }))
+    await settled()
+    expect(screen.getByRole('heading', { level: 2, name: 'account-two' })).toBeTruthy()
+    expect(screen.queryByText('account-one@example.invalid')).toBeNull()
+    expect(screen.getAllByText('account-two@example.invalid').length).toBeGreaterThan(0)
   })
 
   test('to a reply keeps the next ticket and its draft in place', async () => {
@@ -209,6 +244,183 @@ describe('a late answer', () => {
     await settled()
     expect(screen.queryByRole('heading', { level: 2, name: 'account-one' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Suspend' })).toBeNull()
+  })
+
+  test('to a search left behind neither reports a failure nor ends the wait for the later one', async () => {
+    const server = start('support')
+    const first = deferred()
+    const second = deferred()
+    server.routes['GET /v1/admin/users'] = ({ path }) => path.includes('account-one') ? first.promise : second.promise
+    await lookUp('account-one@example.invalid')
+    await lookUp('nobody@example.invalid')
+    await act(() => first.resolve({ users: [] }))
+    await settled()
+    expect(screen.queryByText('No account has that username, email address or id.')).toBeNull()
+    await act(() => second.resolve({ users: [] }))
+    expect(await screen.findByText('No account has that username, email address or id.')).toBeTruthy()
+    const failing = deferred()
+    server.routes['GET /v1/admin/users'] = ({ path }) => path.includes('account-one') ? failing.promise : { users: [account('account-two')] }
+    await lookUp('account-one@example.invalid')
+    await lookUp('account-two@example.invalid')
+    await screen.findByRole('heading', { level: 2, name: 'account-two' })
+    await act(() => failing.resolve(refusal(503, 'down', 'The search is down.')))
+    await settled()
+    expect(screen.queryByText('The search is down.')).toBeNull()
+  })
+
+  test('about an account that could not be opened is reported only while it is the one asked for', async () => {
+    const server = start('support')
+    server.routes['GET /v1/admin/users/account-one'] = () => refusal(503, 'down', 'The account is down.')
+    await lookUp('account-one@example.invalid')
+    expect(await screen.findByText('The account is down.')).toBeTruthy()
+    const late = hold(server, 'GET /v1/admin/users/account-one')
+    await lookUp('account-one@example.invalid')
+    await lookUp('account-two@example.invalid')
+    await screen.findByRole('heading', { level: 2, name: 'account-two' })
+    await act(() => late.resolve(refusal(503, 'down', 'The account is down.')))
+    await settled()
+    expect(screen.queryByText('The account is down.')).toBeNull()
+  })
+
+  test('about a ticket or its report is reported only while that ticket is the one asked for', async () => {
+    const server = start('support')
+    server.tickets = [ticket('ticket-one', { diagnosticReportCode: 'SD-ONE' }), ticket('ticket-two', { diagnosticReportCode: 'SD-TWO' })]
+    server.routes['GET /v1/admin/support/ticket-one'] = () => refusal(503, 'down', 'The ticket is down.')
+    await openSection('Support')
+    const open = async (id: string) => fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^Open ticket Subject of ${id} from`) }))
+    await open('ticket-one')
+    expect(await screen.findByText('The ticket is down.')).toBeTruthy()
+    const lateTicket = hold(server, 'GET /v1/admin/support/ticket-one')
+    server.routes['GET /v1/admin/diagnostics/SD-TWO'] = () => refusal(503, 'down', 'Down.')
+    await open('ticket-one')
+    await openTicket('ticket-two')
+    expect(await screen.findByText('The diagnostics report could not be loaded.')).toBeTruthy()
+    await act(() => lateTicket.resolve(refusal(503, 'down', 'The ticket is down.')))
+    await settled()
+    expect(screen.queryByText('The ticket is down.')).toBeNull()
+
+    delete server.routes['GET /v1/admin/support/ticket-one']
+    const lateReport = hold(server, 'GET /v1/admin/diagnostics/SD-ONE')
+    const waiting = hold(server, 'GET /v1/admin/diagnostics/SD-TWO')
+    await openTicket('ticket-one')
+    await openTicket('ticket-two')
+    await act(() => lateReport.resolve(refusal(503, 'down', 'Down.')))
+    await settled()
+    expect(screen.queryByText('The diagnostics report could not be loaded.')).toBeNull()
+    await act(() => waiting.resolve({ report: { ...report, reportCode: 'SD-TWO' } }))
+    expect(await screen.findByText('SD-TWO')).toBeTruthy()
+
+    const lateSuccess = hold(server, 'GET /v1/admin/diagnostics/SD-ONE')
+    await openTicket('ticket-one')
+    await openTicket('ticket-two')
+    await screen.findByText('SD-TWO')
+    await act(() => lateSuccess.resolve({ report: { ...report, reportCode: 'SD-ONE' } }))
+    await settled()
+    expect(screen.getByText('SD-TWO')).toBeTruthy()
+    expect(screen.queryByText('SD-ONE')).toBeNull()
+  })
+
+  test('from an earlier visit changes neither the totals nor the flags shown now', async () => {
+    const server = start()
+    await screen.findByText('Account activity')
+    const totals = (users: number) => ({ overview: { users, newUsersThisWeek: 2, betaUsers: 3, unverifiedUsers: 1, suspendedUsers: 0, activeAdminSessions: 1, openTickets: 2, unassignedTickets: 1, urgentTickets: 0, overdueTickets: 1 } })
+    const earlier = hold(server, 'GET /v1/admin/overview')
+    await openSection('Overview')
+    await openSection('Audit log')
+    const later = hold(server, 'GET /v1/admin/overview')
+    await openSection('Overview')
+    await act(() => earlier.resolve(totals(7111)))
+    await settled()
+    expect(screen.getByText('Loading totals…')).toBeTruthy()
+    expect(screen.queryByText('7,111')).toBeNull()
+    await act(() => later.resolve(totals(8222)))
+    expect(await screen.findByText('8,222')).toBeTruthy()
+    expect(screen.queryByText('Loading totals…')).toBeNull()
+
+    const flags = (value: string) => ({ flags: [{ key: 'registration_mode', value, updatedAt: '2026-09-01T00:00:00Z' }] })
+    const first = hold(server, 'GET /v1/admin/flags')
+    await openSection('Feature flags')
+    await openSection('Audit log')
+    server.routes['GET /v1/admin/flags'] = () => flags('closed')
+    await openSection('Feature flags')
+    expect((await field('Registration setting')).value).toBe('closed')
+    await act(() => first.resolve(flags('public')))
+    await settled()
+    expect((await field('Registration setting')).value).toBe('closed')
+  })
+
+  test('to a paused Mail registration leaves the page opened since alone', async () => {
+    const server = start('ops')
+    server.routes['GET /v1/admin/flags'] = () => ({ flags: [{ key: 'registration_mode', value: 'invite', updatedAt: '2026-09-01T00:00:00Z' }], mailTestRegistration: true })
+    const pause = async () => {
+      await openSection('Feature flags')
+      await choose('Mail test registration setting', 'closed')
+      await press('Pause registration')
+    }
+    const left = hold(server, 'PATCH /v1/admin/flags/registration_mode')
+    await pause()
+    await openSection('Releases')
+    await act(() => left.resolve(undefined))
+    await settled()
+    expect(screen.getByRole('heading', { level: 1, name: 'Releases' })).toBeTruthy()
+    expect(screen.queryByText(/^Mail test registration is|could not confirm the change/)).toBeNull()
+
+    const returned = hold(server, 'PATCH /v1/admin/flags/registration_mode')
+    await pause()
+    await openSection('Releases')
+    await openSection('Feature flags')
+    await choose('Mail test registration setting', 'closed')
+    await act(() => returned.resolve(undefined))
+    await settled()
+    expect(confirmation()).toBeTruthy()
+
+    server.routes['PATCH /v1/admin/flags/registration_mode'] = () => undefined
+    await pause()
+    expect(await screen.findByText('We could not confirm the change. Check the current registration setting.')).toBeTruthy()
+    const saving = hold(server, 'PATCH /v1/admin/flags/registration_mode')
+    await pause()
+    const reading = hold(server, 'GET /v1/admin/flags')
+    await act(() => saving.resolve(undefined))
+    await settled()
+    await openSection('Releases')
+    await act(() => reading.resolve({ flags: [], mailTestRegistration: true }))
+    await settled()
+    expect(screen.getByRole('heading', { level: 1, name: 'Releases' })).toBeTruthy()
+    expect(screen.queryByText(/^Mail test registration is|could not confirm the change/)).toBeNull()
+  })
+
+  const lists = [
+    ['Overview', '/v1/admin/overview'], ['Support', '/v1/admin/support'], ['Feature flags', '/v1/admin/flags'], ['Product plans', '/v1/admin/plans'],
+    ['Releases', '/v1/admin/releases'], ['Administrators', '/v1/admin/admins'],
+  ]
+
+  test.each(lists)('about %s failing to load is reported only on that page', async (page, path) => {
+    const server = start()
+    const elsewhere = 'Audit log'
+    await openSection(elsewhere)
+    server.routes[`GET ${path}`] = () => refusal(503, 'down', 'This page is down.')
+    await openSection(page)
+    expect(await screen.findByText('This page is down.')).toBeTruthy()
+    await openSection(elsewhere)
+    const late = hold(server, `GET ${path}`)
+    server.forget()
+    await openSection(page)
+    await waitFor(() => expect(server.reads().some((read) => read.split('?')[0] === path)).toBe(true))
+    await openSection(elsewhere)
+    await act(() => late.resolve(refusal(503, 'down', 'This page is down.')))
+    await settled()
+    expect(screen.queryByText('This page is down.')).toBeNull()
+  })
+
+  test('to a queue left behind asks for no assignees or saved replies', async () => {
+    const server = start('support')
+    const queue = hold(server, 'GET /v1/admin/support')
+    await openSection('Support')
+    await openSection('Overview')
+    server.forget()
+    await act(() => queue.resolve({ tickets: [], total: 0 }))
+    await settled()
+    expect(server.reads()).toEqual([])
   })
 })
 
@@ -286,6 +498,31 @@ describe('leaving a page and coming back', () => {
     await act(() => saving.resolve(undefined))
     expect(await screen.findByText('Sesame Sync saved.')).toBeTruthy()
     expect(screen.getByRole('heading', { level: 1, name: 'Audit log' })).toBeTruthy()
+  })
+
+  test('still reports a change that fails after leaving, until the next page opens', async () => {
+    const server = start()
+    const saving = hold(server, 'PATCH /v1/admin/plans/plan-sync')
+    await openSection('Product plans')
+    await press('Save plan')
+    await openSection('Audit log')
+    await act(() => saving.resolve(refusal(503, 'down', 'The plan could not be saved.')))
+    expect(await screen.findByText('The plan could not be saved.')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Audit log' })).toBeTruthy()
+    await openSection('Product plans')
+    expect(screen.queryByText('The plan could not be saved.')).toBeNull()
+  })
+
+  test('pressing Releases while on it keeps the withdrawal that waits for a confirmation', async () => {
+    const server = start('ops')
+    await openSection('Releases')
+    await press('Withdraw')
+    server.forget()
+    await openSection('Releases')
+    await waitFor(() => expect(server.reads()).toEqual(['/v1/admin/releases', '/v1/admin/extension-publications']))
+    await settled()
+    expect(screen.getByRole('button', { name: 'Withdraw release' })).toBeTruthy()
+    expect(server.changes()).toEqual([])
   })
 
   test('keeps the setup link, the half-written invitation and the audit filters', async () => {
