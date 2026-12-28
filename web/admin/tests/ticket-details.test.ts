@@ -252,7 +252,9 @@ describe('an answer about a ticket that is no longer open the same way', () => {
     if (next === 'ticket-one') expect(server.calls).toEqual([])
   })
 
-  test.each(['before the refusal', 'while the held report is read again'])('a report that is no longer held stays closed when another ticket was opened %s', async (when) => {
+  const refusals = (['before the refusal', 'while the held report is read again'] as const).flatMap((when) => (['ticket-one', 'ticket-two'] as const).map((next) => [next, when] as const))
+
+  test.each(refusals)('a report that is no longer held says nothing when %s was opened %s', async (next, when) => {
     const held = ticket('ticket-one', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' })
     const server = await open('support', [held, ticket('ticket-two')])
     const answer = deferred()
@@ -261,21 +263,33 @@ describe('an answer about a ticket that is no longer open the same way', () => {
     await press('Release report')
     await fireEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Release report' }))
     await waitFor(() => expect(server.changes()).toHaveLength(1))
-    server.routes['GET /v1/admin/support/ticket-one'] = async () => again.promise
-    server.forget()
     const refuse = () => act(() => answer.resolve(refusal(409, 'report_not_held', 'This report is no longer held.')))
+    const move = async () => {
+      if (next === 'ticket-one') {
+        await openSection('Overview')
+        await openSection('Support')
+      }
+      await openTicket(next)
+      await type('Reply to user', 'New words')
+      await settled()
+      server.forget()
+    }
     if (when === 'before the refusal') {
-      await openTicket('ticket-two')
+      await move()
       await refuse()
     } else {
+      server.routes['GET /v1/admin/support/ticket-one'] = async () => again.promise
+      server.forget()
       await refuse()
       await waitFor(() => expect(server.reads()).toEqual(['/v1/admin/support/ticket-one']))
-      await openTicket('ticket-two')
+      delete server.routes['GET /v1/admin/support/ticket-one']
+      await move()
       await act(() => again.resolve({ ticket: held }))
     }
     await settled()
-    expect(server.reads().filter((path) => path === '/v1/admin/support/ticket-one')).toHaveLength(when === 'before the refusal' ? 0 : 1)
-    expect(screen.getByRole('heading', { level: 2, name: 'Subject of ticket-two' })).toBeTruthy()
+    expect(server.calls).toEqual([])
+    expect(screen.getByRole('heading', { level: 2, name: `Subject of ${next}` })).toBeTruthy()
+    expect((screen.getByLabelText('Reply to user') as HTMLTextAreaElement).value).toBe('New words')
     expect(screen.queryByText('This report is no longer held.')).toBeNull()
   })
 })
