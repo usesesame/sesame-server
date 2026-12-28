@@ -4,7 +4,7 @@ import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { SessionState, type PageState } from '../src/session/session.svelte'
 import { pageNames, type Page } from '../src/shell/pages'
-import { FakeAdminServer, openSection, staff } from './fakeAdminServer'
+import { FakeAdminServer, lookUp, openSection, openTicket, staff, ticket } from './fakeAdminServer'
 
 const requests: Record<string, string[]> = {
   Overview: ['/v1/admin/overview'],
@@ -82,4 +82,94 @@ test.each(roles.flatMap(([role, pages]) => [
   expect(session.page).toBe('audit')
   expect(session.turn).toBe(turn)
   expect(steps).toEqual(['leave overview', 'enter audit'])
+})
+
+function controls() {
+  return [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>('main :is(button, select, input, textarea, summary)')].map((control) => {
+    const label = control.labels?.[0]?.firstChild?.textContent?.trim() || control.labels?.[0]?.textContent
+    const name = (control.getAttribute('aria-label') || label || control.textContent || control.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim()
+    return control.disabled ? `${name}, off` : name
+  })
+}
+
+const off = (names: string[]) => names.map((name) => `${name}, off`)
+
+const filters = ['Search tickets', 'Filter by status', 'Filters', 'Filter by priority', 'Filter by category', 'Filter by assignment', 'Clear filters']
+const queue = ['Saved replies', ...filters]
+const handling = ['Back to queue', 'Ticket status', 'Ticket priority', 'Assigned administrator', 'Ticket details']
+const replying = ['Insert a saved reply', 'Reply to user', ...off(['Post reply'])]
+const notes = ['Internal notes', 'Internal note', ...off(['Add note'])]
+const tickets = {
+  Support: queue,
+  'ticket-billing': [...queue, ...handling, ...replying, ...notes],
+  'ticket-abuse': [...queue, ...handling, ...replying, 'Abuse decision outcome', 'Decision explanation', ...off(['Send decision']), ...notes],
+  'ticket-held': [...queue, ...handling, ...replying, 'Release report', ...notes],
+  'ticket-closed': [...queue, ...handling, ...notes],
+}
+const readTicket = [...filters, 'Back to queue', 'Ticket details', 'Internal notes']
+const readTickets = { Support: filters, 'ticket-billing': readTicket, 'ticket-abuse': readTicket, 'ticket-held': readTicket, 'ticket-closed': readTicket }
+const ticketTotals = ['2 active tickets', '1 unassigned ticket', '0 urgent tickets', '1 overdue ticket']
+const graph = ['Weekly trend', 'Show as a table', 'More details']
+const noSearch = ['Find a user', ...off(['Find'])]
+const opened = ['Find a user', 'Find', 'Close details']
+const moderation = ['Grant beta', 'Revoke sessions', 'Warn', 'Pause outgoing mail', 'Suspend']
+const links = ['Invite link lasts', 'Create invite link', 'Refresh links', 'Revoke link eeeeeeeeeeee']
+const money = ['Grant Sync', 'Refund the latest payment']
+const flags = ['Registration setting', 'Public download setting']
+const extension = 'Show the Chrome extension on the website'
+const releases = ['Publish', 'Rollout percentage', 'Set rollout', 'Emergency stop', 'Withdraw', extension, 'Package records', 'Mark uploaded', 'Store', 'Version', 'Package sha256', 'Package bytes', 'File name', ...off(['Record built package'])]
+const plan = ['Name', 'Price', 'Annual price', 'Billing', 'Description', 'Available']
+const ownAudit = ['Action', 'From', 'To', 'Apply filters']
+const allAudit = ['Action', 'Admin ID', 'From', 'To', 'Apply filters', 'Export CSV']
+
+const allowed: Record<string, Record<string, string[]>> = {
+  super: {
+    Overview: [...ticketTotals, 'View system', ...graph], ...tickets,
+    Users: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Delete account', 'Add to owner update ring', ...money, 'Revoke', ...links],
+    'Feature flags': flags, Releases: releases, 'Product plans': [...plan, 'Save plan'],
+    Administrators: ['Administrator email', 'Role for the new administrator', ...off(['Create setup link']), 'Role for super@example.invalid', ...off(['Suspend', 'Delete']), 'Role for ops@example.invalid', 'Suspend', 'Delete'],
+    'Audit log': allAudit, System: [],
+  },
+  support: { Overview: [...ticketTotals, ...graph], ...tickets, Users: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Revoke', ...links], 'Audit log': ownAudit },
+  ops: { Overview: ['View system'], 'Feature flags': flags, Releases: releases, 'Audit log': ownAudit, System: [] },
+  billing: { Overview: graph, Users: noSearch, 'an account': [...opened, ...money], 'Product plans': [...plan, 'Save plan'], 'Audit log': ownAudit },
+  readonly: {
+    Overview: [...ticketTotals, 'View system', ...graph], ...readTickets, Users: noSearch, 'an account': opened,
+    'Feature flags': off(flags), Releases: [...off([extension]), 'Package records'], 'Product plans': off(plan),
+    Administrators: off(['Role for super@example.invalid', 'Role for ops@example.invalid']), 'Audit log': allAudit, System: [],
+  },
+}
+
+test.each(roles)('%s gets exactly these controls on every page', async (role, pages) => {
+  const server = new FakeAdminServer(role)
+  server.mailTestInvites = true
+  server.tickets = [
+    ticket('ticket-billing', { category: 'billing' }),
+    ticket('ticket-abuse', { category: 'abuse' }),
+    ticket('ticket-held', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' }),
+    ticket('ticket-closed', { status: 'closed' }),
+  ]
+  server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })
+  render(App)
+  await screen.findByRole('navigation', { name: 'Admin sections' })
+  const seen: Record<string, string[]> = {}
+  const look = async (name: string) => {
+    await waitFor(() => expect(controls()).toEqual(allowed[role][name]))
+    await settled()
+    seen[name] = controls()
+  }
+  for (const page of pages) {
+    await openSection(page)
+    await look(page)
+    if (page === 'Users') {
+      await lookUp('account-one@example.invalid')
+      await screen.findByText('Laptop of account-one')
+      await look('an account')
+    }
+    if (page === 'Support') for (const id of ['ticket-billing', 'ticket-abuse', 'ticket-held', 'ticket-closed']) {
+      await openTicket(id)
+      await look(id)
+    }
+  }
+  expect(seen).toEqual(allowed[role])
 })

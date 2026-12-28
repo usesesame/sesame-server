@@ -552,6 +552,43 @@ describe('leaving a page and coming back', () => {
     expect(server.changes()).toEqual([])
   })
 
+  test('pressing Releases while on it keeps a store package step and its reference, and leaving drops them', async () => {
+    const server = start('ops')
+    await openSection('Releases')
+    await fireEvent.click(await screen.findByText('Package records'))
+    await press('Mark uploaded')
+    const placeholder = 'Store listing or submission reference'
+    await fireEvent.input(screen.getByPlaceholderText(placeholder), { target: { value: 'fictional-reference' } })
+    server.forget()
+    await openSection('Releases')
+    await waitFor(() => expect(server.reads()).toEqual(['/v1/admin/releases', '/v1/admin/extension-publications']))
+    await settled()
+    expect((screen.getByPlaceholderText(placeholder) as HTMLInputElement).value).toBe('fictional-reference')
+    await thereAndBack('Releases')
+    expect(await screen.findByText('Package records')).toBeTruthy()
+    expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+    expect(server.changes()).toEqual([])
+  })
+
+  test('pressing Users while on it keeps a link that waits to be revoked, and leaving drops it', async () => {
+    const server = new FakeAdminServer('support')
+    server.mailTestInvites = true
+    server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })
+    const lists = () => server.reads().filter((path) => path.startsWith('/v1/admin/invites'))
+    render(App)
+    await openSection('Users')
+    await press('Revoke link eeeeeeeeeeee')
+    await openSection('Users')
+    await settled()
+    expect(confirmation()).toBeTruthy()
+    expect(lists()).toHaveLength(1)
+    await thereAndBack('Users')
+    expect(await screen.findByRole('button', { name: 'Revoke link eeeeeeeeeeee' })).toBeTruthy()
+    expect(confirmation()).toBeNull()
+    expect(lists()).toHaveLength(2)
+    expect(server.changes()).toEqual([])
+  })
+
   test('keeps the setup link, the half-written invitation and the audit filters', async () => {
     const server = start()
     await openSection('Administrators')
