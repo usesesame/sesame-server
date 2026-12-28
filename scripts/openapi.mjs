@@ -152,6 +152,7 @@ function authFor(path, method) {
       {},
     ]]
   }
+  if (path === '/v1/internal/mail/health') return ['mail-health-secret', [{ mailHealthSecret: [] }]]
   if (path.startsWith('/v1/internal/mail/')) return ['mail-internal-secret', [{ mailInternalSecret: [] }]]
   if (path.startsWith('/v1/mail/')) {
     return isMutation(method)
@@ -281,6 +282,7 @@ function build(profile) {
         stripeSignature: { type: 'apiKey', in: 'header', name: 'Stripe-Signature', description: 'HMAC SHA-256 over the timestamp and the raw body with the endpoint secret, checked before the body is parsed.' },
         oidcBearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'Audience-scoped Sesame OIDC access token.' },
         mailInternalSecret: { type: 'apiKey', in: 'header', name: 'X-Sesame-Mail-Secret', description: 'Shared secret authenticating the Sesame Mail engine to internal directory and MTA hook endpoints.' },
+        mailHealthSecret: { type: 'apiKey', in: 'header', name: 'X-Sesame-Mail-Health-Secret', description: 'Secret of the collector on the Mail host. It opens the health endpoint only.' },
       },
       schemas: {
         ErrorEnvelope: {

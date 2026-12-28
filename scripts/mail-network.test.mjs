@@ -500,7 +500,7 @@ test('the engine listener passes every route the engine calls and nothing else',
   const { join } = await import('node:path')
   const { repositoryRoot } = await import('./selfhost-doc.mjs')
   const read = (...parts) => readFileSync(join(repositoryRoot, ...parts), 'utf8')
-  const notCalledByEngine = ['POST /v1/internal/mail/feedback']
+  const notCalledByEngine = ['POST /v1/internal/mail/feedback', 'POST /v1/internal/mail/health']
   const routes = [...read('internal', 'httpapi', 'maildir_routes.go').matchAll(/mailInternal, "([A-Z]+ \/v1\/internal\/mail\/[^"]+)"/g)].map(match => match[1])
   assert.deepEqual(routes.filter(route => !notCalledByEngine.includes(route)).sort(), [
     'DELETE /v1/internal/mail/deletions/{deletionID}',
@@ -527,4 +527,13 @@ test('the engine listener passes every route the engine calls and nothing else',
     ['GET', '/v1/admin/system/config'],
     ['GET', '/'],
   ]) assert.equal(passes(method, path), false, `${method} ${path}`)
+})
+
+test('the API description names the header that each Mail secret arrives in', async () => {
+  const { readFileSync } = await import('node:fs')
+  const spec = JSON.parse(readFileSync(new URL('../openapi/openapi.json', import.meta.url), 'utf8'))
+  const header = (path) => spec.components.securitySchemes[Object.keys(spec.paths[path].post.security[0])[0]].name
+  const source = ['admin_mail_health.go', 'maildir_routes.go'].map((file) => readFileSync(new URL(`../internal/httpapi/${file}`, import.meta.url), 'utf8')).join('')
+  assert.equal(header('/v1/internal/mail/health'), source.match(/mailHealthAuthHeader\s*= "([^"]+)"/)[1])
+  assert.equal(header('/v1/internal/mail/feedback'), source.match(/mailInternalAuthHeader\s*= "([^"]+)"/)[1])
 })

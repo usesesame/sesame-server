@@ -10,10 +10,41 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/mailhealth"
 	"usesesame.app/backend/internal/names"
+	"usesesame.app/backend/internal/unsubscribe"
 )
+
+func startMail(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time, config *httpapi.Config) error {
+	service, claims, internalSecret, origin, err := startMailDir(ctx, getenv, db, now)
+	if err != nil {
+		return err
+	}
+	healthSecret, err := mailHealthSecret(getenv)
+	if err != nil {
+		return err
+	}
+	config.Names = claims
+	if service == nil {
+		return nil
+	}
+	config.MailDir = service
+	config.MailInternalSecret = internalSecret
+	config.MailOrigin = origin
+	config.MailHealth = mailhealth.NewStore(db)
+	config.MailHealthSecret = healthSecret
+	config.MailTestHealthFile = getenv("SESAME_MAIL_TEST_HEALTH_FILE")
+	if getenv("SESAME_MAIL_RETRY") == "mail-test" {
+		config.MailRetrySocket = "/run/sesame-mail-retry/engine.sock"
+	}
+	config.MailUnsubscribe = unsubscribe.NewSender()
+	slog.Info("Sesame Mail directory is on", "primaryDomain", service.PrimaryDomain())
+	return nil
+}
 
 func startMailDir(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time) (*maildir.Service, *names.Claims, string, string, error) {
 	claims := &names.Claims{}
@@ -98,6 +129,22 @@ func mailDirFromEnvironment(getenv func(string) string, db *sql.DB, claims *name
 		return nil, "", "", err
 	}
 	return svc, internalSecret, mailOrigin, nil
+}
+
+func mailHealthSecret(getenv func(string) string) (string, error) {
+	internalSecret := strings.TrimSpace(getenv("SESAME_MAIL_INTERNAL_SECRET"))
+	secret := strings.TrimSpace(getenv("SESAME_MAIL_HEALTH_SECRET"))
+	switch {
+	case secret == "":
+		return "", nil
+	case internalSecret == "":
+		return "", errors.New("SESAME_MAIL_HEALTH_SECRET needs Mail to be enabled")
+	case utf8.RuneCountInString(secret) < 32:
+		return "", errors.New("SESAME_MAIL_HEALTH_SECRET must be at least 32 characters")
+	case secret == internalSecret:
+		return "", errors.New("SESAME_MAIL_HEALTH_SECRET must differ from SESAME_MAIL_INTERNAL_SECRET")
+	}
+	return secret, nil
 }
 
 func parseMailOrigin(raw string) (string, error) {
