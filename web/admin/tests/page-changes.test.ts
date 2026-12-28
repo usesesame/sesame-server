@@ -383,7 +383,7 @@ describe('a late answer', () => {
 
   test('from an earlier visit changes neither the totals nor the flags shown now', async () => {
     const server = start()
-    await screen.findByText('Account activity')
+    await screen.findByText('Growth')
     const totals = (users: number) => ({ overview: { users, newUsersThisWeek: 2, betaUsers: 3, unverifiedUsers: 1, suspendedUsers: 0, activeAdminSessions: 1, openTickets: 2, unassignedTickets: 1, urgentTickets: 0, overdueTickets: 1 } })
     const earlier = hold(server, 'GET /v1/admin/overview')
     await openSection('Overview')
@@ -392,11 +392,11 @@ describe('a late answer', () => {
     await openSection('Overview')
     await act(() => earlier.resolve(totals(7111)))
     await settled()
-    expect(screen.getByText('Loading totals…')).toBeTruthy()
+    expect(screen.getAllByText('Loading…').length).toBeTruthy()
     expect(screen.queryByText('7,111')).toBeNull()
     await act(() => later.resolve(totals(8222)))
     expect(await screen.findByText('8,222')).toBeTruthy()
-    expect(screen.queryByText('Loading totals…')).toBeNull()
+    expect(screen.queryByText('Loading…')).toBeNull()
 
     const flags = (value: string) => ({ flags: [{ key: 'registration_mode', value, updatedAt: '2026-09-01T00:00:00Z' }] })
     const first = hold(server, 'GET /v1/admin/flags')
@@ -451,7 +451,7 @@ describe('a late answer', () => {
   })
 
   const lists = [
-    ['Overview', '/v1/admin/overview'], ['Support', '/v1/admin/support'], ['Feature flags', '/v1/admin/flags'], ['Product plans', '/v1/admin/plans'],
+    ['Overview', '/v1/admin/overview'], ['Support', '/v1/admin/support'], ['Feature flags', '/v1/admin/flags'], ['Plans', '/v1/admin/plans'],
     ['Releases', '/v1/admin/releases'], ['Administrators', '/v1/admin/admins'],
   ]
 
@@ -589,13 +589,13 @@ describe('leaving a page and coming back', () => {
   test('still reports a change that fails after leaving, until the next page opens', async () => {
     const server = start()
     const saving = hold(server, 'PATCH /v1/admin/plans/plan-sync')
-    await openSection('Product plans')
+    await openSection('Plans')
     await press('Save plan')
     await openSection('Audit log')
     await act(() => saving.resolve(refusal(503, 'down', 'The plan could not be saved.')))
     expect(await screen.findByText('The plan could not be saved.')).toBeTruthy()
     expect(screen.getByRole('heading', { level: 1, name: 'Audit log' })).toBeTruthy()
-    await openSection('Product plans')
+    await openSection('Plans')
     expect(screen.queryByText('The plan could not be saved.')).toBeNull()
   })
 

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, test } from 'vitest'
 
@@ -87,4 +87,10 @@ test('the close button of an opened account is large enough to touch', () => {
   const style = declarations(sheet().cssRules, '.detail-head button').at(-1)!
   expect(style.getPropertyValue('min-width')).toBe('var(--control-lg)')
   expect(style.getPropertyValue('min-height')).toBe('var(--control-lg)')
+})
+
+test('every image in the styles is a file of our own, because the page refuses inline ones', () => {
+  const images = [...css.matchAll(/url\("?([^")]+)"?\)/g)].map((match) => match[1])
+  expect(images.length).toBeGreaterThan(0)
+  for (const image of images) expect(existsSync(path.join(process.cwd(), 'public', image)), image).toBe(true)
 })

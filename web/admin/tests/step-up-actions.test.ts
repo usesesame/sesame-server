@@ -133,6 +133,23 @@ test('cancelling the confirmation leaves Mail test registration as it was, witho
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('Escape cancels the confirmation, but not while it is being checked', async () => {
+  const server = serve({})
+  await onAccount(() => press('Grant beta'))
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await settled()
+  expect(server.changes()).toHaveLength(1)
+
+  await press('Grant beta')
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  server.routes['POST /v1/admin/auth/step-up'] = () => new Promise(() => {})
+  await confirmIdentity()
+  await fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.getByRole('dialog', { name: 'Confirm it is you' })).toBeTruthy()
+})
+
 test('signing out with a confirmation open drops it, and the next administrator confirms only their own action', async () => {
   const server = serve({})
   server.nextSignIn = { ...server.signedIn, id: 'admin-next', email: 'next@example.invalid' }

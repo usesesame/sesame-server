@@ -64,7 +64,7 @@ label { display: grid; gap: 8px; margin: 18px 0 0; color: var(--text); font-size
 input, select, textarea { width: 100%; min-height: var(--control-md); border: 0; border-radius: var(--radius-key); padding: var(--space-2) var(--space-3); background-color: var(--input-bg); color: var(--text); font-size: var(--type-3); font-weight: var(--weight-regular); outline: none; transition: background-color var(--t-fast), box-shadow var(--t-fast); }
 :is(input, select, textarea):hover:not(:disabled, :focus) { background-color: var(--input-bg-hover); }
 :is(input, select, textarea):focus { background-color: var(--field-focus); box-shadow: var(--well-focus); }
-select { appearance: none; padding-right: 2rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6.500 4 4 4-4' fill='none' stroke='%237d8f85' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8'/%3E%3C/svg%3E"); background-position: right .625rem center; background-repeat: no-repeat; background-size: 1rem; }
+select { appearance: none; padding-right: 2rem; background-image: url("/chevron.svg"); background-position: right .625rem center; background-repeat: no-repeat; background-size: 1rem; }
 :is(.auth-panel, .page > .toolbar, .queue-tools) :is(input, select):not(:focus) { background-color: var(--sheet-field); }
 :is(.auth-panel, .page > .toolbar, .queue-tools) :is(input, select):hover:not(:disabled, :focus) { background-color: var(--sheet-field-hover); }
 textarea { min-height: 84px; resize: vertical; }
@@ -175,7 +175,7 @@ dt { color: var(--text-muted); } dd { margin: 0; color: var(--text); text-align:
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .check { display: flex; align-items: center; gap: 8px; }
 .check input { appearance: none; flex: none; width: 17px; height: 17px; min-height: 17px; margin: 0; border: 1px solid var(--border-input); border-radius: var(--radius-sm); padding: 0; background: var(--surface); cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
-.check input:checked { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8 3 3 6.5-6.5' fill='none' stroke='%23fffdf6' stroke-linecap='round' stroke-linejoin='round' stroke-width='2'/%3E%3C/svg%3E") center / 11px 11px no-repeat; }
+.check input:checked { border-color: var(--accent); background: var(--accent) url("/tick.svg") center / 11px 11px no-repeat; }
 .check-group { display: grid; align-content: end; gap: 8px; }
 .form-card > button { margin-top: 18px; }
 
