@@ -9,10 +9,10 @@ import { FakeAdminServer, account, lookUp, openSection, openTicket, staff, ticke
 const requests: Record<string, string[]> = {
   Overview: ['/v1/admin/overview'],
   Support: ['/v1/admin/support?size=100&page=1', '/v1/admin/support/assignees', '/v1/admin/saved-replies'],
-  Users: [],
+  Accounts: [],
   'Feature flags': ['/v1/admin/flags'],
   Releases: ['/v1/admin/releases', '/v1/admin/extension-publications'],
-  'Product plans': ['/v1/admin/plans'],
+  Plans: ['/v1/admin/plans'],
   Administrators: ['/v1/admin/admins'],
   'Audit log': ['/v1/admin/audit/me?size=100'],
   System: ['/v1/admin/system/config', '/v1/admin/system/health'],
@@ -21,11 +21,11 @@ const wholeAudit = ['/v1/admin/audit?size=100']
 const withHealth = ['/v1/admin/overview', '/v1/admin/system/health']
 
 const roles: [Role, string[], Record<string, string[]>][] = [
-  ['super', ['Overview', 'Support', 'Users', 'Feature flags', 'Releases', 'Product plans', 'Administrators', 'Audit log', 'System'], { Overview: withHealth, 'Audit log': wholeAudit }],
-  ['support', ['Overview', 'Support', 'Users', 'Audit log'], {}],
-  ['ops', ['Overview', 'Feature flags', 'Releases', 'Audit log', 'System'], { Overview: withHealth }],
-  ['billing', ['Overview', 'Users', 'Product plans', 'Audit log'], {}],
-  ['readonly', ['Overview', 'Support', 'Users', 'Feature flags', 'Releases', 'Product plans', 'Administrators', 'Audit log', 'System'], { Overview: withHealth, 'Audit log': wholeAudit }],
+  ['super', ['Overview', 'Support', 'Accounts', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
+  ['support', ['Overview', 'Support', 'Accounts', 'Audit log'], {}],
+  ['ops', ['Overview', 'Releases', 'Feature flags', 'System', 'Audit log'], { Overview: withHealth }],
+  ['billing', ['Overview', 'Accounts', 'Plans', 'Audit log'], {}],
+  ['readonly', ['Overview', 'Support', 'Accounts', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
 ]
 
 afterEach(() => {
@@ -58,7 +58,7 @@ test.each(roles)('%s gets no release or plan page on a server without the projec
   server.profile = 'operator'
   render(App)
   const menu = within(await screen.findByRole('navigation', { name: 'Admin sections' }))
-  expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(pages.filter((page) => page !== 'Releases' && page !== 'Product plans'))
+  expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(pages.filter((page) => page !== 'Releases' && page !== 'Plans'))
 })
 
 const everyPage = Object.keys(pageNames) as Page[]

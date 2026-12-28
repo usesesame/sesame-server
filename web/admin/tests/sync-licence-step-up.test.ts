@@ -38,7 +38,7 @@ test('Grant Sync goes through the step-up dialog and retries the grant once afte
     return json({ error: { code: 'not_found', message: 'not found' } }, 404)
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Grant Sync' }))

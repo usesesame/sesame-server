@@ -1,5 +1,6 @@
 import { request } from '../lib/api'
-import type { Overview, ProjectNumbers } from '../lib/types'
+import { loadHealth } from '../lib/system/health'
+import type { OperationalSnapshot, Overview, ProjectNumbers } from '../lib/types'
 import type { PageState, SessionState } from '../session/session.svelte'
 
 export class OverviewState implements PageState {
@@ -7,7 +8,10 @@ export class OverviewState implements PageState {
   numbers = $state.raw<ProjectNumbers | null>(null)
   numbersUnavailable = $state(false)
   loading = $state(false)
+  health = $state.raw<OperationalSnapshot | null>(null)
+  healthFailed = $state(false)
   readonly #session: SessionState
+  #healthTurn = 0
 
   constructor(session: SessionState) {
     this.#session = session
@@ -18,6 +22,9 @@ export class OverviewState implements PageState {
     this.overview = null
     this.numbers = null
     this.numbersUnavailable = false
+    this.health = null
+    this.healthFailed = false
+    if (this.#session.canSystem) void this.checkHealth()
     try {
       const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview')
       if (turn !== this.#session.turn) return
@@ -29,5 +36,19 @@ export class OverviewState implements PageState {
     } finally {
       if (turn === this.#session.turn) this.loading = false
     }
+  }
+
+  async checkHealth() {
+    const turn = ++this.#healthTurn
+    this.healthFailed = false
+    const answer = await loadHealth().catch(() => null)
+    if (turn !== this.#healthTurn) return
+    this.health = answer
+    this.healthFailed = !answer
+  }
+
+  leave() {
+    this.#healthTurn++
+    this.health = null
   }
 }

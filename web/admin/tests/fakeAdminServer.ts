@@ -192,7 +192,7 @@ export async function press(name: string | RegExp) {
 }
 
 export async function lookUp(query: string) {
-  await openSection('Users')
+  await openSection('Accounts')
   await type('Find a user', query)
   await press('Find')
 }

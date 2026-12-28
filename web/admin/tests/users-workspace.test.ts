@@ -50,7 +50,7 @@ function mockApp(routes: (path: string) => unknown, overrides: Partial<AdminAcco
 }
 
 async function findUser(term = 'tester@example.invalid') {
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: term } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
 }
@@ -75,7 +75,7 @@ test('the Users page lists nobody and a full email finds and opens that one acco
     return {}
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   const lookup = await screen.findByLabelText('Find a user') as HTMLInputElement
   expect(lookups()).toHaveLength(0)
   expect(screen.queryByRole('table')).toBeNull()
@@ -95,7 +95,7 @@ test('the Users page lists nobody and a full email finds and opens that one acco
 test('a lookup with no match says so and sends nothing while typing', async () => {
   mockApp((path) => path.startsWith('/v1/admin/users?') ? { users: [], total: 0 } : {})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester' } })
   expect(lookups()).toHaveLength(0)
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
@@ -681,7 +681,7 @@ test('support staff create a one-time invite link and choose how long it lasts',
   mockApp(() => ({}))
   api.mutate.mockResolvedValue({ inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-08T00:00:00Z' })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(screen.queryByText('Unused links on Mail test')).toBeNull()
   await fireEvent.change(screen.getByLabelText('Invite link lasts'), { target: { value: '168' } })
@@ -697,7 +697,7 @@ test('an invite defaults to three days', async () => {
   mockApp(() => ({}))
   api.mutate.mockResolvedValue({ inviteUrl: 'https://account.example.invalid/register?invite=fictional-invite', expiresAt: '2026-08-04T00:00:00Z' })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Create invite link' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 72 })
 })
@@ -705,7 +705,7 @@ test('an invite defaults to three days', async () => {
 test('a read only admin sees no invite panel', async () => {
   mockApp(() => ({}), { role: 'readonly', permissions: ['users:read'] })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await screen.findByLabelText('Find a user')
   expect(screen.queryByRole('button', { name: 'Create invite link' })).toBeNull()
 })
@@ -780,11 +780,11 @@ test('the next admin to sign in on the page does not see the last invite link', 
   mockApp(() => ({}))
   inviteRoutes(async () => fictionalInvite)
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
   await screen.findByLabelText('One-time sign-up link')
   await signOutAndInAsAnotherAdmin()
-  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }))
   await screen.findByRole('button', { name: 'Create invite link' })
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(document.body.textContent).not.toContain('fictional-invite')
@@ -795,14 +795,14 @@ test('an invite link that arrives after its admin signed out is not shown to the
   let deliver: (value: unknown) => void = () => {}
   inviteRoutes(() => new Promise((resolve) => { deliver = resolve }))
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
   await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 72 }))
   await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
   await screen.findByLabelText('Email')
   deliver(fictionalInvite)
   await signIn()
-  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }))
   await screen.findByRole('button', { name: 'Create invite link' })
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(document.body.textContent).not.toContain('fictional-invite')
@@ -836,7 +836,7 @@ async function openMailInvites(list: (path: string) => unknown) {
     return { overview: {} }
   })
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await screen.findByText('Unused links on Mail test')
 }
 
@@ -965,7 +965,7 @@ test('an interrupted creation reply outside Mail test shows no empty link', asyn
   mockApp(() => ({}))
   api.mutate.mockResolvedValueOnce({})
   render(App)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Users' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Create invite link' }))
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(screen.getByRole('alert').textContent).toContain('We could not confirm the new link')
@@ -985,7 +985,7 @@ test.each([true, false])('an invitation survives navigation when returning befor
   await visit('Overview')
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   if (early) {
-    await visit('Users')
+    await visit('Accounts')
     expect(button().disabled).toBe(true)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByText('Creating invite link...')).toBeTruthy()
@@ -994,12 +994,12 @@ test.each([true, false])('an invitation survives navigation when returning befor
   items = [pendingLink]
   deliver({ ...fictionalInvite, id: pendingLink.id })
   await created
-  if (!early) await visit('Users')
+  if (!early) await visit('Accounts')
   expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
   await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
   await visit('Overview')
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
-  await visit('Users')
+  await visit('Accounts')
   expect((await screen.findByLabelText('One-time sign-up link') as HTMLInputElement).value).toBe(fictionalInvite.inviteUrl)
   expect(api.mutate).toHaveBeenCalledTimes(1)
 })
@@ -1032,7 +1032,7 @@ test('a late empty list from a previous visit cannot clear the current link', as
   await screen.findByText('Loading links...')
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
   delay = false
-  await fireEvent.click(screen.getByRole('button', { name: 'Users' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Accounts' }))
   await screen.findByRole('button', { name: 'Revoke link aaaaaaaaaaaa' })
   finish({ invites: [], more: false })
   await earlier

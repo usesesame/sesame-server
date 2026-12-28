@@ -39,7 +39,7 @@ test('operator profile navigation hides releases and product plans', async () =>
   render(App)
   await screen.findByRole('button', { name: 'Overview' })
   expect(screen.queryByRole('button', { name: 'Releases' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Product plans' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Plans' })).toBeNull()
 })
 
 test('project profile navigation shows releases and product plans', async () => {
@@ -47,7 +47,7 @@ test('project profile navigation shows releases and product plans', async () => 
   render(App)
   await screen.findByRole('button', { name: 'Overview' })
   expect(await screen.findByRole('button', { name: 'Releases' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Product plans' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Plans' })).toBeTruthy()
 })
 
 test('the current section follows navigation and a support operator only sees permitted sections', async () => {
@@ -58,10 +58,10 @@ test('the current section follows navigation and a support operator only sees pe
   render(App)
   const nav = within(await screen.findByRole('navigation', { name: 'Admin sections' }))
   const sections = nav.getAllByRole('button')
-  expect(sections.map((button) => button.textContent?.trim())).toEqual(['Overview', 'Support', 'Users', 'Audit log'])
+  expect(sections.map((button) => button.textContent?.trim())).toEqual(['Overview', 'Support', 'Accounts', 'Audit log'])
   expect(nav.getByRole('button', { current: 'page' })).toBe(sections[0])
   for (const section of sections) expect(section.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
-  await fireEvent.click(nav.getByRole('button', { name: 'Users' }))
+  await fireEvent.click(nav.getByRole('button', { name: 'Accounts' }))
   expect(nav.getByRole('button', { current: 'page' })).toBe(sections[2])
-  expect(screen.getByRole('heading', { level: 1, name: 'Users' })).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
 })

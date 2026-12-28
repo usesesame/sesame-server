@@ -1,70 +1,98 @@
 <script lang="ts">
   import { plural } from '../lib/format'
   import { formatCount } from '../lib/labels'
-  import { desktopLabel } from '../lib/projectNumbers'
-  import ProjectNumbersPanel from '../lib/ProjectNumbers.svelte'
-  import OverviewHealth from '../lib/system/OverviewHealth.svelte'
+  import { watchMail } from '../lib/system/health'
   import type { SessionState } from '../session/session.svelte'
-  import { accountFigures, extraFigures, queueLinks, type QueueFilter } from './overviewFigures'
+  import Growth from './Growth.svelte'
+  import { accountStates, desktopLabel, services, ticketNeeds, type QueueFilter } from './overviewFigures'
   import type { OverviewState } from './overviewState.svelte'
 
   const { session, page, onOpenQueue }: { session: SessionState; page: OverviewState; onOpenQueue: (filter: QueueFilter) => void } = $props()
 
-  const queue = $derived(page.overview && session.canViewSupport ? queueLinks(page.overview) : [])
-  const figures = $derived(page.overview && session.canUsers ? accountFigures(page.overview, page.numbers) : [])
-  const secondary = $derived(page.overview && session.canUsers ? extraFigures(page.overview, page.numbers, session.canViewAdmins) : [])
+  let now = $state(performance.now())
+  $effect(() => {
+    if (page.health?.mail) return watchMail(page.health.mail, (time) => { now = time }, () => page.checkHealth())
+  })
+
+  const health = $derived(page.health ? services(page.health, now) : [])
+  const troubles = $derived(health.filter((service) => service.level !== 'ok'))
+  const tickets = $derived(page.overview && session.canViewSupport ? ticketNeeds(page.overview) : [])
+  const open = $derived(session.canViewSupport ? page.overview?.openTickets : undefined)
+  const known = $derived(!!page.overview && (!session.canSystem || !!page.health))
+  const states = $derived(page.overview && session.canUsers ? accountStates(page.overview, page.numbers, session.canViewAdmins) : [])
+  const desktops = $derived(page.numbers ? [
+    { id: 'versions', title: 'Desktop versions', kind: 'version' as const, rows: page.numbers.versions },
+    { id: 'systems', title: 'Desktop systems', kind: 'platform' as const, rows: page.numbers.platforms },
+  ] : [])
 </script>
 
-{#if queue.length || session.canSystem}
-  <div class="operations">
-    {#if queue.length}
-      <section class="panel queue-summary" aria-labelledby="queue-title">
-        <h2 id="queue-title">Support queue</h2>
-        <div class="queue-counts">
-          {#each queue as link (link.label)}
-            <button class:urgent={(link.filter.priority || link.filter.overdue) && link.count > 0}
-              aria-label={plural(link.count, link.label.toLowerCase() + ' ticket', link.label.toLowerCase() + ' tickets')}
-              onclick={() => onOpenQueue(link.filter)}>
-              <strong>{formatCount(link.count)}</strong>{link.label}
-            </button>
+{#snippet need(title: string, meta: string, level: string, onclick: () => void)}
+  <button type="button" {onclick}>
+    <i class="state {level}" aria-hidden="true"></i>
+    <span><strong>{title}</strong>{#if meta}<small>{meta}</small>{/if}</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+  </button>
+{/snippet}
+
+<div class="overview-pair">
+  {#if session.canViewSupport || session.canSystem}
+    <section class="card needs" aria-labelledby="needs-title">
+      <header>
+        <h2 id="needs-title">{known && !tickets.length && !troubles.length ? 'Nothing needs you' : 'Needs you'}</h2>
+        {#if open !== undefined}<button type="button" class="quiet-button" onclick={() => onOpenQueue({})}>{plural(open, 'open ticket', 'open tickets')}</button>{/if}
+      </header>
+      {#each tickets as item (item.title)}{@render need(item.title, '', item.level, () => onOpenQueue(item.filter))}{/each}
+      {#each troubles as item (item.name)}{@render need(item.name, item.text, item.level, () => { void session.openPage('system') })}{/each}
+      {#if page.loading && !tickets.length}<p role="status" class="empty">Loading…</p>{/if}
+    </section>
+  {/if}
+  {#if session.canSystem}
+    <section class="card services" aria-labelledby="health-title">
+      <header>
+        <h2 id="health-title">Health</h2>
+        <button type="button" class="quiet-button" onclick={() => session.openPage('system')}>View system</button>
+      </header>
+      {#if page.health}
+        <dl>
+          {#each health as service (service.name)}
+            <div>
+              <dt>{service.name}</dt>
+              <dd class={service.level}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={service.level === 'ok' ? 'm5 12.500 4.500 4.500L19 7.500' : 'M12 4 3 19.500h18zM12 10v4.500M12 17v.1'} /></svg>{service.text}
+              </dd>
+            </div>
           {/each}
-        </div>
+        </dl>
+      {:else if page.healthFailed}
+        <div class="health-failed"><span role="alert">Health could not be checked.</span><button type="button" onclick={() => page.checkHealth()}>Try again</button></div>
+      {:else}
+        <p role="status" class="empty">Checking…</p>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+{#if session.canUsers && page.numbers}<Growth numbers={page.numbers} />{/if}
+{#if session.canUsers && page.numbersUnavailable}<p class="message error">Charts could not be loaded.</p>{/if}
+
+{#if states.length || desktops.length}
+  <div class="overview-three">
+    {#if states.length}
+      <section class="card" aria-labelledby="states-title">
+        <h2 id="states-title">Account details</h2>
+        <dl>{#each states as [label, value] (label)}<div><dt>{label}</dt><dd>{value}</dd></div>{/each}</dl>
       </section>
     {/if}
-    {#if session.canSystem}
-      {#key session.turn}
-        <OverviewHealth onOpen={() => session.openPage('system')} />
-      {/key}
-    {/if}
+    {#each desktops as group (group.id)}
+      {@const most = Math.max(1, ...group.rows.map((row) => row.count))}
+      <section class="card" aria-labelledby="{group.id}-title">
+        <h2 id="{group.id}-title">{group.title}</h2>
+        {#if group.rows.length}
+          <ul class="share-bars">
+            {#each group.rows as row (row.name)}<li><span>{desktopLabel(row.name, group.kind)}</span><i style:width="{(row.count / most) * 100}%"></i><b>{formatCount(row.count)}</b></li>{/each}
+          </ul>
+        {:else}<p class="empty">No linked desktops</p>{/if}
+      </section>
+    {/each}
   </div>
 {/if}
-{#if page.loading}<p role="status" class="empty">Loading totals…</p>{/if}
-{#if figures.length || (session.canUsers && page.numbers)}
-  <section class="panel activity" aria-labelledby="activity-title">
-    <h2 id="activity-title">Account activity</h2>
-    <dl class="figures">
-      {#each figures as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
-    </dl>
-    {#if page.numbers}<ProjectNumbersPanel numbers={page.numbers} />{/if}
-    {#if secondary.length || page.numbers}
-      <details class="breakdown">
-        <summary>More details</summary>
-        <dl>
-          {#each secondary as figure (figure[0])}<div><dt>{figure[0]}</dt><dd>{figure[1]}</dd></div>{/each}
-        </dl>
-        {#if page.numbers}
-          <div class="project-breakdown">
-            {#each [['Desktops by platform', page.numbers.platforms, 'platform'], ['Desktops by app version', page.numbers.versions, 'version']] as const as [title, rows, kind] (title)}
-              <div>
-                <h3>{title}</h3>
-                {#if rows.length === 0}<p class="empty">No linked desktops.</p>{/if}
-                {#each rows as row (row.name)}<div class="compact-row"><span>{desktopLabel(row.name, kind)}</span><span>{formatCount(row.count)}</span></div>{/each}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </details>
-    {/if}
-  </section>
-{/if}
-{#if session.canUsers && page.numbersUnavailable}<p class="message error">Activity history is unavailable.</p>{/if}

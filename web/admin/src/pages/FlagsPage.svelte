@@ -8,7 +8,7 @@
   const { session, page }: { session: SessionState; page: FlagsState } = $props()
 </script>
 
-<section class="panel"><p>Changes apply immediately and appear in the audit log.</p>
+<section class="panel">
   {#each page.flags as flag (flag.key)}
     {@const testRegistration = flag.key === 'registration_mode' && page.mailTestRegistration}
     {@const label = testRegistration ? 'Mail test registration' : flagCopy(flag.key).label}

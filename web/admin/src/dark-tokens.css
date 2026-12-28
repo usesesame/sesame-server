@@ -1,0 +1,93 @@
+/* GENERATED FILE. Do not edit. Written from design/tokens.css by npm run design:tokens:sync. */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --frame: #070f0b;
+    --frame-ink: #e8f0e6;
+    --frame-ink-2: #97ab9e;
+    --frame-hover: rgba(228, 246, 232, .055);
+    --frame-key: #1b2c23;
+
+    --sheet: #111b16;
+    --pane: #0c1511;
+    --surface: #1a2720;
+    --surface-hover: #202f27;
+    --surface-raised: #1f2e26;
+    --surface-inset: rgba(0, 0, 0, .2);
+    --field-bg: #0b1410;
+    --field-bg-hover: #0e1914;
+    --input-bg: #101a15;
+    --input-bg-hover: #0c1511;
+    --field-pane: #1a2720;
+    --field-pane-hover: #202f27;
+    --field-focus: #0c1511;
+    --control-hover: rgba(228, 246, 232, .055);
+    --control-active: rgba(228, 246, 232, .1);
+    --key: #293a31;
+    --key-hover: #30443a;
+    --soft: #2a3b32;
+    --soft-hover: #35493e;
+    --soft-press: #243229;
+    --off: #202d26;
+    --off-ink: #6b7c71;
+    --chosen: #2a3e33;
+    --stage: #17402e;
+    --toast: #2a3e33;
+    --toast-ink: #edf3ea;
+    --toast-ink-2: #aebdb3;
+    --toast-key: rgba(228, 246, 232, .12);
+    --toast-key-hover: rgba(228, 246, 232, .2);
+    --toast-mark: #8bd0a9;
+    --toast-trouble: #f29d92;
+
+    --text: #edf3ea;
+    --text-2: #b7c5bb;
+    --text-muted: #99aa9f;
+    --border-soft: rgba(228, 246, 232, .075);
+    --border: rgba(228, 246, 232, .14);
+    --border-input: #72877a;
+    --scrollbar: #3f5347;
+
+    --accent: #327656;
+    --accent-link: #8bd0a9;
+    --accent-soft: #1c3b2d;
+
+    --gold: #f2c14b;
+    --gold-hover: #f9cf66;
+    --gold-press: #dcab37;
+    --star: #f2c55a;
+
+    --attention: #f0a06f;
+    --attention-ink: #2b1306;
+    --warn-text: #eda87a;
+    --warn-bg: #38261a;
+    --danger: #f29d92;
+    --danger-fill: #b4473d;
+    --danger-bg: #3a221e;
+    --ok-text: #8bd0a9;
+    --ok-bg: #1c3b2d;
+    --focus-ring: #b9e4c9;
+    --field-ring: #6fae8c;
+    --search-ring: #40594c;
+
+    --well: inset 0 0 0 0 rgba(242, 193, 75, 0), 0 0 0 0 transparent;
+    --chip: 0 1px .1875rem rgba(0, 0, 0, .34);
+    --well-focus: inset 0 0 0 .09375rem var(--field-ring), 0 0 0 0 transparent;
+    --search-focus: inset 0 0 0 .0625rem var(--search-ring), 0 0 0 0 transparent;
+    --pad-key: #2e4237;
+    --pad-key-up: #385044;
+    --pin-filled: #f2c14b;
+    --switch-off: #4a5e52;
+    --switch-on: #46a077;
+    --hall: #070f0b; --step-1: #1c3a2c; --step-2: #162f23; --step-3: #10241a; --step-4: #0b1a13;
+    --shadow-card: 0 0 0 1px rgba(0, 0, 0, .16);
+    --shadow-knob: 0 0 0 1px rgba(0, 0, 0, .16), 0 1px .125rem rgba(0, 0, 0, .34), 0 .1875rem .5rem -1px rgba(0, 0, 0, .36);
+    --shadow-pop: 0 0 0 1px rgba(0, 0, 0, .5), 0 .375rem .875rem rgba(0, 0, 0, .28), 0 1.625rem 3.375rem -.75rem rgba(0, 0, 0, .75);
+    --shadow-modal: 0 0 0 1px rgba(0, 0, 0, .5), 0 .625rem 1.5rem rgba(0, 0, 0, .34), 0 2.75rem 5.625rem -1.25rem rgba(0, 0, 0, .85);
+    --shadow-float: 0 0 0 1px rgba(0, 0, 0, .3), 0 .75rem 2rem -.375rem rgba(0, 0, 0, .6);
+    --shadow-sheet: 0 .625rem 1.875rem -.5rem rgba(0, 0, 0, .5);
+    --backdrop: rgba(2, 6, 4, .72);
+  }
+}

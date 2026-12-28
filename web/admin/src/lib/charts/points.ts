@@ -1,0 +1,65 @@
+import type { DailyTotals } from '../types'
+
+export type Point = { t: number; values: (number | null)[]; note?: string }
+
+export const HOUR = 3_600_000
+export const DAY = 24 * HOUR
+export const WEEK = 7 * DAY
+
+export const dayTime = (day: string) => Date.parse(`${day}T00:00:00Z`)
+export const weekStart = (t: number) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY
+
+export function dailyPoints(days: DailyTotals[], pick: (day: DailyTotals) => (number | undefined)[]): Point[] {
+  const recorded = new Map(days.map((day) => [dayTime(day.day), pick(day).map((value) => value ?? null)]))
+  const times = [...recorded.keys()]
+  if (!times.length) return []
+  const missing = recorded.get(times[0])!.map(() => null)
+  const first = Math.min(...times)
+  return Array.from({ length: Math.round((Math.max(...times) - first) / DAY) + 1 }, (_, index) => {
+    const t = first + index * DAY
+    return { t, values: recorded.get(t) ?? missing }
+  })
+}
+
+export function weeklySums(points: Point[], now: number): Point[] {
+  const weeks = new Map<number, { sum: number; days: number }>()
+  for (const point of points) {
+    const start = weekStart(point.t)
+    const week = weeks.get(start) ?? { sum: 0, days: 0 }
+    if (point.values[0] !== null) weeks.set(start, { sum: week.sum + point.values[0], days: week.days + 1 })
+    else weeks.set(start, week)
+  }
+  return [...weeks].map(([t, { sum, days }]) => {
+    if (days === 0) return { t, values: [null] }
+    if (days === 7) return { t, values: [sum] }
+    return { t, values: [sum], note: t === weekStart(now) ? 'so far' : `${days} of 7 days recorded` }
+  })
+}
+
+export function periodStart(points: Point[], days: number): { from: number; whole: boolean } {
+  const first = points[0]?.t ?? 0
+  const last = points.at(-1)?.t ?? 0
+  const wanted = days < 60 ? last - (days - 1) * DAY : weekStart(last) - (days / 7 - 1) * WEEK
+  return { from: Math.max(first, wanted), whole: first <= wanted }
+}
+
+export function sumBetween(points: Point[], start: number, end: number): number | null {
+  const inside = points.filter((point) => point.t >= start && point.t < end)
+  if (inside.length < Math.round((end - start) / DAY) || inside.some((point) => point.values[0] === null)) return null
+  return inside.reduce((sum, point) => sum + point.values[0]!, 0)
+}
+
+export function recordedSum(points: Point[], start: number): number {
+  return points.reduce((sum, point) => (point.t >= start ? sum + (point.values[0] ?? 0) : sum), 0)
+}
+
+const options = { timeZone: 'UTC' } as const
+export const shortDay = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, day: 'numeric', month: 'short' }).format(t)
+export const longDay = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, weekday: 'short', day: 'numeric', month: 'short' }).format(t)
+export const clock = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, hour: '2-digit', minute: '2-digit' }).format(t)
+
+export function axisTop(value: number): number {
+  const part = Math.max(1, value / 4)
+  const size = 10 ** Math.floor(Math.log10(part))
+  return ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((step) => step * size >= part && Number.isInteger(step * size)) ?? 10) * size * 4
+}
