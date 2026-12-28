@@ -2,7 +2,9 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
-import { FakeAdminServer, openSection } from './fakeAdminServer'
+import { SessionState, type PageState } from '../src/session/session.svelte'
+import { pageNames, type Page } from '../src/shell/pages'
+import { FakeAdminServer, openSection, staff } from './fakeAdminServer'
 
 const requests: Record<string, string[]> = {
   Overview: ['/v1/admin/overview'],
@@ -57,4 +59,27 @@ test.each(roles)('%s gets no release or plan page on a server without the projec
   render(App)
   const menu = within(await screen.findByRole('navigation', { name: 'Admin sections' }))
   expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(pages.filter((page) => page !== 'Releases' && page !== 'Product plans'))
+})
+
+const everyPage = Object.keys(pageNames) as Page[]
+const projectPages = ['Releases', 'Product plans']
+
+test.each(roles.flatMap(([role, pages]) => [
+  { role, profile: 'project' as const, pages },
+  { role, profile: 'operator' as const, pages: pages.filter((page) => !projectPages.includes(page)) },
+]))('$role on the $profile profile cannot be moved to a page that its menu leaves out', async ({ role, profile, pages }) => {
+  const steps: string[] = []
+  const session = new SessionState()
+  const watch = (page: Page): PageState => ({ enter: async () => { steps.push(`enter ${page}`) }, leave: () => { steps.push(`leave ${page}`) } })
+  session.connect(Object.fromEntries(everyPage.map((page) => [page, watch(page)])) as Record<Page, PageState>)
+  session.applyIdentity({ admin: staff(role), deploymentProfile: profile })
+  await session.openPage('audit')
+  expect(steps).toEqual(['leave overview', 'enter audit'])
+  const turn = session.turn
+  const refused = everyPage.filter((page) => !pages.includes(pageNames[page]))
+  expect(refused).toHaveLength(everyPage.length - pages.length)
+  for (const page of refused) await session.openPage(page)
+  expect(session.page).toBe('audit')
+  expect(session.turn).toBe(turn)
+  expect(steps).toEqual(['leave overview', 'enter audit'])
 })

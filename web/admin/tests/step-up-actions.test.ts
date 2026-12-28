@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
-import type { Role, User } from '../src/lib/types'
-import { FakeAdminServer, account, lookUp, openSection, openTicket, press, signOutAndIn, ticket, type } from './fakeAdminServer'
+import type { AdminAccount, Role, User } from '../src/lib/types'
+import { FakeAdminServer, account, lookUp, openSection, openTicket, press, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
 
-type Action = { name: string; sends: string; body?: unknown; role?: Role; account?: Partial<User>; mailTest?: boolean; run: () => Promise<unknown> }
+type Action = { name: string; sends: string; body?: unknown; role?: Role; account?: Partial<User>; mailTest?: boolean; admins?: AdminAccount[]; run: () => Promise<unknown> }
 
 async function confirmStrip(action: string) {
   await fireEvent.click(within(await screen.findByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: action }))
@@ -31,6 +31,7 @@ const unusedLink = { id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expi
 
 const actions: Action[] = [
   { name: 'granting beta', sends: `POST ${user}/beta`, run: () => onAccount(() => press('Grant beta')) },
+  { name: 'revoking beta', sends: `DELETE ${user}/beta`, account: { betaAccess: true }, run: () => onAccount(() => press('Revoke beta')) },
   { name: 'revoking sessions', sends: `DELETE ${user}/sessions`, run: () => onAccount(() => press('Revoke sessions'), () => confirmStrip('Revoke all sessions')) },
   { name: 'warning a person', sends: `POST ${user}/warn`, body: { reason: 'spam' }, run: () => onAccount(() => press('Warn'), () => choose('Reason, shown in the warning', 'spam'), () => confirmStrip('Send warning')) },
   { name: 'pausing outgoing mail', sends: `POST ${user}/mail-outbound`, body: { reason: 'person_asked' }, run: () => onAccount(() => press('Pause outgoing mail'), () => choose('Reason', 'person_asked'), () => confirmStrip('Pause outgoing mail')) },
@@ -47,6 +48,7 @@ const actions: Action[] = [
   { name: 'joining the owner update ring', sends: `POST ${user}/owner-release`, run: () => onAccount(() => press('Add to owner update ring')) },
   { name: 'creating a sign-up link', sends: 'POST /v1/admin/invites', body: { expiresInHours: 72 }, role: 'support', run: async () => { await openSection('Users'); await press('Create invite link') } },
   { name: 'changing registration', sends: 'PATCH /v1/admin/flags/registration_mode', body: { value: 'closed' }, role: 'ops', run: async () => { await openSection('Feature flags'); await choose('Registration setting', 'closed'); await confirmStrip('Apply change') } },
+  { name: 'pausing Mail test registration', sends: 'PATCH /v1/admin/flags/registration_mode', body: { value: 'closed', mailTestUpdatedAt: '2026-09-01T00:00:00Z' }, role: 'ops', mailTest: true, run: async () => { await openSection('Feature flags'); await choose('Mail test registration setting', 'closed'); await confirmStrip('Pause registration') } },
   { name: 'switching a flag', sends: 'PATCH /v1/admin/flags/public_download', body: { value: 'true' }, role: 'ops', run: async () => { await openSection('Feature flags'); await choose('Public download setting', 'true') } },
   { name: 'saving a plan', sends: 'PATCH /v1/admin/plans/plan-sync', body: { id: 'plan-sync', name: 'Sesame Sync', price: '2.00 EUR', annualPrice: '10.00 EUR', billing: 'monthly', description: 'Keeps desktops in step.', available: true, includes: [] }, role: 'billing', run: async () => { await openSection('Product plans'); await type('Price', '2.00 EUR'); await press('Save plan') } },
   { name: 'publishing a release', sends: 'POST /v1/admin/releases/release-draft/publish', body: { expectedManifestRevision: 4 }, role: 'ops', run: async () => { await openSection('Releases'); await press('Publish'); await confirmStrip('Publish now') } },
@@ -60,16 +62,19 @@ const actions: Action[] = [
   { name: 'inviting an administrator', sends: 'POST /v1/admin/admins', body: { email: 'new@example.invalid', role: 'support' }, run: async () => { await openSection('Administrators'); await type('Administrator email', 'new@example.invalid'); await press('Create setup link') } },
   { name: 'changing a role', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'billing', suspended: false }, run: async () => { await openSection('Administrators'); await choose('Role for ops@example.invalid', 'billing'); await confirmStrip('Change role') } },
   { name: 'suspending an administrator', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'ops', suspended: true }, run: async () => { await openSection('Administrators'); await fireEvent.click((await screen.findAllByRole('button', { name: 'Suspend' }))[1]) } },
+  { name: 'letting a suspended administrator back in', sends: 'PATCH /v1/admin/admins/admin-ops', body: { role: 'ops', suspended: false }, admins: [staff('super'), staff('ops', { suspended: true })], run: async () => { await openSection('Administrators'); await press('Unsuspend') } },
   { name: 'deleting an administrator', sends: 'DELETE /v1/admin/admins/admin-ops', run: async () => { await openSection('Administrators'); await fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[1]); await confirmStrip('Delete administrator') } },
   { name: 'releasing a held report', sends: 'POST /v1/admin/support/ticket-held/release', body: {}, role: 'support', run: async () => { await openSection('Support'); await openTicket('ticket-held'); await press('Release report'); await confirmStrip('Release report') } },
 ]
 
-function serve(action: Pick<Action, 'role' | 'account' | 'mailTest'>) {
+function serve(action: Pick<Action, 'role' | 'account' | 'mailTest' | 'admins'>) {
   const server = new FakeAdminServer(action.role ?? 'super')
   server.accounts = [account('account-one', action.account)]
   server.tickets = [ticket('ticket-held', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' })]
   server.mailTestInvites = action.mailTest === true
   server.routes['GET /v1/admin/invites'] = () => ({ invites: [unusedLink], more: false })
+  if (action.mailTest) server.routes['GET /v1/admin/flags'] = () => ({ flags: [{ key: 'registration_mode', value: 'invite', updatedAt: '2026-09-01T00:00:00Z' }], mailTestRegistration: true })
+  if (action.admins) server.routes['GET /v1/admin/admins'] = () => ({ admins: action.admins })
   server.stepUpNeeded = true
   render(App)
   return server
@@ -112,6 +117,20 @@ test.each(actions)('$name is sent once more, unchanged, after the confirmation',
   expect(server.changes()).toEqual([1, 2].map(() => ({ method: action.sends.split(' ')[0], path: action.sends.split(' ')[1], ...(action.body === undefined ? {} : { body: action.body }) })))
   expect(server.stepUps).toBe(1)
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('cancelling the confirmation leaves Mail test registration as it was, without reading it again or reporting an error', async () => {
+  const pausing = actions.find((action) => action.name === 'pausing Mail test registration')!
+  const server = serve(pausing)
+  await pausing.run()
+  const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await settled()
+  expect(server.sent('GET', '/v1/admin/flags')).toHaveLength(1)
+  expect((screen.getByLabelText('Mail test registration setting') as HTMLSelectElement).value).toBe('invite')
+  expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+  expect(screen.queryByText(/could not confirm/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 test('signing out with a confirmation open drops it, and the next administrator confirms only their own action', async () => {
