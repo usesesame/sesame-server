@@ -290,8 +290,9 @@ turn both on together.
 - `SESAME_MAIL_INTERNAL_SECRET` is at least 32 characters. The mail engine
   sends the same value on every directory lookup and delivery hook call.
 - `SESAME_MAIL_HEALTH_SECRET` lets the collector on the Mail host send health
-  numbers, and nothing else. Use at least 32 characters and a different value
-  from `SESAME_MAIL_INTERNAL_SECRET`, because that one can look up addresses.
+  numbers, and nothing else. Use at least 32 letters, digits or other printable
+  ASCII characters, because the collector refuses anything else. Use a different
+  value from `SESAME_MAIL_INTERNAL_SECRET`, which can look up addresses.
   Leave it empty when no collector runs. The API doesn't start with a short
   or shared value. The numbers need `SESAME_DEPLOYMENT_PROFILE=project`,
   because a self-hosted server has no address for them.

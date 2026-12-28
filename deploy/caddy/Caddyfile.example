@@ -16,6 +16,12 @@
 
 {
 	email {$SESAME_ACME_EMAIL}
+	log {
+		format filter {
+			request>headers>X-Sesame-Mail-Secret delete
+			request>headers>X-Sesame-Mail-Health-Secret delete
+		}
+	}
 }
 
 # The marketing site. A static build from the sesame-website repository.

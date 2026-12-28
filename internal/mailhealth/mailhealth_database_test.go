@@ -427,3 +427,25 @@ func TestHoursEndAfterThirtyDaysAcrossAClockChange(t *testing.T) {
 		})
 	}
 }
+
+func TestReportCoversThirtyDaysAcrossAClockChange(t *testing.T) {
+	vilnius, err := time.LoadLocation("Europe/Vilnius")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, month := range []time.Month{time.April, time.November} {
+		store, _ := openStore(t)
+		now := time.Date(2026, month, 4, 12, 30, 0, 0, vilnius)
+		younger, older := now.UTC().Truncate(time.Hour).Add(-719*time.Hour), now.UTC().Truncate(time.Hour).Add(-720*time.Hour)
+		if _, err := store.db.ExecContext(context.Background(), `INSERT INTO sesame_mail_health_hours (hour, readings) VALUES ($1, 1), ($2, 1)`, younger, older); err != nil {
+			t.Fatal(err)
+		}
+		report, err := store.Report(context.Background(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Hours) != 1 || !report.Hours[0].Hour.Equal(younger) {
+			t.Fatalf("in %v the hours are %+v instead of only %v", month, report.Hours, younger)
+		}
+	}
+}

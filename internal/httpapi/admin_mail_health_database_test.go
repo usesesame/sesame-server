@@ -81,6 +81,8 @@ func TestMailHealthSecretOpensOneRoute(t *testing.T) {
 	}{{reading, http.StatusNoContent}, {reading, http.StatusConflict}, {`{"sampledAt":1,"address":"mira@harbour.example"}`, http.StatusBadRequest}, {strings.Repeat(" ", 4097), http.StatusBadRequest}} {
 		if response := mailHealthCall(handler, http.MethodPost, path, mailHealthAuthHeader, testMailHealthSecret, step.body); response.Code != step.code {
 			t.Fatalf("%.60s answered %d %s", step.body, response.Code, response.Body)
+		} else if step.code == http.StatusConflict && !strings.Contains(response.Body.String(), `"stale_mail_health"`) {
+			t.Fatalf("a repeated reading answered %s", response.Body)
 		}
 	}
 

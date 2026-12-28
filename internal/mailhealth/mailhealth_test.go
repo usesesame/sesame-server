@@ -104,6 +104,7 @@ func TestCurrentNamesEveryProblem(t *testing.T) {
 		"certificate for two weeks":    {func(m *Measurements) { *m.CertificateDaysLeft = 14 }, []Problem{}},
 		"old backup":                   {func(m *Measurements) { *m.BackupAgeSeconds = 26*3600 + 1 }, []Problem{"backup"}},
 		"certificate ends soon":        {func(m *Measurements) { *m.CertificateDaysLeft = 13 }, []Problem{"certificate"}},
+		"certificate has ended":        {func(m *Measurements) { *m.CertificateDaysLeft = 0 }, []Problem{"certificate"}},
 		"everything at once": {func(m *Measurements) {
 			*m.OverdueSeconds, *m.DiskUsedBytes, *m.BackupAgeSeconds, *m.CertificateDaysLeft, m.MailboxBytes = 1800, 170, 26*3600+1, 13, nil
 		}, []Problem{"overdue", "disk", "backup", "certificate", "incomplete"}},

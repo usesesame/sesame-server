@@ -1339,7 +1339,7 @@ test('the Caddyfile example keeps the internal mail routes away from the interne
   assert.ok(stackFile('DEPLOYMENT.md').includes('SESAME_MAIL_ENGINE_ADDRESSES'), 'DEPLOYMENT.md must tell the operator to set SESAME_MAIL_ENGINE_ADDRESSES')
 })
 
-test('the Caddyfile example keeps the Mail secrets out of its access logs', () => {
+test('the Caddyfile example keeps the Mail secrets out of its access and error logs', () => {
   const caddyfile = stackFile('deploy', 'caddy', 'Caddyfile.example')
   const routes = join(dirname(fileURLToPath(import.meta.url)), '..', 'internal', 'httpapi')
   const headers = readdirSync(routes)
@@ -1348,7 +1348,9 @@ test('the Caddyfile example keeps the Mail secrets out of its access logs', () =
     .map((match) => match[1])
   assert.deepEqual([...new Set(headers)].sort(), ['X-Sesame-Mail-Health-Secret', 'X-Sesame-Mail-Secret'])
   const logs = caddyfile.match(/^\tlog\b.*(?:\n\t\t.*)*/gm) ?? []
-  assert.ok(logs.length > 0)
+  const options = caddyfile.match(/^\{\n([\s\S]*?)^\}/m)?.[1] ?? ''
+  assert.match(options, /^\tlog \{$/m, 'without a log in the options, a failed request to the API is logged with its headers')
+  assert.ok(logs.length > 1)
   for (const log of logs) {
     for (const header of headers) assert.match(log, new RegExp(`^\\t\\t\\trequest>headers>${header} delete$`, 'm'))
   }
