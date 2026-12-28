@@ -126,8 +126,8 @@
     if (move === undefined || !shown.length) return
     event.preventDefault()
     const now = pointed ? shown.indexOf(pointed) : shown.length
-    const next = shown[Math.min(shown.length - 1, Math.max(0, now + move))]
-    onPoint(next.t + (kind === 'columns' ? step / 2 : 0))
+    const to = shown[Math.min(shown.length - 1, Math.max(0, now + move))]
+    onPoint(kind === 'columns' ? (to.t + next(to.t)) / 2 : to.t)
   }
 </script>
 

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, DailyTotals, ProjectNumbers } from '../src/lib/types'
 import { DAY, axisTop, dailyPoints, dayTime, periodStart, sumBetween, weekStart, weeklySums } from '../src/lib/charts/points'
 import { desktopLabel } from '../src/pages/overviewFigures'
@@ -38,6 +38,11 @@ function mockApp(value: ProjectNumbers) {
     return {}
   })
 }
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-28T12:00:00Z'))
+})
 
 afterEach(() => {
   cleanup()
@@ -78,7 +83,6 @@ test('the current week names its missing days, and days not recorded lately are 
 })
 
 test('yesterday is not missing before the server had time to record it', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
   mockApp(numbers(everyDay('2026-07-06', 174)))
   for (const [time, missing] of [['2026-12-28T01:59:00Z', false], ['2026-12-28T02:01:00Z', true]] as const) {
     vi.setSystemTime(new Date(time))
@@ -88,6 +92,21 @@ test('yesterday is not missing before the server had time to record it', async (
     expect((await chart('New accounts')).getByText(missing ? 'Week of Dec 21, 6 of 7 days recorded' : 'Week of Dec 21, so far')).toBeTruthy()
     cleanup()
   }
+})
+
+test('changing the period does not move the moment the numbers were read', async () => {
+  vi.setSystemTime(new Date('2026-12-28T01:59:00Z'))
+  mockApp(numbers(everyDay('2026-07-06', 174)))
+  render(App)
+  const joined = await chart('New accounts')
+  await fireEvent.click(joined.getByRole('button', { name: 'Show new accounts as a table' }))
+  const said = () => [joined.getByText(/on the period before|in 12 weeks/).textContent, within(joined.getByRole('table')).getAllByRole('row')[1].textContent]
+  const before = said()
+  expect(before[1]).toBe('Week of Dec 21, so far6')
+  vi.setSystemTime(new Date('2026-12-28T02:01:00Z'))
+  await fireEvent.click(screen.getByRole('button', { name: '6 months' }))
+  await fireEvent.click(screen.getByRole('button', { name: '12 weeks' }))
+  expect(said()).toEqual(before)
 })
 
 test('a period covers whole weeks and never claims more history than there is', () => {
@@ -120,8 +139,6 @@ test('axis steps are whole numbers above the largest value and empty desktop nam
 const chart = async (name: string) => within(await screen.findByRole('region', { name }))
 
 test('the overview charts all nine series, reads one day on every chart and opens a table', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime(new Date('2026-12-28T12:00:00Z'))
   mockApp(numbers(everyDay('2026-07-06', 175, (index) => ({ accounts: 100 + index, verifiedAccounts: 90 + index, desktopsActive7d: 40, desktopsLinked: 61, syncLicences: 7, newTickets: 2 }))))
   render(App)
   await chart('Growth')
@@ -147,7 +164,6 @@ test('the overview charts all nine series, reads one day on every chart and open
 })
 
 test('each chart says how much changed since the period began', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
   mockApp(numbers(everyDay('2026-07-06', 175, (index) => ({ accounts: 100 + index, desktopsActive7d: 5, webActive30d: 6, newAccounts: index < 91 ? 1 : 2, newTickets: index < 91 ? 2 : 1 })), { accounts: 300 }))
   render(App)
@@ -166,7 +182,6 @@ test('each chart says how much changed since the period began', async () => {
 })
 
 test('days that are missing or were never recorded are not counted as nothing', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
   const said = (name: string) => [...screen.getByRole('region', { name }).querySelectorAll('.readout strong, .readout > span')].map((item) => item.textContent)
   const show = async (days: DailyTotals[]) => {
@@ -194,7 +209,6 @@ test('the names beside the charts read the same totals as the headlines', async 
 })
 
 test('without an earlier period there is nothing to compare with', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
   mockApp(numbers(everyDay('2026-10-05', 84)))
   render(App)

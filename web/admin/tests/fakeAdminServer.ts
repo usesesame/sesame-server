@@ -58,7 +58,7 @@ export const health: OperationalSnapshot = {
 
 const numbers: ProjectNumbers = {
   accounts: 12, verifiedAccounts: 11, newAccounts30d: 3, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, platforms: [{ name: 'linux', count: 4 }, { name: 'windows', count: 2 }], versions: [{ name: '0.8.0', count: 6 }],
-  days: ['2026-11-16', '2026-11-23', '2026-11-30'].map((day, index) => ({ day, accounts: 10 + index, verifiedAccounts: 9, newAccounts: 1, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, newTickets: 0 })),
+  days: [15, 8, 1].map((ago, index) => ({ day: new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10), accounts: 10 + index, verifiedAccounts: 9, newAccounts: 1, webActive30d: 4, desktopsLinked: 6, desktopsActive7d: 5, syncVaults: 3, syncLicences: 2, newTickets: 0 })),
 }
 
 const plan: Plan = { id: 'plan-sync', name: 'Sesame Sync', price: '1.00 EUR', annualPrice: '10.00 EUR', billing: 'monthly', description: 'Keeps desktops in step.', available: true, includes: [] }

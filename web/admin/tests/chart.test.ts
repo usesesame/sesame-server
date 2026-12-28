@@ -122,6 +122,18 @@ test('the first and the last column of a window keep the hour that a clock chang
   expect(centres[1]).toBeCloseTo(40 + 500 * 36.5 / 49, 3)
 })
 
+test('the keys land in the middle of a column that a clock change made shorter', async () => {
+  vi.stubEnv('TZ', 'Europe/Vilnius')
+  const hours = Array.from({ length: 24 }, (_, index) => ({ t: Date.parse('2026-03-28T22:00:00Z') + index * HOUR, values: [index] }))
+  const middle = Date.parse('2026-03-29T00:30:00Z')
+  const { slider, onPoint } = draw({ kind: 'columns', points: peaks(hours, 6 * HOUR), from: hours[0].t, step: 6 * HOUR, local: true, cursor: Date.parse('2026-03-29T04:00:00Z') })
+  await fireEvent.keyDown(slider(), { key: 'ArrowLeft' })
+  expect(onPoint.mock.calls).toEqual([[middle]])
+  cleanup()
+  const line = draw({ kind: 'line', points: hours, from: hours[0].t, step: HOUR, local: true, cursor: middle }).readout()
+  expect(line).toBe('2Sun, Mar 29, 02:00 AM')
+})
+
 test('an open table that runs out of numbers closes its button too', async () => {
   const points = every(HOUR, [3, 4, null, null, null])
   const props = { title: 'Fictional', kind: 'line' as const, points, from: monday, step: HOUR, headline: '9', note: 'now', cursor: null, onPoint: vi.fn() }

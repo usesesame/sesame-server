@@ -13,8 +13,8 @@
   let cursor = $state<number | null>(null)
 
   const onPoint = (at: number | null) => { cursor = at }
-  const settled = () => Date.now() - 2 * HOUR
-  const points = $derived((pick: (day: DailyTotals) => (number | undefined)[]) => dailyPoints(numbers.days, pick, settled()))
+  const settled = $derived(numbers && Date.now() - 2 * HOUR)
+  const points = $derived((pick: (day: DailyTotals) => (number | undefined)[]) => dailyPoints(numbers.days, pick, settled))
   const accounts = $derived(points((day) => [day.accounts, day.verifiedAccounts]))
   const joined = $derived(points((day) => [day.newAccounts]))
   const desktops = $derived(points((day) => [day.desktopsActive7d, day.desktopsLinked]))
@@ -26,7 +26,7 @@
   const end = $derived((accounts.at(-1)?.t ?? 0) + DAY)
   const period = $derived(start.whole ? `in ${periods.find((item) => item.id === days)!.name}` : `since ${shortDay(start.from)}`)
   const grain = $derived(days === 28 ? DAY : WEEK)
-  const columns = $derived((daily: Point[]) => days === 28 ? daily : weeklySums(daily, settled()))
+  const columns = $derived((daily: Point[]) => days === 28 ? daily : weeklySums(daily, settled))
 
   const signed = (value: number) => value === 0 ? 'No change' : `${value > 0 ? '+' : '−'}${formatCount(Math.abs(value))}`
 
