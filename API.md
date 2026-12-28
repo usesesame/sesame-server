@@ -992,7 +992,8 @@ The collector on the Mail host has its own secret, sent in
   315360000 seconds and the certificate at 3650 days. Leave out what could not
   be measured, because `null` is refused. The disk total is above zero and not
   below the used part, and an empty queue has no delay. The body has at most
-  4096 bytes. It answers `204`, `400` for any other field, value or shape, and
+  4096 bytes and comes as `application/json`. It answers `204`, `400` for any
+  other field, value or shape, `415` for another content type, and
   `409 stale_mail_health` for a reading that is not newer than the last one, is
   over a minute old or is more than 5 seconds ahead.
 

@@ -116,6 +116,33 @@ func TestReportKeepsEveryMeasurementInItsPlace(t *testing.T) {
 	}
 }
 
+func TestReportKeepsTheLargestNumbers(t *testing.T) {
+	store, _ := openStore(t)
+	const largest = `"queued":9007199254740991,"overdueSeconds":315360000,"mailboxBytes":9007199254740991,"diskUsedBytes":1,"diskTotalBytes":9007199254740991,"backupAgeSeconds":315360000,"offsiteBackupAgeSeconds":315360000,"certificateDaysLeft":3650`
+	const ordinary = `"queued":3,"overdueSeconds":12,"mailboxBytes":5368709120,"diskUsedBytes":8589934592,"diskTotalBytes":17179869184,"backupAgeSeconds":600,"offsiteBackupAgeSeconds":900,"certificateDaysLeft":40`
+	for _, test := range []struct {
+		at                    time.Time
+		fields, current, hour string
+	}{
+		{sampleTime, largest, `"problems":["overdue","backup"],` + largest, `"queuedPeak":9007199254740991,"overdueSecondsPeak":315360000,"mailboxBytes":9007199254740991,"diskFreeBytesMin":9007199254740990`},
+		{sampleTime.Add(time.Hour), ordinary, `"problems":[],` + ordinary, `"queuedPeak":3,"overdueSecondsPeak":12,"mailboxBytes":5368709120,"diskFreeBytesMin":8589934592`},
+	} {
+		if err := record(t, store, test.at, test.fields); err != nil {
+			t.Fatal(err)
+		}
+		report, err := store.Report(context.Background(), test.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current, err := json.Marshal(report.Current); err != nil || !strings.HasSuffix(string(current), test.current+`}`) {
+			t.Fatalf("the current reading is %s instead of %s, %v", current, test.current, err)
+		}
+		if hours, err := json.Marshal(report.Hours); err != nil || !strings.HasSuffix(string(hours), `"readings":1,`+test.hour+`}]`) {
+			t.Fatalf("the hours are %s instead of %s, %v", hours, test.hour, err)
+		}
+	}
+}
+
 func TestAMissingMeasurementNeverShowsTheEarlierOne(t *testing.T) {
 	store, _ := openStore(t)
 	at := sampleTime
