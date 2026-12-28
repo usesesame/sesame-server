@@ -18,6 +18,7 @@ const requests: Record<string, string[]> = {
   Mail: ['/v1/admin/mail/health'],
   System: ['/v1/admin/system/config', '/v1/admin/system/health'],
 }
+const projectPages = ['Releases', 'Plans', 'Mail']
 const wholeAudit = ['/v1/admin/audit?size=100']
 const withHealth = ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/mail/health']
 
@@ -54,16 +55,15 @@ test.each(roles)('%s sees only its own pages, and each page asks only for what t
   }
 })
 
-test.each(roles)('%s gets no release or plan page on a server without the project profile', async (role, pages) => {
+test.each(roles)('%s gets no release, plan or Mail page on a server without the project profile', async (role, pages) => {
   const server = new FakeAdminServer(role)
   server.profile = 'operator'
   render(App)
   const menu = within(await screen.findByRole('navigation', { name: 'Admin sections' }))
-  expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(pages.filter((page) => page !== 'Releases' && page !== 'Plans'))
+  expect(menu.getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(pages.filter((page) => !projectPages.includes(page)))
 })
 
 const everyPage = Object.keys(pageNames) as Page[]
-const projectPages = ['Releases', 'Product plans']
 
 test.each(roles.flatMap(([role, pages]) => [
   { role, profile: 'project' as const, pages },
@@ -109,8 +109,11 @@ const tickets = {
 }
 const readTicket = [...filters, 'Back to queue', 'Ticket details', 'Internal notes']
 const readTickets = { Support: filters, 'ticket-billing': readTicket, 'ticket-abuse': readTicket, 'ticket-held': readTicket, 'ticket-closed': readTicket }
-const ticketTotals = ['2 active tickets', '1 unassigned ticket', '0 urgent tickets', '1 overdue ticket']
-const graph = ['Weekly trend', 'Show as a table', 'More details']
+const ticketTotals = ['2 open tickets', '1 overdue ticket', '1 unassigned ticket']
+const table = (name: string) => `Show ${name} as a table`
+const graph = ['4 weeks', '12 weeks', '6 months', ...['accounts', 'new accounts', 'desktops', 'website users in 30 days', 'sync', 'new tickets'].map(table)]
+const health = ['DownloadsDelivery not configured', 'View system']
+const mail = ['24 hours', '7 days', '30 days', ...['oldest late delivery', 'most waiting to go out', 'mailbox storage', 'free disk space'].map(table)]
 const noSearch = ['Find a user', ...off(['Find'])]
 const opened = ['Find a user', 'Find', 'Close details']
 const moderation = ['Grant beta', 'Revoke sessions', 'Warn', 'Pause outgoing mail', 'Suspend']
@@ -125,19 +128,19 @@ const allAudit = ['Action', 'Admin ID', 'From', 'To', 'Apply filters', 'Export C
 
 const allowed: Record<string, Record<string, string[]>> = {
   super: {
-    Overview: [...ticketTotals, 'View system', ...graph], ...tickets,
-    Users: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Delete account', 'Add to owner update ring', ...money, 'Revoke', ...links],
-    'Feature flags': flags, Releases: releases, 'Product plans': [...plan, 'Save plan'],
+    Overview: [...ticketTotals, ...health, ...graph], ...tickets,
+    Accounts: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Delete account', 'Add to owner update ring', ...money, 'Revoke', ...links],
+    'Feature flags': flags, Releases: releases, Plans: [...plan, 'Save plan'],
     Administrators: ['Administrator email', 'Role for the new administrator', ...off(['Create setup link']), 'Role for super@example.invalid', ...off(['Suspend', 'Delete']), 'Role for ops@example.invalid', 'Suspend', 'Delete'],
-    'Audit log': allAudit, System: [],
+    'Audit log': allAudit, System: [], Mail: mail,
   },
-  support: { Overview: [...ticketTotals, ...graph], ...tickets, Users: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Revoke', ...links], 'Audit log': ownAudit },
-  ops: { Overview: ['View system'], 'Feature flags': flags, Releases: releases, 'Audit log': ownAudit, System: [] },
-  billing: { Overview: graph, Users: noSearch, 'an account': [...opened, ...money], 'Product plans': [...plan, 'Save plan'], 'Audit log': ownAudit },
+  support: { Overview: [...ticketTotals, ...graph], ...tickets, Accounts: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Revoke', ...links], 'Audit log': ownAudit },
+  ops: { Overview: health, 'Feature flags': flags, Releases: releases, 'Audit log': ownAudit, System: [], Mail: mail },
+  billing: { Overview: graph, Accounts: noSearch, 'an account': [...opened, ...money], Plans: [...plan, 'Save plan'], 'Audit log': ownAudit },
   readonly: {
-    Overview: [...ticketTotals, 'View system', ...graph], ...readTickets, Users: noSearch, 'an account': opened,
-    'Feature flags': off(flags), Releases: [...off([extension]), 'Package records'], 'Product plans': off(plan),
-    Administrators: off(['Role for super@example.invalid', 'Role for ops@example.invalid']), 'Audit log': allAudit, System: [],
+    Overview: [...ticketTotals, ...health, ...graph], ...readTickets, Accounts: noSearch, 'an account': opened,
+    'Feature flags': off(flags), Releases: [...off([extension]), 'Package records'], Plans: off(plan),
+    Administrators: off(['Role for super@example.invalid', 'Role for ops@example.invalid']), 'Audit log': allAudit, System: [], Mail: mail,
   },
 }
 
@@ -150,6 +153,10 @@ test.each(roles)('%s gets exactly these controls on every page', async (role, pa
     ticket('ticket-held', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' }),
     ticket('ticket-closed', { status: 'closed' }),
   ]
+  server.routes['GET /v1/admin/mail/health'] = () => ({
+    configured: true, deletions: { waiting: 0 }, hours: [{ hour: new Date().toISOString(), readings: 1, queuedPeak: 0, overdueSecondsPeak: 0, mailboxBytes: 4096, diskFreeBytesMin: 140 }],
+    current: { sampledAt: new Date().toISOString(), freshForMs: 80_000, problems: [], queued: 0, overdueSeconds: 0, mailboxBytes: 4096, diskUsedBytes: 60, diskTotalBytes: 200, backupAgeSeconds: 600, certificateDaysLeft: 40 },
+  })
   server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })
   render(App)
   await screen.findByRole('navigation', { name: 'Admin sections' })
@@ -162,7 +169,7 @@ test.each(roles)('%s gets exactly these controls on every page', async (role, pa
   for (const page of pages) {
     await openSection(page)
     await look(page)
-    if (page === 'Users') {
+    if (page === 'Accounts') {
       await lookUp('account-one@example.invalid')
       await screen.findByText('Laptop of account-one')
       await look('an account')
@@ -204,4 +211,20 @@ test('an account without sessions or devices says so', async () => {
   await lookUp('account-one@example.invalid')
   expect(await screen.findByText('No active sessions.')).toBeTruthy()
   expect(screen.getByText('No connected devices.')).toBeTruthy()
+})
+
+test('a server without the project profile neither asks for live Mail nor counts missing downloads as a problem', async () => {
+  const server = new FakeAdminServer('super')
+  server.profile = 'operator'
+  render(App)
+  const health = within(await screen.findByRole('region', { name: 'Health' }))
+  expect(await health.findByText('Maintenance')).toBeTruthy()
+  await settled()
+  for (const name of ['Mail', 'Downloads']) expect(screen.queryByText(name)).toBeNull()
+  expect(server.reads()).not.toContain('/v1/admin/mail/health')
+  expect(screen.queryByText('Mail could not be checked.')).toBeNull()
+  server.tickets = []
+  server.routes['GET /v1/admin/overview'] = () => ({ overview: { users: 1, openTickets: 0, urgentTickets: 0, overdueTickets: 0, unassignedTickets: 0 } })
+  await openSection('Overview')
+  expect(await screen.findByRole('heading', { name: 'Nothing needs you' })).toBeTruthy()
 })

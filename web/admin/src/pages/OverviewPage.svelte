@@ -15,13 +15,13 @@
     if (page.health?.mail) return watchMail(page.health.mail, (time) => { now = time }, () => page.checkHealth())
   })
 
-  const snapshot = $derived(page.health ? services(page.health, now) : [])
+  const snapshot = $derived(page.health ? services(page.health, now, session.projectProfile) : [])
   const mail = $derived(page.mail.known && liveMailNews(page.mail))
   const health = $derived<Service[]>([...snapshot, ...(mail ? [{ name: 'Mail', level: mail[0].level, text: mail[0].text, page: 'mail' as const }] : [])])
   const troubles = $derived(health.filter((service) => service.level !== 'ok'))
   const tickets = $derived(page.overview && session.canViewSupport ? ticketNeeds(page.overview) : [])
   const open = $derived(session.canViewSupport ? page.overview?.openTickets : undefined)
-  const known = $derived(!!page.overview && (!session.canSystem || (!!page.health && page.mail.known)))
+  const known = $derived(!!page.overview && (!session.canSystem || (!!page.health && (page.mail.known || !session.canMail))))
   const states = $derived(page.overview && session.canUsers ? accountStates(page.overview, page.numbers, session.canViewAdmins) : [])
   const desktops = $derived(page.numbers ? [
     { id: 'versions', title: 'Desktop versions', kind: 'version' as const, rows: page.numbers.versions },

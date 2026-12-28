@@ -26,10 +26,8 @@ export class OverviewState implements PageState {
     this.numbersUnavailable = false
     this.health = null
     this.healthFailed = false
-    if (this.#session.canSystem) {
-      void this.checkHealth()
-      void this.mail.check()
-    }
+    if (this.#session.canSystem) void this.checkHealth()
+    if (this.#session.canMail) void this.mail.check()
     try {
       const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview')
       if (turn !== this.#session.turn) return

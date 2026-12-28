@@ -36,13 +36,13 @@ function emailText({ status, counts }: ReturnType<typeof accountEmail>) {
   return status === 'ready' ? 'Working' : sentenceCase(status)
 }
 
-export function services(snapshot: OperationalSnapshot, now: number): Service[] {
+export function services(snapshot: OperationalSnapshot, now: number, downloads: boolean): Service[] {
   const email = accountEmail(snapshot, now)
   const maintenance = snapshot.maintenance
   const rows: Service[] = [
     worst('Website and API', [['API', snapshot.api.status], ['Database', snapshot.database.status], ['Schema', snapshot.schema.status]]),
     { name: 'Account email', level: level(email.status), text: emailText(email) },
-    worst('Downloads', [['Release checks', snapshot.releasePipeline.status], ['Delivery', snapshot.artifactDelivery.status]]),
+    ...(downloads ? [worst('Downloads', [['Release checks', snapshot.releasePipeline.status], ['Delivery', snapshot.artifactDelivery.status]])] : []),
     { name: 'Maintenance', level: level(maintenance.status), text: maintenance.status === 'ready' ? maintenanceAge(maintenance.lastRunAt) : sentenceCase(maintenance.status) },
   ]
   if (snapshot.mail) {

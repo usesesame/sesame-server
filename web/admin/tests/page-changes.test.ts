@@ -629,19 +629,19 @@ describe('leaving a page and coming back', () => {
     expect(server.changes()).toEqual([])
   })
 
-  test('pressing Users while on it keeps a link that waits to be revoked, and leaving drops it', async () => {
+  test('pressing Accounts while on it keeps a link that waits to be revoked, and leaving drops it', async () => {
     const server = new FakeAdminServer('support')
     server.mailTestInvites = true
     server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })
     const lists = () => server.reads().filter((path) => path.startsWith('/v1/admin/invites'))
     render(App)
-    await openSection('Users')
+    await openSection('Accounts')
     await press('Revoke link eeeeeeeeeeee')
-    await openSection('Users')
+    await openSection('Accounts')
     await settled()
     expect(confirmation()).toBeTruthy()
     expect(lists()).toHaveLength(1)
-    await thereAndBack('Users')
+    await thereAndBack('Accounts')
     expect(await screen.findByRole('button', { name: 'Revoke link eeeeeeeeeeee' })).toBeTruthy()
     expect(confirmation()).toBeNull()
     expect(lists()).toHaveLength(2)

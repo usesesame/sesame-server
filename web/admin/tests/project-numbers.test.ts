@@ -103,6 +103,7 @@ test('the overview charts all nine series, reads one day on every chart and open
   mockApp(numbers(everyDay('2026-07-06', 175, (index) => ({ accounts: 100 + index, verifiedAccounts: 90 + index, desktopsActive7d: 40, desktopsLinked: 61, syncLicences: 7, newTickets: 2 }))))
   render(App)
   await chart('Growth')
+  expect(screen.queryByText('Charts could not be loaded.')).toBeNull()
   for (const name of ['Accounts', 'New accounts', 'Desktops', 'Website users in 30 days', 'Sync', 'New tickets']) await chart(name)
   const accounts = await chart('Accounts')
   expect(accounts.getByText('12')).toBeTruthy()
