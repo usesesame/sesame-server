@@ -167,14 +167,12 @@ describe('a change to a ticket', () => {
   })
 })
 
-describe('a reply, a note or a decision', () => {
-  const message = (id: string, body: string) => ({ id, authorRole: 'staff' as const, body, sentViaEmail: false, createdAt: '2026-11-20T12:00:00Z' })
-
-  async function send(answer: Promise<unknown>, action: 'reply' | 'notes' = 'reply') {
+describe('a reply', () => {
+  async function send(answer: Promise<unknown>) {
     const server = await open('support', [ticket('ticket-one'), ticket('ticket-two')])
-    server.routes[`POST /v1/admin/support/ticket-one/${action}`] = async () => answer
-    await type(action === 'reply' ? 'Reply to user' : 'Internal note', 'Words for one')
-    await press(action === 'reply' ? 'Post reply' : 'Add note')
+    server.routes['POST /v1/admin/support/ticket-one/reply'] = async () => answer
+    await type('Reply to user', 'Words for one')
+    await press('Post reply')
     await waitFor(() => expect(server.changes()).toHaveLength(1))
     return server
   }
@@ -208,24 +206,77 @@ describe('a reply, a note or a decision', () => {
     expect(screen.queryByText('Reply saved.')).toBeNull()
     expect(written('Reply to user')).toBe('Draft for two')
   })
+})
 
-  test.each(['reply', 'notes'] as const)('of an earlier visit neither changes nor announces anything on this one: %s', async (action) => {
+describe('an answer about a ticket that is no longer open the same way', () => {
+  const message = (id: string, body: string) => ({ id, authorRole: 'staff' as const, body, sentViaEmail: false, createdAt: '2026-11-20T12:00:00Z' })
+  const abuse = (id: string, messages: ReturnType<typeof message>[] = []) => ticket(id, { category: 'abuse', messages })
+  const fields = ['Reply to user', 'Internal note', 'Decision explanation']
+  const values = () => [...fields, 'Abuse decision outcome'].map((label) => (screen.getByLabelText(label) as HTMLTextAreaElement).value)
+  const actions = {
+    reply: [() => press('Post reply'), { ticket: abuse('ticket-one', [message('older', 'The older message.')]), emailSent: true }],
+    notes: [() => press('Add note'), { note: { id: 'note-old', adminEmail: 'support@example.invalid', body: 'The older note.', createdAt: '2026-11-20T11:00:00Z' } }],
+    decision: [() => press('Send decision'), { ticket: abuse('ticket-one', [message('older', 'The older message.')]), emailSent: true }],
+    priority: [() => fireEvent.change(detail().getByLabelText('Ticket priority'), { target: { value: 'high' } }), undefined],
+  } as const
+
+  async function fill(words: string) {
+    for (const label of fields) await type(label, `${words} in ${label}`)
+    await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+    return [...fields.map((label) => `${words} in ${label}`), 'no_action']
+  }
+
+  const cases = (Object.keys(actions) as (keyof typeof actions)[]).flatMap((action) => (['saved', 'refused'] as const).flatMap((end) => (['ticket-one', 'ticket-two'] as const).map((next) => [action, end, next] as const)))
+
+  test.each(cases)('%s, %s, with %s open since, changes and announces nothing there', async (action, end, next) => {
     const answer = deferred()
-    const server = await send(answer.promise, action)
-    await openSection('Overview')
-    server.tickets = [ticket('ticket-one', { messages: [message('newer', 'The newer message.')] }), ticket('ticket-two')]
-    await openSection('Support')
-    await openTicket('ticket-one')
-    await type('Reply to user', 'A new draft')
+    const server = await open('support', [abuse('ticket-one'), abuse('ticket-two')])
+    server.routes[`POST /v1/admin/support/ticket-one/${action}`] = async () => answer.promise
+    await fill('Earlier words')
+    await actions[action][0]()
+    await waitFor(() => expect(server.changes()).toHaveLength(1))
+    server.tickets = [abuse('ticket-one', [message('newer', 'The newer message.')]), abuse('ticket-two', [message('newer', 'The newer message.')])]
+    if (next === 'ticket-one') {
+      await openSection('Overview')
+      await openSection('Support')
+    }
+    await openTicket(next)
+    const draft = await fill('New words')
     server.forget()
-    await act(() => answer.resolve(action === 'reply'
-      ? { ticket: ticket('ticket-one', { messages: [message('older', 'The older message.')] }), emailSent: true }
-      : { note: { id: 'note-old', adminEmail: 'support@example.invalid', body: 'An old note.', createdAt: '2026-11-20T11:00:00Z' } }))
+    await act(() => answer.resolve(end === 'saved' ? actions[action][1] : refusal(503, 'down', 'The change failed.')))
     await settled()
+    expect(screen.getByRole('heading', { level: 2, name: `Subject of ${next}` })).toBeTruthy()
     expect(screen.getByText('The newer message.')).toBeTruthy()
-    for (const text of ['The older message.', 'An old note.', 'Reply saved.', 'Internal note added.']) expect(screen.queryByText(text)).toBeNull()
-    expect(written('Reply to user')).toBe('A new draft')
-    expect(server.calls).toEqual([])
+    for (const text of ['The older message.', 'The older note.', 'The change failed.', /saved\.|added\.|changed to|queued\./]) expect(screen.queryByText(text)).toBeNull()
+    expect(values()).toEqual(draft)
+    if (next === 'ticket-one') expect(server.calls).toEqual([])
+  })
+
+  test.each(['before the refusal', 'while the held report is read again'])('a report that is no longer held stays closed when another ticket was opened %s', async (when) => {
+    const held = ticket('ticket-one', { category: 'abuse', abuseDecisionOutcome: 'referred', abuseDecidedAt: '2026-11-22T09:00:00Z' })
+    const server = await open('support', [held, ticket('ticket-two')])
+    const answer = deferred()
+    const again = deferred()
+    server.routes['POST /v1/admin/support/ticket-one/release'] = async () => answer.promise
+    await press('Release report')
+    await fireEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Release report' }))
+    await waitFor(() => expect(server.changes()).toHaveLength(1))
+    server.routes['GET /v1/admin/support/ticket-one'] = async () => again.promise
+    server.forget()
+    const refuse = () => act(() => answer.resolve(refusal(409, 'report_not_held', 'This report is no longer held.')))
+    if (when === 'before the refusal') {
+      await openTicket('ticket-two')
+      await refuse()
+    } else {
+      await refuse()
+      await waitFor(() => expect(server.reads()).toEqual(['/v1/admin/support/ticket-one']))
+      await openTicket('ticket-two')
+      await act(() => again.resolve({ ticket: held }))
+    }
+    await settled()
+    expect(server.reads().filter((path) => path === '/v1/admin/support/ticket-one')).toHaveLength(when === 'before the refusal' ? 0 : 1)
+    expect(screen.getByRole('heading', { level: 2, name: 'Subject of ticket-two' })).toBeTruthy()
+    expect(screen.queryByText('This report is no longer held.')).toBeNull()
   })
 })
 
