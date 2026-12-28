@@ -274,7 +274,9 @@ describe('a late answer', () => {
     await lookUp('account-one@example.invalid')
     expect(await screen.findByText('The account is down.')).toBeTruthy()
     const late = hold(server, 'GET /v1/admin/users/account-one')
+    server.forget()
     await lookUp('account-one@example.invalid')
+    await waitFor(() => expect(server.reads()).toContain('/v1/admin/users/account-one'))
     await lookUp('account-two@example.invalid')
     await screen.findByRole('heading', { level: 2, name: 'account-two' })
     await act(() => late.resolve(refusal(503, 'down', 'The account is down.')))
@@ -412,15 +414,40 @@ describe('a late answer', () => {
     expect(screen.queryByText('This page is down.')).toBeNull()
   })
 
+  test('about System failing on an earlier visit leaves the state shown now', async () => {
+    const server = start('ops')
+    const earlier = hold(server, 'GET /v1/admin/system/health')
+    await openSection('System')
+    await openSection('Releases')
+    delete server.routes['GET /v1/admin/system/health']
+    await openSection('System')
+    await screen.findByText('abc123')
+    await act(() => earlier.resolve(refusal(503, 'down', 'The state is down.')))
+    await settled()
+    expect(screen.getByText('abc123')).toBeTruthy()
+  })
+
   test('to a queue left behind asks for no assignees or saved replies', async () => {
     const server = start('support')
     const queue = hold(server, 'GET /v1/admin/support')
     await openSection('Support')
+    await waitFor(() => expect(server.reads()).toContain('/v1/admin/support?size=100&page=1'))
     await openSection('Overview')
+    await settled()
     server.forget()
     await act(() => queue.resolve({ tickets: [], total: 0 }))
     await settled()
     expect(server.reads()).toEqual([])
+  })
+
+  test('about a queue that fails to load again is reported beside the list already there', async () => {
+    const server = start('support')
+    await openSection('Support')
+    await screen.findByRole('button', { name: /^Open ticket Subject of ticket-one from/ })
+    server.routes['GET /v1/admin/support'] = () => refusal(503, 'down', 'The queue is down.')
+    await openSection('Support')
+    expect(await screen.findByText('The queue is down.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^Open ticket Subject of ticket-one from/ })).toBeTruthy()
   })
 })
 
