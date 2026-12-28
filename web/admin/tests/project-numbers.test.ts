@@ -124,6 +124,34 @@ test('the overview charts all nine series, reads one day on every chart and open
   expect(within(accounts.getByRole('table')).getAllByRole('row')).toHaveLength(29)
 })
 
+test('each chart says how much changed since the period began', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+  mockApp(numbers(everyDay('2026-07-06', 175, (index) => ({ accounts: 100 + index, desktopsActive7d: 5, webActive30d: 6, newAccounts: index < 91 ? 1 : 2, newTickets: index < 91 ? 2 : 1 })), { accounts: 300 }))
+  render(App)
+  await chart('Growth')
+  const readouts = () => ['Accounts', 'New accounts', 'Desktops', 'Website users in 30 days', 'New tickets'].map((name) => {
+    const [figure, note] = screen.getByRole('region', { name }).querySelectorAll('.readout strong, .readout > span')
+    return `${figure.textContent}, ${note.textContent}`
+  })
+  expect(readouts()).toEqual(['300, +109 in 12 weeks', '168, +84 on the period before', '5, No change in 12 weeks', '4, −2 in 12 weeks', '84, −84 on the period before'])
+  await fireEvent.click(screen.getByRole('button', { name: '4 weeks' }))
+  expect(readouts()).toEqual(['300, +53 in 4 weeks', '56, No change on the period before', '5, No change in 4 weeks', '4, −2 in 4 weeks', '28, No change on the period before'])
+  expect(screen.getByRole('region', { name: 'New accounts' }).querySelector('[role=slider]')?.getAttribute('aria-valuemax')).toBe('27')
+  await fireEvent.click(screen.getByRole('button', { name: '6 months' }))
+  expect(readouts()).toEqual(['300, +200 since Jul 6', '259, since Jul 6', '5, No change since Jul 6', '4, −2 since Jul 6', '266, since Jul 6'])
+  expect(screen.getByRole('region', { name: 'New accounts' }).querySelector('[role=slider]')?.getAttribute('aria-valuemax')).toBe('24')
+})
+
+test('without an earlier period there is nothing to compare with', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+  mockApp(numbers(everyDay('2026-10-05', 84)))
+  render(App)
+  expect((await chart('New accounts')).getByText('in 12 weeks')).toBeTruthy()
+  expect((await chart('Accounts')).getByText('+2 in 12 weeks')).toBeTruthy()
+})
+
 test('a role without support access gets no ticket chart', async () => {
   mockApp(numbers(everyDay('2026-12-01', 20).map((item) => ({ ...item, newTickets: undefined }))))
   render(App)

@@ -65,7 +65,7 @@
     const room = Math.max(2, Math.floor(plot.width / 84))
     const span = target.end - target.start
     const sizes = [3, 6, 12, 24, 48, 24 * 7, 24 * 14, 24 * 21, 24 * 28, 24 * 42, 24 * 56].map((hours) => hours * HOUR)
-    const size = sizes.find((option) => span / option <= room) ?? sizes.at(-1)!
+    const size = sizes.find((option) => option >= step && span / option <= room) ?? sizes.at(-1)!
     const last = points.at(-1)?.t ?? target.end
     const marks: number[] = []
     const shift = new Date(last).getTimezoneOffset() * 60_000
