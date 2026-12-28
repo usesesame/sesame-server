@@ -107,3 +107,25 @@ func TestStartingMailTakesHealthReadings(t *testing.T) {
 		t.Fatalf("the stored reading is %+v, %v", report.Current, err)
 	}
 }
+
+func TestStartingMailStopsAtABadSettingAndStaysOffWithoutOne(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	t.Cleanup(func() { forgetStartNames(t, store.DB()) })
+	start := func(settings map[string]string) (httpapi.Config, error) {
+		forgetStartNames(t, store.DB())
+		config := httpapi.Config{Accounts: store, DeploymentProfile: httpapi.DeploymentProfileProject}
+		settings["SESAME_NAME_PEPPER"] = startNameKey
+		err := startMail(context.Background(), func(name string) string { return settings[name] }, store.DB(), time.Now().UTC(), &config)
+		return config, err
+	}
+	if _, err := start(map[string]string{"SESAME_MAIL_PRIMARY_DOMAIN": "start.example.test", "SESAME_MAIL_INTERNAL_SECRET": "fictional-short"}); err == nil || !strings.Contains(err.Error(), "SESAME_MAIL_INTERNAL_SECRET") {
+		t.Fatalf("a short Mail secret gave %v", err)
+	}
+	config, err := start(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.MailDir != nil || config.MailHealth != nil || config.MailUnsubscribe != nil || !config.Names.Ready() {
+		t.Fatal("Mail is on without any Mail setting")
+	}
+}

@@ -230,7 +230,7 @@ func TestMailHealthIsForSystemReaders(t *testing.T) {
 		t.Fatalf("Mail health that could not be read answered %d %s", response.Code, response.Body)
 	}
 	config.MailHealthSecret = ""
-	if response := read(config, adminstore.RoleSuper); strings.TrimSpace(response.Body.String()) != `{"configured":false}` {
+	if response := read(config, adminstore.RoleSuper); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"configured":false}` {
 		t.Fatalf("a server without a collector says %s", response.Body)
 	}
 }
