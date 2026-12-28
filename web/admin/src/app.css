@@ -521,6 +521,18 @@ code, dd, td small { overflow-wrap: anywhere; }
 .share-bars b { min-width: 2rem; font-weight: var(--weight-bold); text-align: right; }
 @keyframes stretch { from { transform: scaleX(0); } }
 
+.mail-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem 1.25rem; margin: 0; padding: 0; list-style: none; color: var(--text-2); font-weight: var(--weight-medium); }
+.mail-status li { display: flex; align-items: center; gap: .5rem; }
+.mail-status .bad { color: var(--danger); }
+.mail-facts { display: grid; margin: 0; gap: .875rem; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); }
+.mail-facts .card { display: block; border: 0; padding: .75rem 1rem .6875rem; }
+.mail-facts dt { color: var(--text-muted); font-size: var(--type-2); }
+.mail-facts dd { font-size: var(--type-4); font-weight: var(--weight-bold); line-height: 1.5; text-align: left; }
+.mail-facts dd.warn { color: var(--warn-text); }
+.mail-facts dd.bad { color: var(--danger); }
+.mail-facts dd.missing { color: var(--text-muted); font-weight: var(--weight-regular); }
+.mail-facts small { margin-left: .5rem; color: var(--text-muted); font-size: var(--type-2); font-weight: var(--weight-regular); }
+
 .segments { position: relative; display: inline-flex; max-width: 100%; gap: .125rem; border-radius: .8125rem; padding: .25rem; background: var(--field-bg); }
 .segments .marker { border-radius: .5625rem; background: var(--key); box-shadow: var(--chip); }
 .segments button { position: relative; z-index: 1; min-height: 1.875rem; flex: 1 0 auto; border-radius: .5625rem; padding: 0 .875rem; color: var(--text-2); background: transparent; font-size: var(--type-2); }
@@ -568,7 +580,8 @@ i.key-2 { background: var(--series-2); }
 
 @media (max-width: 760px) {
   .overview-pair { grid-template-columns: minmax(0, 1fr); }
-  .overview-pair, .overview-three { gap: .75rem; }
+  .overview-pair, .overview-three, .mail-facts { gap: .75rem; }
+  .mail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card { padding-inline: .9375rem; }
   .card > header .quiet-button, .segments button, .chart-card .icon-button { min-height: 2.25rem; }
   .segments button { padding: 0 .625rem; }

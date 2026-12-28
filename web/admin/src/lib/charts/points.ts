@@ -53,10 +53,10 @@ export function recordedSum(points: Point[], start: number): number {
   return points.reduce((sum, point) => (point.t >= start ? sum + (point.values[0] ?? 0) : sum), 0)
 }
 
-const options = { timeZone: 'UTC' } as const
-export const shortDay = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, day: 'numeric', month: 'short' }).format(t)
-export const longDay = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, weekday: 'short', day: 'numeric', month: 'short' }).format(t)
-export const clock = (t: number) => new Intl.DateTimeFormat(undefined, { ...options, hour: '2-digit', minute: '2-digit' }).format(t)
+const zone = (local: boolean) => ({ timeZone: local ? undefined : 'UTC' })
+export const shortDay = (t: number, local = false) => new Intl.DateTimeFormat(undefined, { ...zone(local), day: 'numeric', month: 'short' }).format(t)
+export const longDay = (t: number, local = false) => new Intl.DateTimeFormat(undefined, { ...zone(local), weekday: 'short', day: 'numeric', month: 'short' }).format(t)
+export const clock = (t: number) => new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(t)
 
 export function axisTop(value: number): number {
   const part = Math.max(1, value / 4)

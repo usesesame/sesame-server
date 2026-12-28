@@ -5,7 +5,7 @@ import type { OperationalSnapshot, OperationalStatus, Overview, ProjectNumbers }
 
 export type QueueFilter = { priority?: string; assigned?: string; overdue?: boolean }
 export type Need = { title: string; level: 'bad' | 'warn'; filter: QueueFilter }
-export type Service = { name: string; level: 'ok' | 'warn' | 'bad'; text: string }
+export type Service = { name: string; level: 'ok' | 'warn' | 'bad'; text: string; page?: 'mail' }
 
 export function ticketNeeds(value: Overview): Need[] {
   const needs: [number | undefined, string, Need['level'], QueueFilter][] = [

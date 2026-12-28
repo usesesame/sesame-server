@@ -1,4 +1,5 @@
 import { request } from '../lib/api'
+import { LiveMail } from '../lib/mail/liveMail.svelte'
 import { loadHealth } from '../lib/system/health'
 import type { OperationalSnapshot, Overview, ProjectNumbers } from '../lib/types'
 import type { PageState, SessionState } from '../session/session.svelte'
@@ -10,6 +11,7 @@ export class OverviewState implements PageState {
   loading = $state(false)
   health = $state.raw<OperationalSnapshot | null>(null)
   healthFailed = $state(false)
+  readonly mail = new LiveMail()
   readonly #session: SessionState
   #healthTurn = 0
 
@@ -24,7 +26,10 @@ export class OverviewState implements PageState {
     this.numbersUnavailable = false
     this.health = null
     this.healthFailed = false
-    if (this.#session.canSystem) void this.checkHealth()
+    if (this.#session.canSystem) {
+      void this.checkHealth()
+      void this.mail.check()
+    }
     try {
       const answer = await request<{ overview: Overview; numbers?: ProjectNumbers; numbersUnavailable?: boolean }>('/v1/admin/overview')
       if (turn !== this.#session.turn) return
@@ -49,6 +54,7 @@ export class OverviewState implements PageState {
 
   leave() {
     this.#healthTurn++
+    this.mail.stop()
     this.health = null
   }
 }

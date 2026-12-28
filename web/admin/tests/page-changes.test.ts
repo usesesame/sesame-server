@@ -724,7 +724,8 @@ describe('leaving a page and coming back', () => {
 })
 
 const visits: [string, string[]][] = [
-  ['Overview', ['/v1/admin/overview', '/v1/admin/system/health']],
+  ['Overview', ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/mail/health']],
+  ['Mail', ['/v1/admin/mail/health']],
   ['Support', ['/v1/admin/support?size=100&page=1', '/v1/admin/support/assignees', '/v1/admin/saved-replies']],
   ['Feature flags', ['/v1/admin/flags']],
   ['Releases', ['/v1/admin/releases', '/v1/admin/extension-publications']],

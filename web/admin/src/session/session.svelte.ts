@@ -74,6 +74,7 @@ export class SessionState {
       case 'releases': return this.canViewReleases
       case 'plans': return this.canPlans
       case 'admins': return this.canViewAdmins
+      case 'mail':
       case 'system': return this.canSystem
       default: return true
     }

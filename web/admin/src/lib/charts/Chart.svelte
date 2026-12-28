@@ -19,8 +19,9 @@
     cursor: number | null
     onPoint: (at: number | null) => void
     height?: number
+    local?: boolean
   }
-  const { title, kind, points, from, step, names = [], headline, note, unit = formatCount, limit, cursor, onPoint, height = 176 }: Props = $props()
+  const { title, kind, points, from, step, names = [], headline, note, unit = formatCount, limit, cursor, onPoint, height = 176, local = false }: Props = $props()
 
   const id = $props.id()
   const left = 40
@@ -67,8 +68,9 @@
     const size = sizes.find((option) => span / option <= room) ?? sizes.at(-1)!
     const last = points.at(-1)?.t ?? target.end
     const marks: number[] = []
-    for (let t = step < DAY ? Math.floor(last / size) * size : last; t >= target.start; t -= size) marks.push(t)
-    return marks.map((t) => ({ t, text: size < DAY ? clock(t) : shortDay(t) }))
+    const shift = new Date(last).getTimezoneOffset() * 60_000
+    for (let t = local ? Math.floor((last - shift) / size) * size + shift : last; t >= target.start; t -= size) marks.push(t)
+    return marks.map((t) => ({ t, text: size < DAY ? clock(t) : shortDay(t, local) }))
   })
 
   const paths = $derived.by(() => {
@@ -79,7 +81,7 @@
       for (const point of points) {
         const value = point.values[index]
         if (value === null) { open = false; continue }
-        path += `${open ? 'L' : 'M'}${x(point.t).toFixed(2)} ${y(value).toFixed(2)}`
+        path += `${open ? 'L' : 'M'}${x(point.t).toFixed(2)} ${y(value).toFixed(2)}${open ? '' : 'h0'}`
         open = true
       }
       return path
@@ -97,9 +99,9 @@
   const figure = $derived(!pointed ? headline : pointed.values[0] === null ? 'No data' : unit(pointed.values[0]))
 
   function describe(point: Point): string {
-    if (step < DAY) return `${longDay(point.t)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(point.t + step)}` : ''}`
+    if (step < DAY) return `${longDay(point.t, local)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(point.t + step)}` : ''}`
     if (step > DAY && kind === 'columns') return `Week of ${shortDay(point.t)}${point.note ? `, ${point.note}` : ''}`
-    return longDay(point.t)
+    return longDay(point.t, local)
   }
   function column(value: number, centre: number): string {
     const foot = y(0)
@@ -144,7 +146,7 @@
     {/if}
   </div>
   {#if recorded.length < (kind === 'line' ? 2 : 1)}
-    <p class="blank" style:height="{height}px">{kind === 'line' ? 'Starts after two days of numbers' : 'Nothing recorded yet'}</p>
+    <p class="blank" style:height="{height}px">{kind === 'line' ? `Starts after two ${step < DAY ? 'hours' : 'days'} of numbers` : 'Nothing recorded yet'}</p>
   {:else if table}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="chart-table" style:height="{height}px" tabindex="0" role="region" aria-label="{title} table">

@@ -56,6 +56,23 @@ export type OperationalSnapshot = {
   maintenance: { status: OperationalStatus; lastRunAt?: string }
 }
 
+export type MailProblem = 'silent' | 'incomplete' | 'overdue' | 'disk' | 'backup' | 'certificate'
+export type MailReading = {
+  sampledAt: string
+  freshForMs: number
+  problems: MailProblem[]
+  queued?: number
+  overdueSeconds?: number
+  mailboxBytes?: number
+  diskUsedBytes?: number
+  diskTotalBytes?: number
+  backupAgeSeconds?: number
+  offsiteBackupAgeSeconds?: number
+  certificateDaysLeft?: number
+}
+export type MailHour = { hour: string; readings: number; queuedPeak?: number; overdueSecondsPeak?: number; mailboxBytes?: number; diskFreeBytesMin?: number }
+export type LiveMailReport = { configured: false } | { configured: true; current: MailReading | null; deletions: { waiting: number; oldestAgeSeconds?: number }; hours: MailHour[] }
+
 export type SystemMailConfig = { supportNotifyEmailConfigured: boolean; emailDeliveryConfigured: boolean }
 
 export type ExtensionPublication = { id: string; store: 'chrome' | 'edge' | 'firefox'; version: string; packageSha256: string; packageBytes: number; filename: string; status: 'built' | 'uploaded' | 'submitted' | 'approved' | 'published' | 'withdrawn'; evidence: Record<string, Record<string, unknown>>; stateRevision: number; createdAt: string; updatedAt: string; audit: AuditEntry[] }

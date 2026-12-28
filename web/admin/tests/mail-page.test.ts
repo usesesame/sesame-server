@@ -1,0 +1,199 @@
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/svelte'
+import { afterEach, expect, test, vi } from 'vitest'
+import App from '../src/App.svelte'
+import { DAY, HOUR } from '../src/lib/charts/points'
+import { byteScale, duration, hourlyPoints, peaks } from '../src/lib/mail/readings'
+import type { LiveMailReport, MailHour, MailReading, Role } from '../src/lib/types'
+import { deferred } from './deferred'
+import { FakeAdminServer, openSection, press, refusal } from './fakeAdminServer'
+
+const ROUTE = 'GET /v1/admin/mail/health'
+const PATH = '/v1/admin/mail/health'
+const healthy: MailReading = {
+  sampledAt: '2026-12-28T12:00:00Z', freshForMs: 80_000, problems: [], queued: 3, overdueSeconds: 0, mailboxBytes: 9.2e9,
+  diskUsedBytes: 31.2e9, diskTotalBytes: 80e9, backupAgeSeconds: 3 * 3600, offsiteBackupAgeSeconds: 9 * 3600, certificateDaysLeft: 61,
+}
+const recent: MailHour[] = [3, 2, 1, 0].map((ago) => ({ hour: new Date(Math.floor(Date.now() / HOUR) * HOUR - ago * HOUR).toISOString(), readings: 120, queuedPeak: 5 + ago, overdueSecondsPeak: 0, mailboxBytes: 9e9, diskFreeBytesMin: 48e9 }))
+
+const answer = (current: Partial<MailReading> | null, hours = recent): LiveMailReport =>
+  ({ configured: true, current: current && { ...healthy, ...current }, deletions: { waiting: 2, oldestAgeSeconds: 3 * 86400 }, hours })
+
+function start(report: () => unknown, role: Role = 'super') {
+  const server = new FakeAdminServer(role)
+  server.routes[ROUTE] = report
+  render(App)
+  return server
+}
+
+const fact = (name: string) => screen.getAllByRole('term').find((term) => term.textContent === name)?.nextElementSibling?.textContent
+const status = () => within(screen.getByRole('list', { name: 'Mail status' })).queryAllByRole('listitem').map((item) => item.textContent)
+const reads = (server: FakeAdminServer) => server.sent('GET', PATH).length
+
+async function openMail() {
+  await openSection('Mail')
+  await screen.findByRole('heading', { name: 'Activity' })
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+test('shows how live Mail does right now', async () => {
+  start(() => answer({}))
+  await openMail()
+  expect(status()).toEqual(['Working'])
+  expect(fact('Oldest late delivery')).toBe('None')
+  expect(fact('Disk free')).toBe('61%')
+  expect(fact('Last backup')).toBe('3 h ago')
+  expect(fact('Off-site backup')).toBe('9 h ago')
+  expect(fact('Certificate')).toBe('61 days left')
+  expect(fact('Mailboxes to erase')).toBe('2oldest 3 days')
+})
+
+test('names every problem, the worst first, and the overview leads to it', async () => {
+  start(() => answer({ problems: ['backup', 'overdue'], overdueSeconds: 7560, backupAgeSeconds: 28 * 3600 }))
+  const need = await screen.findByRole('button', { name: /^Mail\s*Oldest delivery is 2 h 6 min late/ })
+  await act(() => need.click())
+  await screen.findByRole('heading', { name: 'Activity' })
+  expect(status()).toEqual(['Oldest delivery is 2 h 6 min late', 'Last backup was 28 h ago'])
+})
+
+test('a number that was not measured is never shown as zero or fine', async () => {
+  start(() => ({ configured: true, current: { sampledAt: healthy.sampledAt, freshForMs: 80_000, problems: ['incomplete'], queued: 0 }, deletions: { waiting: 0 }, hours: [] }))
+  await openMail()
+  expect(status()).toEqual(['Some numbers are missing'])
+  for (const name of ['Oldest late delivery', 'Disk free', 'Last backup', 'Off-site backup', 'Certificate']) expect(fact(name)).toBe('No data')
+  expect(fact('Mailboxes to erase')).toBe('0')
+})
+
+test('a silent collector is reported as a problem and keeps the earlier hours', async () => {
+  start(() => ({ ...answer(null), current: { sampledAt: '2026-12-01T12:00:00Z', freshForMs: 0, problems: ['silent'] } }))
+  await openMail()
+  expect(status()).toEqual([expect.stringMatching(/^No numbers since .*2026/)])
+  expect(fact('Disk free')).toBe('No data')
+  expect(screen.getByRole('slider', { name: 'Mailbox storage' })).toBeTruthy()
+})
+
+test('a problem this page does not know still needs a look', async () => {
+  start(() => answer({ problems: ['brand-new' as never] }))
+  await openMail()
+  expect(status()).toEqual(['Needs a look'])
+})
+
+test('says so before the first numbers arrive', async () => {
+  start(() => answer(null, []))
+  await openMail()
+  expect(status()).toEqual(['Waiting for the first numbers'])
+  expect(screen.getAllByText('Starts after two hours of numbers')).toHaveLength(3)
+  expect(screen.getByText('Nothing recorded yet')).toBeTruthy()
+})
+
+test('a server without a collector says so and adds no row to the overview', async () => {
+  start(() => ({ configured: false }))
+  const health = within((await screen.findByRole('heading', { name: 'Health' })).closest('section')!)
+  expect(await health.findByText('Account email')).toBeTruthy()
+  expect(health.queryByText('Mail')).toBeNull()
+  await openSection('Mail')
+  expect(await screen.findByText('Live Mail does not send its numbers to this server yet.')).toBeTruthy()
+})
+
+test('a failed check says so and can be tried again', async () => {
+  let up = false
+  start(() => up ? answer({}) : refusal(503, 'unavailable', 'Down.'))
+  expect(await screen.findByRole('button', { name: /^Mail\s*Could not be checked/ })).toBeTruthy()
+  await openSection('Mail')
+  expect(await screen.findByText('Mail could not be checked.')).toBeTruthy()
+  up = true
+  await press('Try again')
+  await waitFor(() => expect(status()).toEqual(['Working']))
+})
+
+test('a refresh that fails takes the current numbers away and keeps the graphs', async () => {
+  let up = true
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  start(() => up ? answer({}) : refusal(503, 'unavailable', 'Down.'))
+  await openMail()
+  up = false
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(status()).toEqual(['Could not be checked'])
+  expect(fact('Oldest late delivery')).toBe('No data')
+  expect(screen.getByRole('slider', { name: 'Mailbox storage' })).toBeTruthy()
+})
+
+test('checks again every 30 seconds, sooner when a reading runs out, and stops after leaving', async () => {
+  let freshForMs = 80_000
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start(() => answer({ freshForMs }))
+  await openMail()
+  server.forget()
+  await act(() => vi.advanceTimersByTimeAsync(29_000))
+  expect(reads(server)).toBe(0)
+  freshForMs = 5_000
+  await act(() => vi.advanceTimersByTimeAsync(1_500))
+  expect(reads(server)).toBe(1)
+  await act(() => vi.advanceTimersByTimeAsync(5_500))
+  expect(reads(server)).toBe(2)
+  await openSection('Audit log')
+  server.forget()
+  await act(() => vi.advanceTimersByTimeAsync(120_000))
+  expect(reads(server)).toBe(0)
+})
+
+test('a hidden tab waits and checks once when it is seen again', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start(() => answer({}))
+  await openMail()
+  server.forget()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  await act(() => vi.advanceTimersByTimeAsync(300_000))
+  expect(reads(server)).toBe(0)
+  hidden.mockReturnValue(false)
+  await act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(reads(server)).toBe(1)
+})
+
+test('an answer that arrives after leaving is not shown on the next visit', async () => {
+  const late = deferred()
+  let answers = 0
+  const server = start(() => ++answers === 2 ? late.promise : answers === 1 ? answer({}) : new Promise(() => {}))
+  await waitFor(() => expect(reads(server)).toBe(1))
+  await openSection('Mail')
+  await waitFor(() => expect(reads(server)).toBe(2))
+  await openSection('Audit log')
+  await openSection('Mail')
+  await act(() => late.resolve(answer({ problems: ['overdue'], overdueSeconds: 9000 })))
+  expect(status()).toEqual([])
+  expect(screen.getByText('Loading…')).toBeTruthy()
+})
+
+test('an hour without readings stays a gap', () => {
+  const now = Date.parse('2026-12-28T12:40:00Z')
+  const hour = (at: string, queuedPeak?: number): MailHour => ({ hour: at, readings: 1, queuedPeak })
+  const points = hourlyPoints([hour('2026-12-28T09:00:00Z', 4), hour('2026-12-28T11:00:00Z'), hour('2026-12-28T12:00:00Z', 0)], 5, now, (item) => item.queuedPeak)
+  expect(points.map((point) => point.values[0])).toEqual([null, 4, null, null, 0])
+  expect(points.at(-1)?.t).toBe(Date.parse('2026-12-28T12:00:00Z'))
+})
+
+test('an hour ahead of this computer is not cut off', () => {
+  const points = hourlyPoints([{ hour: '2026-12-28T13:00:00Z', readings: 1, queuedPeak: 7 }], 2, Date.parse('2026-12-28T12:59:58Z'), (item) => item.queuedPeak)
+  expect(points.map((point) => point.values[0])).toEqual([null, 7])
+})
+
+test('daily peaks follow the local day and keep days without readings empty', () => {
+  vi.stubEnv('TZ', 'Europe/Vilnius')
+  const at = (time: string, value: number | null) => ({ t: Date.parse(time), values: [value] })
+  expect(peaks([at('2026-12-26T21:00:00Z', 9), at('2026-12-26T22:00:00Z', null), at('2026-12-27T21:00:00Z', null), at('2026-12-27T22:00:00Z', 2), at('2026-12-28T01:00:00Z', 6), at('2026-12-28T02:00:00Z', null)], DAY)).toEqual([
+    at('2026-12-25T22:00:00Z', 9), at('2026-12-26T22:00:00Z', null), at('2026-12-27T22:00:00Z', 6),
+  ])
+})
+
+test('times and sizes read naturally', () => {
+  expect([20, 60, 3600, 7560, 28.5 * 3600, 3 * 86400].map(duration)).toEqual(['under 1 min', '1 min', '1 h', '2 h 6 min', '28 h', '3 days'])
+  expect(byteScale(9.2e9).text(9.2)).toBe('9.2 GB')
+  expect(byteScale(80e9).text(48.8)).toBe('49 GB')
+  expect(byteScale(35e6).text(35)).toBe('35 MB')
+})

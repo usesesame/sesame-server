@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/svelte'
 import { vi } from 'vitest'
-import type { AdminAccount, DiagnosticsReport, ExtensionPublication, Flag, OperationalSnapshot, Permission, Plan, ProjectNumbers, Release, Role, SavedReply, TicketDetail, User } from '../src/lib/types'
+import type { AdminAccount, DiagnosticsReport, ExtensionPublication, Flag, LiveMailReport, OperationalSnapshot, Permission, Plan, ProjectNumbers, Release, Role, SavedReply, TicketDetail, User } from '../src/lib/types'
 
 export type Call = { method: string; path: string; body?: unknown }
 export type Route = (call: Call) => unknown
@@ -152,6 +152,7 @@ export class FakeAdminServer {
     if (path === 'admins') return { admins: [staff('super'), staff('ops', { mfaVerified: false, lastLoginAt: undefined })] }
     if (path === 'audit' || path === 'audit/me') return { entries: [{ id: 1, adminEmail: this.signedIn.email, action: 'user.suspend', targetType: 'account', targetId: 'account-one', detail: {}, createdAt: '2026-11-01T00:00:00Z' }] }
     if (path === 'system/health') return health
+    if (path === 'mail/health') return { configured: false } satisfies LiveMailReport
     if (path === 'system/config') return { supportNotifyEmailConfigured: true, emailDeliveryConfigured: true }
     return refusal(404, 'not_found', 'Not found.')
   }

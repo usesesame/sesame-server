@@ -15,17 +15,18 @@ const requests: Record<string, string[]> = {
   Plans: ['/v1/admin/plans'],
   Administrators: ['/v1/admin/admins'],
   'Audit log': ['/v1/admin/audit/me?size=100'],
+  Mail: ['/v1/admin/mail/health'],
   System: ['/v1/admin/system/config', '/v1/admin/system/health'],
 }
 const wholeAudit = ['/v1/admin/audit?size=100']
-const withHealth = ['/v1/admin/overview', '/v1/admin/system/health']
+const withHealth = ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/mail/health']
 
 const roles: [Role, string[], Record<string, string[]>][] = [
-  ['super', ['Overview', 'Support', 'Accounts', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
+  ['super', ['Overview', 'Support', 'Accounts', 'Mail', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
   ['support', ['Overview', 'Support', 'Accounts', 'Audit log'], {}],
-  ['ops', ['Overview', 'Releases', 'Feature flags', 'System', 'Audit log'], { Overview: withHealth }],
+  ['ops', ['Overview', 'Mail', 'Releases', 'Feature flags', 'System', 'Audit log'], { Overview: withHealth }],
   ['billing', ['Overview', 'Accounts', 'Plans', 'Audit log'], {}],
-  ['readonly', ['Overview', 'Support', 'Accounts', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
+  ['readonly', ['Overview', 'Support', 'Accounts', 'Mail', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
 ]
 
 afterEach(() => {

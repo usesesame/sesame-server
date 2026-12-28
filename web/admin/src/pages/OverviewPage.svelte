@@ -1,10 +1,11 @@
 <script lang="ts">
   import { plural } from '../lib/format'
   import { formatCount } from '../lib/labels'
+  import { liveMailNews } from '../lib/mail/readings'
   import { watchMail } from '../lib/system/health'
   import type { SessionState } from '../session/session.svelte'
   import Growth from './Growth.svelte'
-  import { accountStates, desktopLabel, services, ticketNeeds, type QueueFilter } from './overviewFigures'
+  import { accountStates, desktopLabel, services, ticketNeeds, type QueueFilter, type Service } from './overviewFigures'
   import type { OverviewState } from './overviewState.svelte'
 
   const { session, page, onOpenQueue }: { session: SessionState; page: OverviewState; onOpenQueue: (filter: QueueFilter) => void } = $props()
@@ -14,11 +15,13 @@
     if (page.health?.mail) return watchMail(page.health.mail, (time) => { now = time }, () => page.checkHealth())
   })
 
-  const health = $derived(page.health ? services(page.health, now) : [])
+  const snapshot = $derived(page.health ? services(page.health, now) : [])
+  const mail = $derived(page.mail.known && liveMailNews(page.mail))
+  const health = $derived<Service[]>([...snapshot, ...(mail ? [{ name: 'Mail', level: mail[0].level, text: mail[0].text, page: 'mail' as const }] : [])])
   const troubles = $derived(health.filter((service) => service.level !== 'ok'))
   const tickets = $derived(page.overview && session.canViewSupport ? ticketNeeds(page.overview) : [])
   const open = $derived(session.canViewSupport ? page.overview?.openTickets : undefined)
-  const known = $derived(!!page.overview && (!session.canSystem || !!page.health))
+  const known = $derived(!!page.overview && (!session.canSystem || (!!page.health && page.mail.known)))
   const states = $derived(page.overview && session.canUsers ? accountStates(page.overview, page.numbers, session.canViewAdmins) : [])
   const desktops = $derived(page.numbers ? [
     { id: 'versions', title: 'Desktop versions', kind: 'version' as const, rows: page.numbers.versions },
@@ -42,7 +45,7 @@
         {#if open !== undefined}<button type="button" class="quiet-button" onclick={() => onOpenQueue({})}>{plural(open, 'open ticket', 'open tickets')}</button>{/if}
       </header>
       {#each tickets as item (item.title)}{@render need(item.title, '', item.level, () => onOpenQueue(item.filter))}{/each}
-      {#each troubles as item (item.name)}{@render need(item.name, item.text, item.level, () => { void session.openPage('system') })}{/each}
+      {#each troubles as item (item.name)}{@render need(item.name, item.text, item.level, () => { void session.openPage(item.page ?? 'system') })}{/each}
       {#if page.loading && !tickets.length}<p role="status" class="empty">Loading…</p>{/if}
     </section>
   {/if}

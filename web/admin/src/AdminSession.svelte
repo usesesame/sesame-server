@@ -9,6 +9,9 @@
   import { AuditState } from './pages/auditState.svelte'
   import FlagsPage from './pages/FlagsPage.svelte'
   import { FlagsState } from './pages/flagsState.svelte'
+  import MailPage from './pages/MailPage.svelte'
+  import { MailState } from './pages/mailState.svelte'
+  import MailStatus from './pages/MailStatus.svelte'
   import OverviewPage from './pages/OverviewPage.svelte'
   import { OverviewState } from './pages/overviewState.svelte'
   import PlansPage from './pages/PlansPage.svelte'
@@ -31,6 +34,7 @@
     overview: new OverviewState(session),
     support: new SupportState(session),
     users: new AccountsState(session),
+    mail: new MailState(),
     flags: new FlagsState(session),
     releases: new ReleasesState(session),
     plans: new PlansState(session),
@@ -95,6 +99,8 @@
     {#snippet headAction()}
       {#if session.page === 'support' && session.canSupport}
         <button class="manage-replies" aria-expanded={pages.support.savedReplies.open} onclick={() => { pages.support.savedReplies.open = !pages.support.savedReplies.open }}>Saved replies</button>
+      {:else if session.page === 'mail'}
+        <MailStatus live={pages.mail.live} />
       {/if}
     {/snippet}
     {#if session.page === 'overview'}
@@ -103,6 +109,8 @@
       <SupportPage {session} page={pages.support} />
     {:else if session.page === 'users'}
       <AccountsPage {session} page={pages.users} />
+    {:else if session.page === 'mail'}
+      <MailPage live={pages.mail.live} />
     {:else if session.page === 'flags'}
       <FlagsPage {session} page={pages.flags} />
     {:else if session.page === 'plans'}

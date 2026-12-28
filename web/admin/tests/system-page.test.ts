@@ -370,6 +370,7 @@ test('a late response cannot extend Mail freshness or replace the next reading',
     api.request.mockImplementation(async (path: string) => {
       if (path.endsWith('/me')) return { admin: admin() }
       if (path.endsWith('/overview')) return { overview: {} }
+      if (path.endsWith('/mail/health')) return { configured: false }
       const first = ++calls === 1
       if (first) await new Promise(resolve => setTimeout(resolve, 2000))
       return { ...healthy, mail: {
