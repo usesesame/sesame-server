@@ -981,6 +981,22 @@ header.
 The engine starts within a minute or two of the deletion and finishes in a few
 hours. Backups made before that keep the mail until they expire.
 
+The collector on the Mail host has its own secret, sent in
+`X-Sesame-Mail-Health-Secret`. It opens one route and no other.
+
+- `POST /v1/internal/mail/health` takes `{sampledAt}` in Unix seconds and any of
+  `queued`, `overdueSeconds`, `mailboxBytes`, `diskUsedBytes` with
+  `diskTotalBytes`, `backupAgeSeconds`, `offsiteBackupAgeSeconds` and
+  `certificateDaysLeft`. At least one of them is needed. Every value is a whole
+  number from zero up. Counts and bytes end at 9007199254740991, ages at
+  315360000 seconds and the certificate at 3650 days. Leave out what could not
+  be measured, because `null` is refused. The disk total is above zero and not
+  below the used part, and an empty queue has no delay. The body has at most
+  4096 bytes and comes as `application/json`. It answers `204`, `400` for any
+  other field, value or shape, `415` for another content type, and
+  `409 stale_mail_health` for a reading that is not newer than the last one, is
+  over a minute old or is more than 5 seconds ahead.
+
 ## Sync (off until the operator turns it on)
 
 `/v1/sync/*` exists and refuses. Every route returns `403 sync_unavailable`
@@ -1507,6 +1523,17 @@ route decoding.
   or more sets its status to `degraded`. The response omits the delay
   duration and keeps mailbox health separate.
   Invalid or incomplete notification measurements are omitted.
+- `GET /v1/admin/mail/health` returns the live Mail numbers for `system:read`.
+  `{configured:false}` means that no collector is set up. Otherwise `current`
+  is the last reading, or null before the first one. `problems` lists what
+  needs a look: `silent`, `incomplete`, `overdue` from 30 minutes, `disk` from
+  85 percent, `backup` when the local
+  backup is over 26 hours old and `certificate` under 14 days. A reading
+  older than 90 seconds is `silent` and keeps only its time. A number that was
+  not measured is absent, never zero. `deletions` counts the mailboxes that
+  still wait to be erased. `hours` has at most 30 days of UTC hours with the
+  number of readings, the longest queue, the longest delay, the last mailbox
+  total and the least free space. An hour without readings is absent.
 - `GET /v1/admin/system/config` returns the feature-flag document for
   `system:read`.
 - `GET /v1/admin/support?status=overdue` requires `support:read`. It matches

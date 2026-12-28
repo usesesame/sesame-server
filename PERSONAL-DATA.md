@@ -115,7 +115,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 ## Tables with no personal data
 
-`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran. `sesame_daily_totals` keeps one row of totals per UTC day for 2 years, such as the number of accounts, active desktops and Sync vaults, and nothing that names or links to a person. While there are very few accounts, a total can still describe one person, so only admins who may already read users see these totals.
+`sesame_feature_flags`, `sesame_product_plans`, `sesame_releases`, `sesame_release_artifacts` and `sesame_extension_publications` hold settings and release records. `sesame_schema_migrations`, which `internal/accounts/migrate.go` creates, records which migrations ran. `sesame_daily_totals` keeps one row of totals per UTC day for 2 years, such as the number of accounts, active desktops and Sync vaults, and nothing that names or links to a person. While there are very few accounts, a total can still describe one person, so only admins who may already read users see these totals. `sesame_mail_health_latest` holds the last reading from the Mail host and `sesame_mail_health_hours` one row per UTC hour for 30 days. They hold totals for the whole server, such as how many messages wait, how overdue the earliest scheduled step is and how much space all mailboxes use, with no address, domain or account. While there are very few mailboxes a total can still describe one person, so only admins who may read the system state see them.
 
 ## What the admin console shows
 
