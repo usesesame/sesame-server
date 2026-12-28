@@ -187,6 +187,48 @@ describe('a late answer', () => {
     await waitFor(() => expect(server.changes()).toEqual([{ method: 'POST', path: '/v1/admin/support/ticket-two/reply', body: { body: 'Reply for two' } }]))
   })
 
+  test('with the details of another ticket never gives that ticket the draft of the one asked for', async () => {
+    const server = start('support')
+    await openSection('Support')
+    await openTicket('ticket-two')
+    await type('Reply to user', 'Reply for two')
+    await openTicket('ticket-one')
+    const wrong = hold(server, 'GET /v1/admin/support/ticket-two')
+    await fireEvent.click(screen.getByRole('button', { name: /^Open ticket Subject of ticket-two from/ }))
+    await act(() => wrong.resolve({ ticket: ticket('ticket-one') }))
+    await settled()
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
+    expect(screen.queryByLabelText('Reply to user')).toBeNull()
+    delete server.routes['GET /v1/admin/support/ticket-two']
+    await openTicket('ticket-two')
+    expect((await field('Reply to user')).value).toBe('Reply for two')
+    server.forget()
+    await press('Post reply')
+    await waitFor(() => expect(server.changes()).toEqual([{ method: 'POST', path: '/v1/admin/support/ticket-two/reply', body: { body: 'Reply for two' } }]))
+  })
+
+  test('with the diagnostics of another report never shows them on the open ticket', async () => {
+    const server = start('support')
+    server.tickets = [ticket('ticket-one', { diagnosticReportCode: 'SD-ONE' }), ticket('ticket-two', { diagnosticReportCode: 'SD-TWO' })]
+    const diagnostics = (reportCode: string, operation: string) => ({ report: { ...report, reportCode, events: [{ ...report.events[0], operation }] } })
+    server.routes['GET /v1/admin/diagnostics/SD-ONE'] = () => diagnostics('SD-ONE', 'sync.first')
+    const wrong = hold(server, 'GET /v1/admin/diagnostics/SD-TWO')
+    await openSection('Support')
+    await openTicket('ticket-one')
+    await screen.findByText('SD-ONE')
+    await screen.findByText(/sync\.first/)
+    await openTicket('ticket-two')
+    await act(() => wrong.resolve(diagnostics('SD-ONE', 'sync.first')))
+    await settled()
+    expect(screen.getByRole('heading', { level: 2, name: 'Subject of ticket-two' })).toBeTruthy()
+    expect(screen.queryByText('SD-ONE')).toBeNull()
+    expect(screen.queryByText(/sync\.first/)).toBeNull()
+    server.routes['GET /v1/admin/diagnostics/SD-TWO'] = () => diagnostics('SD-TWO', 'sync.second')
+    await openTicket('ticket-one')
+    await openTicket('ticket-two')
+    expect(await screen.findByText(/sync\.second/)).toBeTruthy()
+  })
+
   test('to a search left behind does not add its account beside the one searched later', async () => {
     const server = start('support')
     const first = deferred()
@@ -217,6 +259,23 @@ describe('a late answer', () => {
     expect(screen.queryByText('Reply saved.')).toBeNull()
     await openTicket('ticket-one')
     expect((await field('Reply to user')).value).toBe('')
+  })
+
+  test('for the account chosen next leaves no confirmation waiting for the one before', async () => {
+    const server = start('support')
+    await lookUp('both')
+    const choose = async (id: string) => fireEvent.click(await screen.findByText(id, { selector: 'tr strong' }))
+    await choose('account-one')
+    await screen.findByRole('heading', { level: 2, name: 'account-one' })
+    await press('Suspend')
+    expect(confirmation()).toBeTruthy()
+    const next = hold(server, 'GET /v1/admin/users/account-two')
+    await choose('account-two')
+    expect(confirmation()).toBeNull()
+    await act(() => next.resolve({ user: account('account-two') }))
+    await screen.findByRole('heading', { level: 2, name: 'account-two' })
+    expect(confirmation()).toBeNull()
+    expect(server.changes()).toEqual([])
   })
 
   test('about a payment never lands in the refund of another account', async () => {

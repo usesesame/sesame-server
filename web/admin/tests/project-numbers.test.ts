@@ -87,6 +87,7 @@ test('the overview shows the totals, three weekly charts with a table view, and 
   render(App)
   const section = await screen.findByRole('region', { name: 'Account activity' })
   expect(within(section).getByText('Web users · 30 days')).toBeTruthy()
+  expect(screen.queryByText('Activity history is unavailable.')).toBeNull()
   expect(within(section).getByText('Sync vaults')).toBeTruthy()
   for (const title of ['Accounts', 'New accounts each week', 'Active desktops · 7 days']) {
     expect(within(section).getAllByText(title).length).toBeGreaterThan(0)

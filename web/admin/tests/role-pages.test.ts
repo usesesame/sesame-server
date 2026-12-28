@@ -4,7 +4,7 @@ import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { SessionState, type PageState } from '../src/session/session.svelte'
 import { pageNames, type Page } from '../src/shell/pages'
-import { FakeAdminServer, lookUp, openSection, openTicket, staff, ticket } from './fakeAdminServer'
+import { FakeAdminServer, account, lookUp, openSection, openTicket, staff, ticket } from './fakeAdminServer'
 
 const requests: Record<string, string[]> = {
   Overview: ['/v1/admin/overview'],
@@ -172,4 +172,35 @@ test.each(roles)('%s gets exactly these controls on every page', async (role, pa
     }
   }
   expect(seen).toEqual(allowed[role])
+})
+
+test('a billing ticket asks for no billing facts while billing is off', async () => {
+  const server = new FakeAdminServer('support')
+  server.tickets = [ticket('ticket-billing', { category: 'billing' })]
+  const open = async () => {
+    render(App)
+    await openSection('Support')
+    await waitFor(() => expect(server.reads()).toEqual(expect.arrayContaining(requests.Support)))
+    server.forget()
+    await openTicket('ticket-billing')
+    await settled()
+  }
+  const facts = '/v1/admin/users/account-of-ticket-billing/billing'
+  await open()
+  await waitFor(() => expect(server.reads()).toContain(facts))
+  expect(await screen.findByText('Billing for this account')).toBeTruthy()
+  cleanup()
+  server.billing = false
+  await open()
+  expect(screen.queryByText('Billing for this account')).toBeNull()
+  expect(server.reads()).toEqual(['/v1/admin/support/ticket-billing'])
+})
+
+test('an account without sessions or devices says so', async () => {
+  const server = new FakeAdminServer('super')
+  server.accounts = [account('account-one', { sessions: [], devices: [] })]
+  render(App)
+  await lookUp('account-one@example.invalid')
+  expect(await screen.findByText('No active sessions.')).toBeTruthy()
+  expect(screen.getByText('No connected devices.')).toBeTruthy()
 })

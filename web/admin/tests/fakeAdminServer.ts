@@ -74,6 +74,7 @@ export class FakeAdminServer {
   signedIn: AdminAccount
   nextSignIn: AdminAccount = staff('support', { id: 'admin-next', email: 'next@example.invalid' })
   profile: 'operator' | 'project' = 'project'
+  billing = true
   mailTestInvites = false
   stepUpNeeded = false
   stepUps = 0
@@ -156,7 +157,7 @@ export class FakeAdminServer {
   }
 
   private identity() {
-    return { admin: this.signedIn, deploymentProfile: this.profile, billing: true, mailTestInvites: this.mailTestInvites }
+    return { admin: this.signedIn, deploymentProfile: this.profile, billing: this.billing, mailTestInvites: this.mailTestInvites }
   }
 
   private change(path: string): unknown {
