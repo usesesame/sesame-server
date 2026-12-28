@@ -486,6 +486,40 @@ describe('a late answer', () => {
     expect(screen.getByText('abc123')).toBeTruthy()
   })
 
+  test('to a filter left behind neither shows its tickets nor ends the wait for the later one', async () => {
+    const server = start('support')
+    const urgent = deferred()
+    const low = deferred()
+    server.routes['GET /v1/admin/support'] = ({ path }) => path.includes('priority=urgent') ? urgent.promise : path.includes('priority=low') ? low.promise : { tickets: [], total: 0 }
+    await openSection('Support')
+    await screen.findByText('0 tickets')
+    await choose('Filter by priority', 'urgent')
+    await choose('Filter by priority', 'low')
+    await act(() => urgent.resolve({ tickets: [ticket('ticket-one')], total: 1 }))
+    await settled()
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.queryByText('Subject of ticket-one')).toBeNull()
+    await act(() => low.resolve({ tickets: [ticket('ticket-two')], total: 1 }))
+    expect(await screen.findByText('Subject of ticket-two')).toBeTruthy()
+    expect(screen.getByText('1 ticket')).toBeTruthy()
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
+
+  test('about a filter left behind that fails is not reported beside the later one', async () => {
+    const server = start('support')
+    const urgent = deferred()
+    server.routes['GET /v1/admin/support'] = ({ path }) => path.includes('priority=urgent') ? urgent.promise : { tickets: [], total: 0 }
+    await openSection('Support')
+    await screen.findByText('0 tickets')
+    await choose('Filter by priority', 'urgent')
+    await choose('Filter by priority', 'low')
+    await screen.findByText('0 tickets')
+    await act(() => urgent.resolve(refusal(503, 'down', 'The queue is down.')))
+    await settled()
+    expect(screen.queryByText('The queue is down.')).toBeNull()
+    expect(screen.getByText('0 tickets')).toBeTruthy()
+  })
+
   test('to a queue left behind asks for no assignees or saved replies', async () => {
     const server = start('support')
     const queue = hold(server, 'GET /v1/admin/support')
