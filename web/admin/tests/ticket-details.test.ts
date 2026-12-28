@@ -167,6 +167,68 @@ describe('a change to a ticket', () => {
   })
 })
 
+describe('a reply, a note or a decision', () => {
+  const message = (id: string, body: string) => ({ id, authorRole: 'staff' as const, body, sentViaEmail: false, createdAt: '2026-11-20T12:00:00Z' })
+
+  async function send(answer: Promise<unknown>, action: 'reply' | 'notes' = 'reply') {
+    const server = await open('support', [ticket('ticket-one'), ticket('ticket-two')])
+    server.routes[`POST /v1/admin/support/ticket-one/${action}`] = async () => answer
+    await type(action === 'reply' ? 'Reply to user' : 'Internal note', 'Words for one')
+    await press(action === 'reply' ? 'Post reply' : 'Add note')
+    await waitFor(() => expect(server.changes()).toHaveLength(1))
+    return server
+  }
+  const written = (label: string) => (screen.getByLabelText(label) as HTMLTextAreaElement).value
+
+  test('refused after moving on is not reported on the next ticket and stays unsent on its own', async () => {
+    const answer = deferred()
+    await send(answer.promise)
+    await openTicket('ticket-two')
+    await type('Reply to user', 'Draft for two')
+    await act(() => answer.resolve(refusal(503, 'down', 'The reply failed.')))
+    await settled()
+    expect(screen.queryByText('The reply failed.')).toBeNull()
+    expect(written('Reply to user')).toBe('Draft for two')
+    await openTicket('ticket-one')
+    expect(written('Reply to user')).toBe('Words for one')
+  })
+
+  test('saved is not reported on the ticket opened while the queue loads again', async () => {
+    const queue = deferred()
+    const server = await open('support', [ticket('ticket-one'), ticket('ticket-two')])
+    server.routes['GET /v1/admin/support'] = async () => queue.promise
+    await type('Reply to user', 'Words for one')
+    await press('Post reply')
+    await waitFor(() => expect(server.reads().filter((path) => path.startsWith('/v1/admin/support?'))).toHaveLength(2))
+    await openTicket('ticket-two')
+    await type('Reply to user', 'Draft for two')
+    await act(() => queue.resolve({ tickets: [...server.tickets, ticket('ticket-three')], total: 3 }))
+    expect(await screen.findByText('Subject of ticket-three')).toBeTruthy()
+    await settled()
+    expect(screen.queryByText('Reply saved.')).toBeNull()
+    expect(written('Reply to user')).toBe('Draft for two')
+  })
+
+  test.each(['reply', 'notes'] as const)('of an earlier visit neither changes nor announces anything on this one: %s', async (action) => {
+    const answer = deferred()
+    const server = await send(answer.promise, action)
+    await openSection('Overview')
+    server.tickets = [ticket('ticket-one', { messages: [message('newer', 'The newer message.')] }), ticket('ticket-two')]
+    await openSection('Support')
+    await openTicket('ticket-one')
+    await type('Reply to user', 'A new draft')
+    server.forget()
+    await act(() => answer.resolve(action === 'reply'
+      ? { ticket: ticket('ticket-one', { messages: [message('older', 'The older message.')] }), emailSent: true }
+      : { note: { id: 'note-old', adminEmail: 'support@example.invalid', body: 'An old note.', createdAt: '2026-11-20T11:00:00Z' } }))
+    await settled()
+    expect(screen.getByText('The newer message.')).toBeTruthy()
+    for (const text of ['The older message.', 'An old note.', 'Reply saved.', 'Internal note added.']) expect(screen.queryByText(text)).toBeNull()
+    expect(written('Reply to user')).toBe('A new draft')
+    expect(server.calls).toEqual([])
+  })
+})
+
 test('a ticket opened again keeps its report instead of asking for it twice', async () => {
   const server = await open('support', [ticket('ticket-one', { diagnosticReportCode: report.reportCode })])
   await screen.findByText(report.reportCode)

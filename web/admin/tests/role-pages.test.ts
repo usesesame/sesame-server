@@ -204,3 +204,10 @@ test('an account without sessions or devices says so', async () => {
   expect(await screen.findByText('No active sessions.')).toBeTruthy()
   expect(screen.getByText('No connected devices.')).toBeTruthy()
 })
+
+test('an overview with its history does not call it unavailable', async () => {
+  new FakeAdminServer('readonly')
+  render(App)
+  expect(await screen.findByLabelText('Weekly trend')).toBeTruthy()
+  expect(screen.queryByText('Activity history is unavailable.')).toBeNull()
+})
