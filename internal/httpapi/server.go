@@ -18,6 +18,7 @@ import (
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/maildir"
+	"usesesame.app/backend/internal/mailhealth"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/syncsvc"
@@ -98,6 +99,8 @@ type Config struct {
 	MailInternalSecret   string
 	MailOrigin           string
 	MailTestHealthFile   string
+	MailHealth           *mailhealth.Store
+	MailHealthSecret     string
 	MailRetrySocket      string
 	Names                *names.Claims
 	RegisterWorkBits     int

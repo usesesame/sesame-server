@@ -116,3 +116,31 @@ func TestMailSendingLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestMailHealthSecretIsStrongAndSeparate(t *testing.T) {
+	const internal, health = "fictional-secret-at-least-thirty-two-bytes-long", "fictional-health-secret-at-least-32-characters"
+	for _, test := range []struct {
+		health, internal, want string
+		refused                bool
+	}{
+		{"", internal, "", false}, {"", "", "", false}, {" " + health + "\n", internal, health, false},
+		{health, "", "", true}, {"fictional-short", internal, "", true},
+		{strings.Repeat("ž", 31), internal, "", true}, {strings.Repeat("ž", 32), internal, strings.Repeat("ž", 32), false}, {strings.Repeat("z", 31), internal, "", true}, {strings.Repeat("z", 32), internal, strings.Repeat("z", 32), false},
+		{internal, internal, "", true}, {internal, " " + internal + " ", "", true},
+	} {
+		secret, err := mailHealthSecret(func(key string) string {
+			switch key {
+			case "SESAME_MAIL_HEALTH_SECRET":
+				return test.health
+			case "SESAME_MAIL_INTERNAL_SECRET":
+				return test.internal
+			case "SESAME_MAIL_ORIGIN":
+				return "https://mail.example.test"
+			}
+			return ""
+		})
+		if secret != test.want || test.refused != (err != nil) {
+			t.Errorf("health %q with Mail %q gave %q, %v", test.health, test.internal, secret, err)
+		}
+	}
+}

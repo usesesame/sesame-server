@@ -150,6 +150,7 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, mailInternal, "GET /v1/internal/mail/deletions", a.mailInternalListDeletions)
 	a.mailRoute(mux, mailInternal, "DELETE /v1/internal/mail/deletions/{deletionID}", a.mailInternalForgetDeletion)
 	a.mailRoute(mux, mailInternal, "POST /v1/internal/mail/deletions/leftovers", a.mailInternalCountLeftovers)
+	a.projectRoute(mux, mailInternal, "POST /v1/internal/mail/health", a.mailInternalRecordHealth)
 
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/policy", a.mailWKDPolicy)
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/{first}/{second}", a.mailWKDTwoSegment)
@@ -195,12 +196,16 @@ func (a *api) requireMailInternalSecret(response http.ResponseWriter, request *h
 		writeError(response, http.StatusUnauthorized, "unauthorized", "Internal mail authentication is not configured.")
 		return false
 	}
-	provided := strings.TrimSpace(request.Header.Get(mailInternalAuthHeader))
-	if len(provided) != len(expected) || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !secretMatches(expected, request.Header.Get(mailInternalAuthHeader)) {
 		writeError(response, http.StatusUnauthorized, "unauthorized", "Internal mail credentials are invalid.")
 		return false
 	}
 	return true
+}
+
+func secretMatches(expected, provided string) bool {
+	provided = strings.TrimSpace(provided)
+	return len(expected) >= minMailInternalSecretLen && subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }
 
 func writeMailDirError(response http.ResponseWriter, err error) {
