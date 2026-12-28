@@ -77,6 +77,9 @@
   let supportUnread = 0
   let capabilityConfig: CapabilityConfig | null = null
   let accessLoaded = false
+  let accessLoading = false
+  let accessFailed = false
+  let detailsHeading: HTMLHeadingElement
   let credentialSetupRequired = false
   let passwordSet = true
   let connectedDesktops = 0
@@ -204,7 +207,7 @@
   $: liveSyncLicence = access?.licences.some((licence) => licence.product === 'sync' && (licence.status === 'grace_period' || (licence.status === 'active' && (!licence.expiresAt || Date.parse(licence.expiresAt) > now)))) ?? false
   $: if (tab === 'devices' && billingAvailable && syncVault?.hasVault && !liveSyncLicence && !billingRequested) { billingRequested = true; void loadBillingState() }
   $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
-  $: step = account && accessLoaded
+  $: step = account && (accessLoaded || (accessFailed && !account.ready))
     ? nextStep({
         email: account.email ?? '',
         ready: account.ready,
@@ -239,6 +242,8 @@
   })
 
   async function loadAccess() {
+    if (accessLoading) return
+    accessLoading = true
     try {
       const [bootstrap, configuration] = await Promise.all([getAccountBootstrap(), capabilities()])
       access = bootstrap.access
@@ -251,8 +256,17 @@
       verificationEmail = bootstrap.verificationEmail
       billingAvailable = bootstrap.capabilities?.billing === true
       mail = safeMailLink(bootstrap.mail)
-    } catch { /* Account can still manage security if entitlement data is unavailable. */ }
-    accessLoaded = true
+      accessLoaded = true
+      accessFailed = false
+    } catch { accessFailed = true }
+    finally { accessLoading = false }
+  }
+
+  async function retryAccess() {
+    await loadAccess()
+    if (!accessLoaded) return
+    await tick()
+    if (document.activeElement === document.body) detailsHeading?.focus()
   }
 
   function supportReplyNoticeUnseen() {
@@ -818,22 +832,30 @@
         </section>
       {/if}
       <section class="group" aria-labelledby="details-title">
-        <h2 class="section-title" id="details-title">Account</h2>
-        <dl class="spec-rows">
-          {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
-          <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
-          <div>
-            <dt>Desktops</dt>
-            <dd>
-              {desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}
-              {#if desktopCount > 0}<a class="button button-text button-sm spec-action" href={`${siteOrigin}/releases`} aria-label="Desktop releases">Releases</a>{/if}
-              <button class="button button-text button-sm" class:spec-action={desktopCount === 0} type="button" on:click={() => onSelectTab('devices')}>Manage</button>
-            </dd>
-          </div>
-          {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
-          <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
-          <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
-        </dl>
+        <h2 class="section-title" id="details-title" tabindex="-1" bind:this={detailsHeading}>Account</h2>
+        {#if accessFailed}
+          <Notice kind="danger" title="Your account details could not be loaded." role="alert">
+            <button slot="action" class="button button-secondary button-sm" type="button" on:click={retryAccess} disabled={accessLoading}>{accessLoading ? 'Loading…' : 'Try again'}</button>
+          </Notice>
+        {:else if !accessLoaded}
+          <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your details</p></div>
+        {:else}
+          <dl class="spec-rows">
+            {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
+            <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
+            <div>
+              <dt>Desktops</dt>
+              <dd>
+                {desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}
+                {#if desktopCount > 0}<a class="button button-text button-sm spec-action" href={`${siteOrigin}/releases`} aria-label="Desktop releases">Releases</a>{/if}
+                <button class="button button-text button-sm" class:spec-action={desktopCount === 0} type="button" on:click={() => onSelectTab('devices')}>Manage</button>
+              </dd>
+            </div>
+            {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
+            <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
+            <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
+          </dl>
+        {/if}
       </section>
       <section class="group danger-zone" aria-labelledby="delete-title">
         <h2 class="section-title" id="delete-title">Delete account</h2>
