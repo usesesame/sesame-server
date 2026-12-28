@@ -3,7 +3,7 @@
   import { cubicOut } from 'svelte/easing'
   import { Tween, prefersReducedMotion } from 'svelte/motion'
   import { formatCount } from '../labels'
-  import { DAY, HOUR, axisTop, clock, longDay, shortDay, type Point } from './points'
+  import { DAY, HOUR, axisTop, clock, localStart, localStep, longDay, shortDay, type Point } from './points'
 
   type Props = {
     title: string
@@ -12,6 +12,7 @@
     from: number
     step: number
     names?: string[]
+    today?: number[]
     headline: string
     note: string
     unit?: (value: number) => string
@@ -21,10 +22,9 @@
     height?: number
     local?: boolean
   }
-  const { title, kind, points, from, step, names = [], headline, note, unit = formatCount, limit, cursor, onPoint, height = 176, local = false }: Props = $props()
+  const { title, kind, points, from, step, names = [], today, headline, note, unit = formatCount, limit, cursor, onPoint, height = 176, local = false }: Props = $props()
 
   const id = $props.id()
-  const left = 40
   const top = 8
   const bottom = 24
   let width = $state(480)
@@ -50,13 +50,14 @@
   const reveal = new Tween(untrack(() => (prefersReducedMotion.current ? 1 : 0)))
   $effect(() => { void reveal.set(1, { duration: prefersReducedMotion.current ? 0 : 620, easing: cubicOut }) })
 
-  const plot = $derived({ width: Math.max(1, width - left - 6), height: height - top - bottom })
-  const x = $derived((t: number) => left + ((t - view.current.start) / (view.current.end - view.current.start)) * plot.width)
-  const y = $derived((value: number) => top + plot.height - ((value - view.current.low) / (view.current.high - view.current.low)) * plot.height)
   const grid = $derived.by(() => {
     const gap = (lifted ? spread : target.high) / 4
     return Array.from({ length: Math.round((target.high - target.low) / gap) + 1 }, (_, index) => target.low + gap * index)
   })
+  const left = $derived(Math.max(40, Math.max(...grid.map((value) => formatCount(value).length)) * 7 + 10))
+  const plot = $derived({ width: Math.max(1, width - left - 6), height: height - top - bottom })
+  const x = $derived((t: number) => left + ((t - view.current.start) / (view.current.end - view.current.start)) * plot.width)
+  const y = $derived((value: number) => top + plot.height - ((value - view.current.low) / (view.current.high - view.current.low)) * plot.height)
   const band = $derived((plot.width * step) / (view.current.end - view.current.start))
   const bar = $derived(Math.min(24, Math.max(1.5, band - Math.max(2, band * 0.24))))
   const drawn = $derived(kind === 'columns' ? points.filter((point) => point.t + step > view.current.start) : points)
@@ -68,8 +69,8 @@
     const size = sizes.find((option) => option >= step && span / option <= room) ?? sizes.at(-1)!
     const last = points.at(-1)?.t ?? target.end
     const marks: number[] = []
-    const shift = new Date(last).getTimezoneOffset() * 60_000
-    for (let t = local ? Math.floor((last - shift) / size) * size + shift : last; t >= target.start; t -= size) marks.push(t)
+    const before = (t: number) => local ? localStart(localStep(t, -size), size) : t - size
+    for (let t = local ? localStart(last, size) : last; t >= target.start; t = before(t)) marks.push(t)
     return marks.map((t) => ({ t, text: size < DAY ? clock(t) : shortDay(t, local) }))
   })
 
@@ -91,7 +92,7 @@
   const pointed = $derived.by(() => {
     if (cursor === null || !shown.length) return null
     const at = cursor
-    if (kind === 'columns') return shown.find((point) => at >= point.t && at < point.t + step) ?? null
+    if (kind === 'columns') return at < target.end ? shown.filter((point) => at >= point.t).at(-1) ?? null : null
     return shown.reduce((best, point) => (Math.abs(point.t - at) < Math.abs(best.t - at) ? point : best))
   })
   const latest = $derived(recorded.at(-1) ?? null)
@@ -99,7 +100,7 @@
   const figure = $derived(!pointed ? headline : pointed.values[0] === null ? 'No data' : unit(pointed.values[0]))
 
   function describe(point: Point): string {
-    if (step < DAY) return `${longDay(point.t, local)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(point.t + step)}` : ''}`
+    if (step < DAY) return `${longDay(point.t, local)}, ${clock(point.t)}${kind === 'columns' && step > HOUR ? ` to ${clock(localStep(point.t, step))}` : ''}`
     if (step > DAY && kind === 'columns') return `Week of ${shortDay(point.t)}${point.note ? `, ${point.note}` : ''}`
     return longDay(point.t, local)
   }
@@ -130,7 +131,7 @@
 <section class="card chart-card" aria-labelledby="{id}-title">
   <header>
     <h2 id="{id}-title">{title}</h2>
-    <button class="icon-button" type="button" aria-pressed={table} aria-label="Show {title.toLowerCase()} as a table" title={table ? 'Show the chart' : 'Show as a table'} onclick={() => (table = !table)}>
+    <button class="icon-button" type="button" aria-pressed={table} disabled={!recorded.length} aria-label="Show {title.toLowerCase()} as a table" title={table ? 'Show the chart' : 'Show as a table'} onclick={() => (table = !table)}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={table ? 'M4 19V5M4 19h16M8 15l4-5 3 3 5-6' : 'M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9'} /></svg>
     </button>
   </header>
@@ -139,15 +140,13 @@
     {#if names.length > 1}
       <ul>
         {#each names as name, index (name)}
-          {@const value = (pointed ?? latest)?.values[index]}
+          {@const value = (pointed?.values ?? today ?? latest?.values)?.[index]}
           <li><i class="key-{index + 1}"></i>{name}{#if index > 0 && value !== null && value !== undefined}<b>{unit(value)}</b>{/if}</li>
         {/each}
       </ul>
     {/if}
   </div>
-  {#if recorded.length < (kind === 'line' ? 2 : 1)}
-    <p class="blank" style:height="{height}px">{kind === 'line' ? `Starts after two ${step < DAY ? 'hours' : 'days'} of numbers` : 'Nothing recorded yet'}</p>
-  {:else if table}
+  {#if table && recorded.length}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="chart-table" style:height="{height}px" tabindex="0" role="region" aria-label="{title} table">
       <table>
@@ -157,6 +156,8 @@
         </tbody>
       </table>
     </div>
+  {:else if recorded.length < (kind === 'line' ? 2 : 1)}
+    <p class="blank" style:height="{height}px">{kind === 'line' ? `Starts after two ${step < DAY ? 'hours' : 'days'} of numbers` : 'Nothing recorded yet'}</p>
   {:else}
     <div class="plot" bind:clientWidth={width} style:height="{height}px">
       <svg {width} {height} role="slider" tabindex="0" aria-label={title} aria-valuemin="0" aria-valuemax={shown.length - 1} aria-valuenow={pointed ? shown.indexOf(pointed) : shown.length - 1} aria-valuetext="{figure}, {moment}"

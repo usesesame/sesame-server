@@ -16,7 +16,7 @@
 
   const report = $derived(live.report?.configured ? live.report : null)
   const current = $derived(live.failed ? null : report?.current ?? null)
-  const facts = $derived(report ? mailFacts(current, report.deletions) : [])
+  const facts = $derived(report ? mailFacts(current, live.failed ? null : report.deletions) : [])
   const now = $derived(report && Date.now())
   const line = $derived((pick: (hour: MailHour) => number | undefined) => hourlyPoints(report?.hours ?? [], hours, now ?? 0, pick))
   const over = (pick: (hour: MailHour) => number | undefined) => Math.max(0, ...(report?.hours ?? []).map((hour) => pick(hour) ?? 0))
@@ -47,9 +47,9 @@
       <Range options={periods} value={hours} label="Period" onPick={(id) => { hours = id }} />
     </header>
     <div class="overview-pair">
-      <Chart title="Oldest late delivery" kind="line" points={late} {from} step={HOUR} headline={shown(current?.overdueSeconds, (value) => minutes(value / 60))} note="now" unit={minutes} limit={{ value: OVERDUE_LIMIT_MINUTES, name: `Alert at ${OVERDUE_LIMIT_MINUTES} min` }} {cursor} {onPoint} local />
-      <Chart title="Most waiting to go out" kind="columns" points={waiting} {from} step={grain} headline={shown(current?.queued, formatCount)} note="now" {cursor} {onPoint} local />
-      <Chart title="Mailbox storage" kind="line" points={stored} {from} step={HOUR} headline={shown(scaled(current?.mailboxBytes, storage.size), storage.text)} note="used now" unit={storage.text} {cursor} {onPoint} local />
+      <Chart title="Longest delay" kind="line" points={late} {from} step={HOUR} headline={shown(current?.overdueSeconds, (value) => minutes(value / 60))} note={current?.overdueSeconds === undefined ? '' : 'now'} unit={minutes} limit={{ value: OVERDUE_LIMIT_MINUTES, name: `Alert at ${OVERDUE_LIMIT_MINUTES} min` }} {cursor} {onPoint} local />
+      <Chart title="Most waiting to go out" kind="columns" points={waiting} {from} step={grain} headline={shown(current?.queued, formatCount)} note={current?.queued === undefined ? '' : 'now'} {cursor} {onPoint} local />
+      <Chart title="Mailbox storage" kind="line" points={stored} {from} step={HOUR} headline={shown(scaled(current?.mailboxBytes, storage.size), storage.text)} note={current?.mailboxBytes === undefined ? '' : 'used now'} unit={storage.text} {cursor} {onPoint} local />
       <Chart title="Free disk space" kind="line" points={free} {from} step={HOUR} headline={shown(scaled(freeNow, disk.size), disk.text)} note={total === undefined ? '' : `of ${disk.text(total / disk.size)}`} unit={disk.text} limit={total === undefined ? undefined : { value: (total * DISK_ALERT_FREE_SHARE) / disk.size, name: `Alert at ${disk.text((total * DISK_ALERT_FREE_SHARE) / disk.size)}` }} {cursor} {onPoint} local />
     </div>
   </section>

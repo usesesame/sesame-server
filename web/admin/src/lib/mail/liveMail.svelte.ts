@@ -8,6 +8,7 @@ export class LiveMail {
   failed = $state(false)
   #turn = 0
   #timer: ReturnType<typeof setTimeout> | undefined
+  #expiry: ReturnType<typeof setTimeout> | undefined
 
   get known() {
     return !!this.report || this.failed
@@ -16,19 +17,29 @@ export class LiveMail {
   check = async () => {
     this.#rest()
     const turn = ++this.#turn
+    const asked = performance.now()
     const answer = await request<LiveMailReport>('/v1/admin/mail/health').catch(() => null)
     if (turn !== this.#turn) return
     this.failed = !answer
     if (answer) this.report = answer
-    const left = answer?.configured ? answer.current?.freshForMs : undefined
-    this.#timer = setTimeout(this.#again, left ? Math.min(EVERY, left + 250) : EVERY)
+    clearTimeout(this.#expiry)
+    const fresh = answer?.configured && answer.current?.freshForMs
+    const left = fresh ? asked + fresh - performance.now() : EVERY
+    if (fresh) this.#expiry = setTimeout(this.#expire, Math.max(0, left))
+    this.#timer = setTimeout(this.#again, Math.min(EVERY, Math.max(0, left) + 250))
   }
 
   stop() {
     this.#rest()
+    clearTimeout(this.#expiry)
     this.#turn++
     this.report = null
     this.failed = false
+  }
+
+  #expire = () => {
+    if (!this.report?.configured || !this.report.current) return
+    this.report = { ...this.report, current: { sampledAt: this.report.current.sampledAt, freshForMs: 0, problems: ['silent'] } }
   }
 
   #again = () => {

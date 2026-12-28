@@ -133,6 +133,17 @@ test('cancelling the confirmation leaves Mail test registration as it was, witho
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('Escape on a change that waits to be confirmed sends nothing', async () => {
+  const server = serve({})
+  await onAccount(() => press('Delete account'))
+  const action = within(await screen.findByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Delete permanently' })
+  action.focus()
+  for (const type of ['keyDown', 'keyUp'] as const) await fireEvent[type](action, { key: 'Escape' })
+  await settled()
+  expect(server.changes()).toEqual([])
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 test('Escape cancels the confirmation, but not while it is being checked', async () => {
   const server = serve({})
   await onAccount(() => press('Grant beta'))

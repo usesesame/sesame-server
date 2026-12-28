@@ -8,7 +8,7 @@ const every = (step: number, values: (number | null)[]): Point[] => values.map((
 const weeks = every(WEEK, [4, 8, 0, 12])
 const hours = every(HOUR, [0, 5, null, 10, 20])
 
-function draw(props: { kind: 'line' | 'columns'; points: Point[]; from: number; step: number; cursor?: number | null; names?: string[]; limit?: { value: number; name: string }; local?: boolean }) {
+function draw(props: { kind: 'line' | 'columns'; points: Point[]; from: number; step: number; cursor?: number | null; names?: string[]; today?: number[]; limit?: { value: number; name: string }; local?: boolean }) {
   const onPoint = vi.fn()
   const chart = render(Chart, { title: 'Fictional', headline: '9', note: 'now', cursor: null, onPoint, ...props })
   const texts = (selector: string) => [...chart.container.querySelectorAll(selector)].map((item) => item.textContent)
@@ -60,6 +60,39 @@ test('a few days are marked with dates, never with hours', () => {
   expect(draw({ kind: 'line', points: every(DAY, [1, 2, 3]), from: monday, step: DAY }).texts('.tick')).toEqual(['Nov 4', 'Nov 3', 'Nov 2'])
   cleanup()
   expect(draw({ kind: 'line', points: every(HOUR, Array(13).fill(3)), from: monday, step: HOUR, local: true }).texts('.tick')).toEqual(['12:00 PM', '09:00 AM', '06:00 AM', '03:00 AM', '12:00 AM'])
+})
+
+test('the labels of large numbers fit beside the chart', () => {
+  for (const [values, edge] of [[[3, 4], 40], [[90, 500], 40], [[90, 990], 45], [[12_000, 12_240], 52], [[5, 12_240], 52], [[5, 1_224_000], 73]] as const) {
+    const { texts, read } = draw({ kind: 'line', points: every(DAY, [...values]), from: monday, step: DAY })
+    expect(new Set(read('x1', '.grid line'))).toEqual(new Set([String(edge)]))
+    expect(Number(read('x', '.grid text')[0])).toBeGreaterThanOrEqual(7 * Math.max(...texts('.grid text').map((text) => text!.length)))
+    expect(read('d', 'path.line')[0]).toMatch(new RegExp(`^M${edge}\\.00 .* ?L540\\.00`))
+    cleanup()
+  }
+})
+
+test('the names beside a chart read the current totals until a day is pointed at', () => {
+  const props = { kind: 'line', points: [{ t: monday, values: [8, 7] }, { t: monday + DAY, values: [10, 9] }], from: monday, step: DAY, names: ['All', 'Verified'], today: [8, 6] } as const
+  const names = (cursor: number | null) => { const { texts } = draw({ ...props, points: [...props.points].map((item) => ({ ...item, values: [...item.values] })), names: [...props.names], today: [...props.today], cursor }); const found = texts('.readout li'); cleanup(); return found }
+  expect(names(null)).toEqual(['All', 'Verified6'])
+  expect(names(monday + DAY)).toEqual(['All', 'Verified9'])
+  expect(names(monday)).toEqual(['All', 'Verified7'])
+})
+
+test('local days and hours keep their names across a clock change', () => {
+  vi.stubEnv('TZ', 'Europe/Vilnius')
+  const days = ['2026-10-23T21:00:00Z', '2026-10-24T21:00:00Z', '2026-10-25T22:00:00Z', '2026-10-26T22:00:00Z'].map((time, index) => ({ t: Date.parse(time), values: [index + 1] }))
+  const daily = (cursor: number | null) => draw({ kind: 'columns', points: days, from: days[0].t, step: DAY, local: true, cursor })
+  expect(daily(null).texts('.tick')).toEqual(['Oct 27', 'Oct 26', 'Oct 25', 'Oct 24'])
+  cleanup()
+  expect(daily(days[2].t - 1).readout()).toBe('2Sun, Oct 25')
+  cleanup()
+  const quarter = [{ t: Date.parse('2026-10-24T21:00:00Z'), values: [5] }, { t: Date.parse('2026-10-25T04:00:00Z'), values: [6] }]
+  expect(draw({ kind: 'columns', points: quarter, from: quarter[0].t, step: 6 * HOUR, local: true, cursor: quarter[0].t }).readout()).toBe('5Sun, Oct 25, 12:00 AM to 06:00 AM')
+  cleanup()
+  const hourly = Array.from({ length: 13 }, (_, index) => ({ t: Date.parse('2026-10-24T21:00:00Z') + index * HOUR, values: [3] }))
+  expect(draw({ kind: 'line', points: hourly, from: hourly[0].t, step: HOUR, local: true }).texts('.tick')).toEqual(['09:00 AM', '06:00 AM', '03:00 AM', '12:00 AM'])
 })
 
 test('the marked point says when it was, and the end of a week belongs to the next one', () => {
@@ -143,7 +176,7 @@ test('the table lists the newest first, with one column for each name', async ()
   expect(screen.queryByRole('table')).toBeNull()
 })
 
-test('a line needs two numbers and columns need one', () => {
+test('a line needs two numbers, columns and tables need one', async () => {
   for (const [kind, step, values, words] of [
     ['line', DAY, [3, null], 'Starts after two days of numbers'], ['line', HOUR, [3, null], 'Starts after two hours of numbers'], ['line', DAY, [3, 4], null],
     ['columns', DAY, [null, null], 'Nothing recorded yet'], ['columns', DAY, [3, null], null],
@@ -151,6 +184,14 @@ test('a line needs two numbers and columns need one', () => {
     draw({ kind, points: every(step, [...values]), from: monday, step })
     expect(!!screen.queryByRole('slider')).toBe(!words)
     if (words) expect(screen.getByText(words)).toBeTruthy()
+    const toggle = screen.getByRole<HTMLButtonElement>('button', { name: 'Show fictional as a table' })
+    const recorded = values.filter((value) => value !== null).length
+    expect(toggle.disabled).toBe(!recorded)
+    if (recorded) {
+      await fireEvent.click(toggle)
+      expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(3)
+      expect(screen.queryByText(words ?? 'Nothing recorded yet')).toBeNull()
+    }
     cleanup()
   }
 })

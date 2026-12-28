@@ -73,8 +73,13 @@ export function watchMail(report: MailHealth, tick: (time: number) => void, refr
   tick(now)
   const deadline = report.expiresAt ?? 0
   const expiry = deadline > now ? window.setTimeout(() => tick(deadline), Math.ceil(deadline - now)) : undefined
-  const timer = window.setTimeout(() => { void refresh?.() }, 30000)
+  const again = () => {
+    if (document.hidden) document.addEventListener('visibilitychange', again, { once: true })
+    else void refresh?.()
+  }
+  const timer = window.setTimeout(again, 30000)
   return () => {
+    document.removeEventListener('visibilitychange', again)
     window.clearTimeout(expiry)
     window.clearTimeout(timer)
   }

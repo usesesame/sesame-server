@@ -7,7 +7,18 @@ export const DAY = 24 * HOUR
 export const WEEK = 7 * DAY
 
 export const dayTime = (day: string) => Date.parse(`${day}T00:00:00Z`)
-export const weekStart = (t: number) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY
+export const weekStart = (t: number) => Math.floor(t / DAY) * DAY - ((new Date(t).getUTCDay() + 6) % 7) * DAY
+
+export function localStart(t: number, size: number): number {
+  const hours = size / HOUR
+  const day = new Date(t)
+  return day.setHours(size < DAY ? Math.floor(day.getHours() / hours) * hours : 0, 0, 0, 0)
+}
+
+export function localStep(t: number, size: number): number {
+  const day = new Date(t)
+  return Math.abs(size) < DAY ? day.setHours(day.getHours() + size / HOUR) : day.setDate(day.getDate() + size / DAY)
+}
 
 export function dailyPoints(days: DailyTotals[], pick: (day: DailyTotals) => (number | undefined)[]): Point[] {
   const recorded = new Map(days.map((day) => [dayTime(day.day), pick(day).map((value) => value ?? null)]))
@@ -49,8 +60,10 @@ export function sumBetween(points: Point[], start: number, end: number): number 
   return inside.reduce((sum, point) => sum + point.values[0]!, 0)
 }
 
-export function recordedSum(points: Point[], start: number): number {
-  return points.reduce((sum, point) => (point.t >= start ? sum + (point.values[0] ?? 0) : sum), 0)
+export function recordedSum(points: Point[], start: number): { sum: number | null; missing: number } {
+  const inside = points.filter((point) => point.t >= start)
+  const values = inside.flatMap((point) => point.values[0] ?? [])
+  return { sum: values.length ? values.reduce((sum, value) => sum + value, 0) : null, missing: inside.length - values.length }
 }
 
 const zone = (local: boolean) => ({ timeZone: local ? undefined : 'UTC' })

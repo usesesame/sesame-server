@@ -40,7 +40,7 @@ export function services(snapshot: OperationalSnapshot, now: number, downloads: 
   const email = accountEmail(snapshot, now)
   const maintenance = snapshot.maintenance
   const rows: Service[] = [
-    worst('Website and API', [['API', snapshot.api.status], ['Database', snapshot.database.status], ['Schema', snapshot.schema.status]]),
+    worst('API and database', [['API', snapshot.api.status], ['Database', snapshot.database.status], ['Schema', snapshot.schema.status]]),
     { name: 'Account email', level: level(email.status), text: emailText(email) },
     ...(downloads ? [worst('Downloads', [['Release checks', snapshot.releasePipeline.status], ['Delivery', snapshot.artifactDelivery.status]])] : []),
     { name: 'Maintenance', level: level(maintenance.status), text: maintenance.status === 'ready' ? maintenanceAge(maintenance.lastRunAt) : sentenceCase(maintenance.status) },

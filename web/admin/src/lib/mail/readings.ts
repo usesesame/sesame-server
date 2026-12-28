@@ -1,4 +1,4 @@
-import { HOUR, type Point } from '../charts/points'
+import { HOUR, localStart, type Point } from '../charts/points'
 import { date } from '../format'
 import { formatCount } from '../labels'
 import type { LiveMailReport, MailHour, MailProblem, MailReading } from '../types'
@@ -29,12 +29,12 @@ function daysLeft(days: number) {
   return `${formatCount(days)} ${days === 1 ? 'day' : 'days'} left`
 }
 
-const freeShare = (current: MailReading) => current.diskTotalBytes && current.diskUsedBytes !== undefined ? 1 - current.diskUsedBytes / current.diskTotalBytes : undefined
+const percentFree = ({ diskTotalBytes: total, diskUsedBytes: used }: MailReading) => total && used !== undefined ? Math.floor(((total - used) * 100) / total) : undefined
 
 const PROBLEMS: Record<MailProblem, (current: MailReading) => News> = {
   silent: (current) => ({ level: 'bad', text: `No numbers since ${since(current.sampledAt)}` }),
-  overdue: (current) => ({ level: 'bad', text: `Oldest delivery is ${duration(current.overdueSeconds ?? 0)} late` }),
-  disk: (current) => ({ level: 'bad', text: `Disk has ${Math.floor((freeShare(current) ?? 0) * 100)}% free` }),
+  overdue: (current) => ({ level: 'bad', text: `Deliveries are up to ${duration(current.overdueSeconds ?? 0)} late` }),
+  disk: (current) => ({ level: 'bad', text: `Disk has ${percentFree(current) ?? 0}% free` }),
   backup: (current) => ({ level: 'warn', text: `Last backup was ${duration(current.backupAgeSeconds ?? 0)} ago` }),
   certificate: (current) => ({ level: 'warn', text: `Certificate: ${daysLeft(current.certificateDaysLeft ?? 0).toLowerCase()}` }),
   incomplete: () => ({ level: 'warn', text: 'Some numbers are missing' }),
@@ -51,18 +51,18 @@ export function liveMailNews({ report, failed }: { report: LiveMailReport | null
   return known.length ? known : [{ level: 'warn', text: 'Needs a look' }]
 }
 
-export function mailFacts(current: MailReading | null, deletions: { waiting: number; oldestAgeSeconds?: number }): Fact[] {
+export function mailFacts(current: MailReading | null, deletions: { waiting: number; oldestAgeSeconds?: number } | null): Fact[] {
   const has = (problem: MailProblem, level: News['level']) => current?.problems.includes(problem) ? level : 'ok'
   const fact = (name: string, value: number | undefined, text: (value: number) => string, level: News['level'] = 'ok'): Fact =>
     ({ name, value: value === undefined ? 'No data' : text(value), level })
   const ago = (seconds: number) => seconds < 60 ? 'Just now' : `${duration(seconds)} ago`
   return [
-    fact('Oldest late delivery', current?.overdueSeconds, (seconds) => seconds ? duration(seconds) : 'None', has('overdue', 'bad')),
-    fact('Disk free', current ? freeShare(current) : undefined, (share) => `${Math.floor(share * 100)}%`, has('disk', 'bad')),
+    fact('Longest delay', current?.overdueSeconds, (seconds) => seconds ? duration(seconds) : 'None', has('overdue', 'bad')),
+    fact('Disk free', current ? percentFree(current) : undefined, (percent) => `${percent}%`, has('disk', 'bad')),
     fact('Last backup', current?.backupAgeSeconds, ago, has('backup', 'warn')),
     fact('Off-site backup', current?.offsiteBackupAgeSeconds, ago),
     fact('Certificate', current?.certificateDaysLeft, daysLeft, has('certificate', 'warn')),
-    { ...fact('Mailboxes to erase', deletions.waiting, formatCount), note: deletions.oldestAgeSeconds === undefined ? undefined : `oldest ${duration(deletions.oldestAgeSeconds)}` },
+    { ...fact('Mailboxes to erase', deletions?.waiting, formatCount), note: deletions?.oldestAgeSeconds === undefined ? undefined : `oldest ${duration(deletions.oldestAgeSeconds)}` },
   ]
 }
 
@@ -76,10 +76,10 @@ export function hourlyPoints(hours: MailHour[], count: number, now: number, pick
 }
 
 export function peaks(points: Point[], size: number): Point[] {
-  const shift = new Date(points.at(-1)?.t ?? 0).getTimezoneOffset() * 60_000
+  if (size === HOUR) return points
   const buckets = new Map<number, number | null>()
   for (const { t, values: [value] } of points) {
-    const start = Math.floor((t - shift) / size) * size + shift
+    const start = localStart(t, size)
     const most = buckets.get(start) ?? null
     buckets.set(start, value === null || most === null ? value ?? most : Math.max(value, most))
   }

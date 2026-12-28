@@ -25,7 +25,7 @@ function service(name: string) {
   return within(screen.getByRole('region', { name: 'Health' })).getByText(name).nextElementSibling?.textContent?.trim()
 }
 
-const healthLoaded = () => screen.findByText('Website and API')
+const healthLoaded = () => screen.findByText('API and database')
 
 function admin() {
   return { id: 'ops', email: 'ops@example.invalid', role: 'ops', mfaVerified: true, suspended: false, createdAt: '', permissions: ['system:read'] }
@@ -86,7 +86,7 @@ test('keeps health and queue failures independent and never requests mail config
   expect(screen.getByRole('button', { name: '0 open tickets' })).toBeTruthy()
   failed = false
   await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-  expect(await screen.findByRole('button', { name: /^Website and API ?Database unavailable$/ })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: /^API and database ?Database unavailable$/ })).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Maintenance ?Not run$/ })).toBeTruthy()
   expect(screen.queryByText('Nothing needs you')).toBeNull()
   expect(api.request).not.toHaveBeenCalledWith('/v1/admin/system/config')

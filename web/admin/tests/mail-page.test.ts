@@ -2,10 +2,10 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
 import { DAY, HOUR } from '../src/lib/charts/points'
-import { byteScale, duration, hourlyPoints, peaks } from '../src/lib/mail/readings'
+import { byteScale, duration, hourlyPoints, mailFacts, peaks } from '../src/lib/mail/readings'
 import type { LiveMailReport, MailHour, MailReading, Role } from '../src/lib/types'
 import { deferred } from './deferred'
-import { FakeAdminServer, openSection, press, refusal } from './fakeAdminServer'
+import { FakeAdminServer, health, openSection, press, refusal, signOutAndIn } from './fakeAdminServer'
 
 const ROUTE = 'GET /v1/admin/mail/health'
 const PATH = '/v1/admin/mail/health'
@@ -46,7 +46,7 @@ test('shows how live Mail does right now', async () => {
   start(() => answer({}))
   await openMail()
   expect(status()).toEqual(['Working'])
-  expect(fact('Oldest late delivery')).toBe('None')
+  expect(fact('Longest delay')).toBe('None')
   expect(fact('Disk free')).toBe('61%')
   expect(fact('Last backup')).toBe('3 h ago')
   expect(fact('Off-site backup')).toBe('9 h ago')
@@ -56,17 +56,17 @@ test('shows how live Mail does right now', async () => {
 
 test('names every problem, the worst first, and the overview leads to it', async () => {
   start(() => answer({ problems: ['backup', 'overdue'], overdueSeconds: 7560, backupAgeSeconds: 28 * 3600 }))
-  const need = await screen.findByRole('button', { name: /^Mail\s*Oldest delivery is 2 h 6 min late/ })
+  const need = await screen.findByRole('button', { name: /^Mail\s*Deliveries are up to 2 h 6 min late/ })
   await act(() => need.click())
   await screen.findByRole('heading', { name: 'Activity' })
-  expect(status()).toEqual(['Oldest delivery is 2 h 6 min late', 'Last backup was 28 h ago'])
+  expect(status()).toEqual(['Deliveries are up to 2 h 6 min late', 'Last backup was 28 h ago'])
 })
 
 test('a number that was not measured is never shown as zero or fine', async () => {
   start(() => ({ configured: true, current: { sampledAt: healthy.sampledAt, freshForMs: 80_000, problems: ['incomplete'], queued: 0 }, deletions: { waiting: 0 }, hours: [] }))
   await openMail()
   expect(status()).toEqual(['Some numbers are missing'])
-  for (const name of ['Oldest late delivery', 'Disk free', 'Last backup', 'Off-site backup', 'Certificate']) expect(fact(name)).toBe('No data')
+  for (const name of ['Longest delay', 'Disk free', 'Last backup', 'Off-site backup', 'Certificate']) expect(fact(name)).toBe('No data')
   expect(fact('Mailboxes to erase')).toBe('0')
 })
 
@@ -120,7 +120,7 @@ test('a refresh that fails takes the current numbers away and keeps the graphs',
   up = false
   await act(() => vi.advanceTimersByTimeAsync(30_000))
   expect(status()).toEqual(['Could not be checked'])
-  expect(fact('Oldest late delivery')).toBe('No data')
+  for (const name of ['Longest delay', 'Mailboxes to erase']) expect(fact(name)).toBe('No data')
   expect(screen.getByRole('slider', { name: 'Mailbox storage' })).toBeTruthy()
 })
 
@@ -141,6 +141,113 @@ test('checks again every 30 seconds, sooner when a reading runs out, and stops a
   server.forget()
   await act(() => vi.advanceTimersByTimeAsync(120_000))
   expect(reads(server)).toBe(0)
+})
+
+test.each(['Overview', 'Mail'])('a reading that runs out during the next check is no longer current on %s', async (page) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const next = deferred()
+  let reply: unknown = answer({ freshForMs: 40_000 })
+  const server = start(() => reply)
+  const says = () => page === 'Mail' ? status() : [within(screen.getByRole('region', { name: 'Health' })).queryByText('Mail')?.nextElementSibling?.textContent?.trim()]
+  await openSection(page)
+  await waitFor(() => expect(says()).toEqual(['Working']))
+  server.forget()
+  reply = next.promise
+  await act(() => vi.advanceTimersByTimeAsync(38_000))
+  expect(reads(server)).toBe(1)
+  expect(says()).toEqual(['Working'])
+  await act(() => vi.advanceTimersByTimeAsync(3_000))
+  expect(says()).toEqual([expect.stringMatching(/^No numbers since /)])
+  if (page === 'Mail') for (const name of ['Disk free', 'Last backup', 'Longest delay']) expect(fact(name)).toBe('No data')
+  await act(() => next.resolve(answer({})))
+  await waitFor(() => expect(says()).toEqual(['Working']))
+})
+
+test('a page that stays open keeps the newest reading and never calls it old', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start(() => answer({ freshForMs: 80_000 }))
+  await openMail()
+  server.forget()
+  for (let step = 0; step < 24; step++) {
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    expect(status()).toEqual(['Working'])
+  }
+  expect(reads(server)).toBeGreaterThanOrEqual(7)
+})
+
+test('the time an answer took counts against how long its reading is current', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const slow = deferred()
+  start(() => slow.promise)
+  await openSection('Mail')
+  await act(() => vi.advanceTimersByTimeAsync(10_000))
+  await act(() => slow.resolve(answer({ freshForMs: 12_000 })))
+  await waitFor(() => expect(status()).toEqual(['Working']))
+  await act(() => vi.advanceTimersByTimeAsync(2_100))
+  expect(status()).toEqual([expect.stringMatching(/^No numbers since /)])
+})
+
+test('signing out stops the checks, also for an answer that is still under way', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const late = deferred()
+  const server = start(() => late.promise)
+  await openSection('Mail')
+  await waitFor(() => expect(reads(server)).toBeGreaterThan(0))
+  await signOutAndIn()
+  server.forget()
+  await act(() => late.resolve(answer({})))
+  await act(() => vi.advanceTimersByTimeAsync(61_000))
+  expect(reads(server)).toBe(0)
+  expect(screen.queryByText('Mail')).toBeNull()
+})
+
+test.each(['Overview', 'System'])('a hidden %s asks for nothing until it is seen again', async (page) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start(() => answer({}))
+  const paths = ['/v1/admin/system/health', ...(page === 'Overview' ? [PATH] : [])]
+  server.routes[`GET ${paths[0]}`] = () => ({ ...health, mail: { status: 'ready', sampledAt: new Date().toISOString(), freshForMs: 60_000, checks: {} } })
+  const asked = () => paths.map((path) => server.sent('GET', path).length)
+  await openSection(page)
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  server.forget()
+  await act(() => vi.advanceTimersByTimeAsync(31_000))
+  expect(asked()).toEqual(paths.map(() => 1))
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  server.forget()
+  await act(() => vi.advanceTimersByTimeAsync(300_000))
+  expect(asked()).toEqual(paths.map(() => 0))
+  hidden.mockReturnValue(false)
+  await act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(asked()).toEqual(paths.map(() => 1))
+  hidden.mockReturnValue(true)
+  await act(() => vi.advanceTimersByTimeAsync(61_000))
+  await openSection('Audit log')
+  await waitFor(() => expect(server.reads()).toContain('/v1/admin/audit?size=100'))
+  server.forget()
+  hidden.mockReturnValue(false)
+  await act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await act(() => vi.advanceTimersByTimeAsync(61_000))
+  expect(server.reads()).toEqual([])
+})
+
+test('each period shows its own number of hours', async () => {
+  start(() => answer({}))
+  await openMail()
+  const last = (name: string) => Number(screen.getByRole('slider', { name }).getAttribute('aria-valuemax'))
+  for (const [name, hours, columns] of [['7 days', 168, 28], ['30 days', 720, 30], ['24 hours', 24, 24]] as const) {
+    await press(name)
+    for (const title of ['Longest delay', 'Mailbox storage', 'Free disk space']) expect(last(title) + 1).toBe(hours)
+    expect(last('Most waiting to go out') + 1 - columns).toBeGreaterThanOrEqual(0)
+    expect(last('Most waiting to go out') + 1 - columns).toBeLessThanOrEqual(1)
+  }
+})
+
+test('free disk space is counted exactly', () => {
+  const free = (diskUsedBytes: number, diskTotalBytes: number) => mailFacts({ ...healthy, diskUsedBytes, diskTotalBytes }, null).find((item) => item.name === 'Disk free')?.value
+  for (let percent = 0; percent <= 100; percent++) expect(free((100 - percent) * 8e8, 80e9)).toBe(`${percent}%`)
+  expect(free(80e9 * 0.85 + 1, 80e9)).toBe('14%')
+  expect(free(80e9 - 1, 80e9)).toBe('0%')
 })
 
 test('a hidden tab waits and checks once when it is seen again', async () => {
@@ -189,6 +296,20 @@ test('daily peaks follow the local day and keep days without readings empty', ()
   expect(peaks([at('2026-12-26T21:00:00Z', 9), at('2026-12-26T22:00:00Z', null), at('2026-12-27T21:00:00Z', null), at('2026-12-27T22:00:00Z', 2), at('2026-12-28T01:00:00Z', 6), at('2026-12-28T02:00:00Z', null)], DAY)).toEqual([
     at('2026-12-25T22:00:00Z', 9), at('2026-12-26T22:00:00Z', null), at('2026-12-27T22:00:00Z', 6),
   ])
+})
+
+test('daily and quarterly peaks follow local time across both clock changes', () => {
+  vi.stubEnv('TZ', 'Europe/Vilnius')
+  const starts = (first: string, hours: number, size: number) => peaks(Array.from({ length: hours }, (_, index) => ({ t: Date.parse(first) + index * HOUR, values: [index] })), size).map(({ t, values }) => [new Date(t).toISOString().slice(0, 16), values[0]])
+  expect(starts('2026-10-23T21:00:00Z', 73, DAY)).toEqual([['2026-10-23T21:00', 23], ['2026-10-24T21:00', 48], ['2026-10-25T22:00', 72]])
+  expect(starts('2026-03-27T22:00:00Z', 71, DAY)).toEqual([['2026-03-27T22:00', 23], ['2026-03-28T22:00', 46], ['2026-03-29T21:00', 70]])
+  expect(starts('2026-10-24T21:00:00Z', 13, 6 * HOUR)).toEqual([['2026-10-24T21:00', 6], ['2026-10-25T04:00', 12]])
+})
+
+test('hours stay as they are where the clock is half an hour off', () => {
+  vi.stubEnv('TZ', 'Asia/Kolkata')
+  const points = [{ t: Date.parse('2026-12-28T12:00:00Z'), values: [4] }]
+  expect(peaks(points, HOUR)).toEqual(points)
 })
 
 test('times and sizes read naturally', () => {

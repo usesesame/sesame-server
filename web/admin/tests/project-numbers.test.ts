@@ -52,7 +52,7 @@ const everyDay = (first: string, count: number, overrides: (index: number) => Pa
 test('weeks start on Monday in UTC and add up new accounts', () => {
   expect(weekStart(dayTime('2026-12-06'))).toBe(dayTime('2026-11-30'))
   expect(weekStart(dayTime('2026-11-30'))).toBe(dayTime('2026-11-30'))
-  const weeks = weeklySums(joined(everyDay('2026-11-23', 9, (index) => ({ newAccounts: index }))), dayTime('2026-12-02'))
+  const weeks = weeklySums(joined(everyDay('2026-11-23', 9, (index) => ({ newAccounts: index }))), Date.parse('2026-12-02T12:30:00Z'))
   expect(weeks).toEqual([
     { t: dayTime('2026-11-23'), values: [21] },
     { t: dayTime('2026-11-30'), values: [15], note: 'so far' },
@@ -143,6 +143,34 @@ test('each chart says how much changed since the period began', async () => {
   expect(screen.getByRole('region', { name: 'New accounts' }).querySelector('[role=slider]')?.getAttribute('aria-valuemax')).toBe('24')
 })
 
+test('days that are missing or were never recorded are not counted as nothing', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
+  const said = (name: string) => [...screen.getByRole('region', { name }).querySelectorAll('.readout strong, .readout > span')].map((item) => item.textContent)
+  const show = async (days: DailyTotals[]) => {
+    cleanup()
+    mockApp(numbers(days))
+    render(App)
+    await chart('Growth')
+  }
+  await show([])
+  expect([said('Accounts'), said('New accounts')]).toEqual([['12', ''], ['No data', '']])
+  expect(document.body.textContent).not.toMatch(/Jan 1|1970/)
+  const days = everyDay('2026-07-06', 174)
+  await show(days.filter((item) => item.day !== '2026-11-05'))
+  expect([said('New accounts'), said('New tickets')]).toEqual([['82', 'in 12 weeks, 1 day missing'], ['0', 'in 12 weeks, 1 day missing']])
+  await show(days.filter((item) => !['2026-10-05', '2026-10-06'].includes(item.day)))
+  expect([said('Accounts'), said('New accounts')]).toEqual([['12', '+2 since Oct 7'], ['81', 'in 12 weeks, 2 days missing']])
+})
+
+test('the names beside the charts read the same totals as the headlines', async () => {
+  mockApp(numbers(everyDay('2026-12-01', 5), { accounts: 8, verifiedAccounts: 7, desktopsLinked: 21, syncLicences: 13 }))
+  render(App)
+  await chart('Growth')
+  const names = (name: string) => [...screen.getByRole('region', { name }).querySelectorAll('.readout li')].map((item) => item.textContent)
+  expect([names('Accounts'), names('Desktops'), names('Sync')]).toEqual([['All', 'Verified7'], ['Used in 7 days', 'Linked21'], ['Vaults', 'Accounts with Sync13']])
+})
+
 test('without an earlier period there is nothing to compare with', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-12-27T12:00:00Z'))
@@ -200,4 +228,3 @@ test('an admin whose role cannot read users sees no project section and no error
   expect(screen.queryByRole('region', { name: 'Growth' })).toBeNull()
   expect(screen.queryByText(/could not be loaded/)).toBeNull()
 })
-
