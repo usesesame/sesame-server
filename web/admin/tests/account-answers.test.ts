@@ -1,0 +1,386 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import App from '../src/App.svelte'
+import type { Sending, User } from '../src/lib/types'
+import { choose, pick } from './choices'
+import { FakeAdminServer, account, lookUp, openSection, press, refusal } from './fakeAdminServer'
+
+const MIRA = '/v1/admin/users/mira'
+const DONE = 'User account updated and the action was audited.'
+const NOT_REFRESHED = `${DONE} Its status could not be loaded again. Open it to see how it is now.`
+const CLOSED = `${DONE} The account could not be loaded again, so it was closed. Open it to see how it is now.`
+const INCOMPLETE = 'The server sent an incomplete answer. Try again.'
+
+const usual = { hour: 30, day: 150 }
+const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
+const withLimit = (hour: number): User => {
+  const sending: Sending = { usual, limit: { hour, day: 600 }, sent: { hour: 12, day: 64 }, endsAt: later(5) }
+  return account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled: true, sending } })
+}
+const suspended = () => account('mira', { suspendedAt: later(0), suspendedReason: 'abuse' })
+const down = () => refusal(503, 'x', 'Down')
+
+let server: FakeAdminServer
+
+beforeEach(() => {
+  server = new FakeAdminServer('super')
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+function hold(path: string, times = 1) {
+  const [method, address] = path.split(' ')
+  const waiting: ((value: unknown) => void)[] = []
+  const answers = Array.from({ length: times }, () => new Promise((resolve) => waiting.push(resolve)))
+  let next = 0
+  server.routes[`${method} ${address}`] = () => answers[next++]
+  return waiting.map((release) => async (value: unknown) => {
+    release(value)
+    await act(() => new Promise((resolve) => setTimeout(resolve)))
+  })
+}
+
+const line = (name: string) => screen.getByRole('row', { name: new RegExp(`^${name}`) })
+const status = (name: string) => within(line(name)).getAllByRole('cell').at(-1)?.textContent
+const details = (name: string) => screen.queryByText(`Laptop of ${name}`)
+const click = (name: string) => fireEvent.click(line(name))
+
+async function open(user: User) {
+  render(App)
+  server.accounts = [user, account('jonas')]
+  await lookUp('both')
+  await screen.findByRole('row', { name: /^mira/ })
+  await click('mira')
+  await screen.findByText('Laptop of mira')
+}
+
+async function sendUsualLimit() {
+  await press('Use usual limit')
+  await userEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Use usual limit' }))
+  await onItsWay('DELETE', `${MIRA}/mail-limit`)
+}
+
+async function sendSuspend() {
+  await press('Suspend')
+  await choose('Reason', 'Abuse of the service')
+  await press('Suspend account')
+  await onItsWay('POST', `${MIRA}/suspend`)
+}
+
+const onItsWay = (method: string, path: string) => waitFor(() => expect(server.sent(method, path)).toHaveLength(1))
+
+async function sendDeletion() {
+  await press('Delete account')
+  await press('Delete permanently')
+  await onItsWay('DELETE', MIRA)
+}
+
+const WRONG: [string, () => unknown][] = [['no account', () => ({})], ['another account', () => ({ user: account('jonas') })]]
+
+test.each(WRONG)('an answer with %s after a change closes the account and keeps the list', async (_, wrong) => {
+  await open(withLimit(100))
+  server.routes[`GET ${MIRA}`] = wrong
+  await sendUsualLimit()
+  await screen.findByText(CLOSED)
+  expect([details('mira'), details('jonas')]).toEqual([null, null])
+  expect([status('mira'), status('jonas')]).toEqual(['Not refreshed', 'Active'])
+  server.routes[`GET ${MIRA}`] = () => ({ user: suspended() })
+  await click('mira')
+  await screen.findByText('Laptop of mira')
+  expect(status('mira')).toBe('Suspended')
+})
+
+test.each(WRONG)('an answer with %s to a click says so and opens nothing', async (_, wrong) => {
+  await open(withLimit(100))
+  await press('Close details')
+  server.routes[`GET ${MIRA}`] = wrong
+  await click('mira')
+  await screen.findByText(INCOMPLETE)
+  expect([details('mira'), details('jonas')]).toEqual([null, null])
+  expect(line('mira')).toBeTruthy()
+})
+
+test.each([['no list', {}], ['an empty person', { users: [null] }]])('a search answered with %s says so', async (_, answer) => {
+  render(App)
+  server.routes['GET /v1/admin/users'] = () => answer
+  await lookUp('both')
+  await screen.findByText(INCOMPLETE)
+})
+
+const ORDERS: [string, (first: Release, second: Release) => Promise<void>][] = [
+  ['the click is answered first', async (before, after) => { await before({ user: withLimit(100) }); await after({ user: withLimit(30) }) }],
+  ['the click is answered last', async (before, after) => { await after({ user: withLimit(30) }); await before({ user: withLimit(100) }) }],
+]
+type Release = (value: unknown) => Promise<void>
+
+test.each(ORDERS)('an account closed and opened again during its change shows what the change did when %s', async (_, answer) => {
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  await press('Close details')
+  const [before, after] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await change({})
+  await screen.findByText(DONE)
+  await answer(before, after)
+  expect(screen.getByText(/^Sent to 12 of 30/)).toBeTruthy()
+})
+
+test.each(['before', 'after'])('an account opened again %s its change was saved closes when it cannot be read', async (when) => {
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  await press('Close details')
+  if (when === 'before') {
+    await click('mira')
+    await screen.findByText('Laptop of mira')
+  }
+  const reads = hold(`GET ${MIRA}`, 2)
+  await change({})
+  if (when === 'after') await click('mira')
+  await reads[0](down())
+  await reads[1](down())
+  await screen.findByText(when === 'before' ? CLOSED : NOT_REFRESHED)
+  expect(details('mira')).toBeNull()
+  expect(status('mira')).toBe('Not refreshed')
+})
+
+test('a slow failure does not close an account that a newer click has shown', async () => {
+  await open(withLimit(100))
+  const [refresh, clicked] = hold(`GET ${MIRA}`, 2)
+  await sendUsualLimit()
+  await screen.findByText(DONE)
+  await click('mira')
+  await clicked({ user: withLimit(30) })
+  await refresh(down())
+  expect(screen.getByText(/^Sent to 12 of 30/)).toBeTruthy()
+  expect(screen.getByText(DONE)).toBeTruthy()
+  expect(status('mira')).toBe('Active')
+})
+
+test('buttons stay locked until the newest answer about a change has arrived', async () => {
+  await open(withLimit(100))
+  const [refresh, clicked] = hold(`GET ${MIRA}`, 2)
+  await sendUsualLimit()
+  await screen.findByText(DONE)
+  await click('mira')
+  await refresh(down())
+  expect((screen.getByRole('button', { name: 'Use usual limit' }) as HTMLButtonElement).disabled).toBe(true)
+  await clicked(down())
+  await screen.findByText(CLOSED)
+  expect(details('mira')).toBeNull()
+})
+
+test('an older failed click does not remove the news that a change was saved', async () => {
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  const [clicked, refresh] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await change({})
+  await screen.findByText(DONE)
+  await clicked(down())
+  expect(screen.getByText(DONE)).toBeTruthy()
+  await refresh({ user: withLimit(30) })
+  expect(screen.getByText(DONE)).toBeTruthy()
+})
+
+test('an older answer does not open an account that a newer one could not', async () => {
+  await open(withLimit(100))
+  await press('Close details')
+  const [first, second] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await click('mira')
+  await second(refusal(404, 'x', 'No such account.'))
+  await screen.findByText('No such account.')
+  await first({ user: withLimit(100) })
+  expect(details('mira')).toBeNull()
+})
+
+test.each(['open', 'opening'])('a deleted account that is %s again closes', async (state) => {
+  await open(withLimit(100))
+  const [gone] = hold(`DELETE ${MIRA}`)
+  await sendDeletion()
+  await press('Close details')
+  const [read] = state === 'opening' ? hold(`GET ${MIRA}`) : [null]
+  await click('mira')
+  if (!read) await screen.findByText('Laptop of mira')
+  await gone({})
+  await screen.findByText('User account deleted.')
+  await read?.({ user: withLimit(100) })
+  expect(details('mira')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete account' })).toBeNull()
+  expect(screen.queryByRole('row', { name: /^mira/ })).toBeNull()
+  expect(screen.getByText('User account deleted.')).toBeTruthy()
+})
+
+test('a failed answer about a deleted account does not hide that it was deleted', async () => {
+  await open(withLimit(100))
+  const [gone] = hold(`DELETE ${MIRA}`)
+  await sendDeletion()
+  const [read] = hold(`GET ${MIRA}`)
+  await click('mira')
+  await gone({})
+  await screen.findByText('User account deleted.')
+  await read(refusal(404, 'x', 'No such account.'))
+  expect(screen.getByText('User account deleted.')).toBeTruthy()
+})
+
+test('a search that began before a deletion does not bring the account back', async () => {
+  await open(withLimit(100))
+  const [gone] = hold(`DELETE ${MIRA}`)
+  await sendDeletion()
+  const [found] = hold('GET /v1/admin/users')
+  await lookUp('both')
+  await gone({})
+  await found({ users: [withLimit(100), account('jonas')] })
+  expect(screen.queryByRole('row', { name: /^mira/ })).toBeNull()
+  expect(line('jonas')).toBeTruthy()
+})
+
+test('an account closed before its change was saved is not called active when it cannot be read', async () => {
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  await press('Close details')
+  server.routes[`GET ${MIRA}`] = down
+  await change({})
+  await screen.findByText(NOT_REFRESHED)
+  expect(status('mira')).toBe('Not refreshed')
+  expect(details('mira')).toBeNull()
+  server.routes[`GET ${MIRA}`] = () => ({ user: suspended() })
+  await click('mira')
+  await waitFor(() => expect(status('mira')).toBe('Suspended'))
+})
+
+test.each(['saved', 'read again'])('a search that began before a change was %s does not show the old status', async (when) => {
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  const [found] = hold('GET /v1/admin/users')
+  await lookUp('both')
+  const [refresh, again] = hold(`GET ${MIRA}`, 2)
+  await change({})
+  if (when === 'read again') await refresh({ user: suspended() })
+  await found({ users: [withLimit(100), account('jonas')] })
+  expect([status('mira'), status('jonas')]).toEqual(['Not refreshed', 'Active'])
+  await again({ user: suspended() })
+  expect(status('mira')).toBe('Suspended')
+})
+
+test.each(['deletion', 'failed refresh'])('the %s of one account leaves another that is already open', async (end) => {
+  await open(withLimit(100))
+  const [change] = hold(end === 'deletion' ? `DELETE ${MIRA}` : `DELETE ${MIRA}/mail-limit`)
+  await (end === 'deletion' ? sendDeletion() : sendUsualLimit())
+  await click('jonas')
+  await screen.findByText('Laptop of jonas')
+  server.routes[`GET ${MIRA}`] = down
+  await change({})
+  await screen.findByText(end === 'deletion' ? 'User account deleted.' : NOT_REFRESHED)
+  expect(details('jonas')).toBeTruthy()
+})
+
+test('a search answered after Accounts was left keeps the question asked since', async () => {
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: null })
+  server.routes['GET /v1/admin/mail/people'] = () => ({ people: [] })
+  render(App)
+  server.accounts = [withLimit(100)]
+  const [found] = hold('GET /v1/admin/users')
+  await lookUp('mira')
+  await openSection('Mail')
+  await press('Pause for everyone')
+  await found({ users: [withLimit(100)] })
+  expect(screen.getByRole('group', { name: 'Confirm the change' })).toBeTruthy()
+  expect(server.sent('GET', MIRA)).toEqual([])
+})
+
+test('a refund whose payment changed leaves an account opened since alone', async () => {
+  await open(withLimit(100))
+  await press('Refund the latest payment')
+  await fireEvent.click(await screen.findByRole('radio', { name: 'End the plan now' }))
+  await pick(screen.getByLabelText('Reason, shown only to staff'), 'goodwill')
+  const [refund] = hold(`POST ${MIRA}/billing/refund`)
+  await press('Refund payment')
+  await onItsWay('POST', `${MIRA}/billing/refund`)
+  await click('jonas')
+  await screen.findByText('Laptop of jonas')
+  server.forget()
+  await refund(refusal(409, 'refund_payment_changed', 'The payment changed.'))
+  await screen.findByText('The payment changed.')
+  expect(server.reads().filter((path) => path.endsWith('/billing/refund'))).toEqual([])
+})
+
+test('an old answer does not count as the answer about a change', async () => {
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  const [clicked, refresh] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await change({})
+  await screen.findByText(DONE)
+  await clicked({ user: withLimit(100) })
+  await refresh(down())
+  await screen.findByText(CLOSED)
+  expect(details('mira')).toBeNull()
+})
+
+test('a search answered after a change was saved replaces the answer that is still missing', async () => {
+  await open(withLimit(100))
+  const [refresh] = hold(`GET ${MIRA}`)
+  await sendSuspend()
+  await screen.findByText(DONE)
+  server.accounts = [suspended(), account('jonas')]
+  await lookUp('both')
+  await screen.findByRole('row', { name: /^mira/ })
+  await refresh(down())
+  expect(status('mira')).toBe('Suspended')
+  expect(screen.queryByText(NOT_REFRESHED)).toBeNull()
+})
+
+test('an account that could not be opened does not take over the page later', async () => {
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  await click('jonas')
+  await screen.findByText('Laptop of jonas')
+  const [clicked, refresh] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await clicked(down())
+  await screen.findByText('Down')
+  await change({})
+  await refresh({ user: suspended() })
+  expect(status('mira')).toBe('Suspended')
+  expect([details('mira'), details('jonas')].map(Boolean)).toEqual([false, true])
+})
+
+test('an open account that is read again in the background fails without a message', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = withLimit(100)
+  user.mailbox!.sending!.endsAt = new Date(Date.now() + 60_000).toISOString()
+  await open(user)
+  server.routes[`GET ${MIRA}`] = down
+  server.forget()
+  await vi.advanceTimersByTimeAsync(60_000)
+  await waitFor(() => expect(server.sent('GET', MIRA).length).toBeGreaterThan(0))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(screen.queryByText('Down')).toBeNull()
+  expect(details('mira')).toBeTruthy()
+})
+
+test('a change saved after Accounts was left keeps the question asked on Mail since', async () => {
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: null })
+  server.routes['GET /v1/admin/mail/people'] = () => ({ people: [] })
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  await openSection('Mail')
+  await press('Pause for everyone')
+  await change({})
+  await screen.findByText(DONE)
+  expect(screen.getByRole('group', { name: 'Confirm the change' })).toBeTruthy()
+})

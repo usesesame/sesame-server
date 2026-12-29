@@ -24,7 +24,7 @@
               <td><span aria-hidden="true">Beta</span>{user.betaAccess ? user.ready ? 'Eligible' : 'Pending verification' : 'Not granted'}</td>
               <td><span aria-hidden="true">Sessions</span>{user.sessionCount}</td>
               <td><span aria-hidden="true">Devices</span>{user.deviceCount}</td>
-              <td>{user.suspendedAt ? 'Suspended' : 'Active'}</td>
+              <td>{page.outdated.includes(user.id) ? 'Not refreshed' : user.suspendedAt ? 'Suspended' : 'Active'}</td>
             </tr>
           {/each}
         </tbody>
