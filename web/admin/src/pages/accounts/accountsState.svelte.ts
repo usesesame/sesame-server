@@ -33,7 +33,7 @@ const CLOSED = 'The account could not be loaded again, so it was closed. Open it
 const NOT_REFRESHED = 'Its status could not be loaded again. Open it to see how it is now.'
 const INCOMPLETE = 'The server sent an incomplete answer. Try again.'
 
-type Answers = { asked: number; settled: number; written: number; done: string; newest: Promise<void> }
+type Answers = { asked: number; settled: number; written: number; done: string; warning: string; newest: Promise<void> }
 
 export class AccountsState implements PageState {
   query = $state('')
@@ -74,6 +74,7 @@ export class AccountsState implements PageState {
     this.outdated = []
     this.query = ''
     this.lookup = 'idle'
+    for (const answers of this.#answers.values()) answers.done = ''
   }
 
   #clearForm() {
@@ -120,7 +121,7 @@ export class AccountsState implements PageState {
 
   #answersFor(id: string) {
     let answers = this.#answers.get(id)
-    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, written: 0, done: '', newest: Promise.resolve() })
+    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, written: 0, done: '', warning: '', newest: Promise.resolve() })
     return answers
   }
 
@@ -130,6 +131,8 @@ export class AccountsState implements PageState {
     answers.settled = asked
     if (asked < answers.written) return true
     answers.done = ''
+    if (answers.warning && this.#session.error === answers.warning) this.#session.error = ''
+    answers.warning = ''
     this.outdated = this.outdated.filter((known) => known !== id)
     return true
   }
@@ -144,6 +147,7 @@ export class AccountsState implements PageState {
     try {
       const { user } = await request<{ user?: User }>(`/v1/admin/users/${id}`)
       if (user?.id !== id) throw new Error(INCOMPLETE)
+      if (asked < answers.asked) return answers.newest
       if (!this.#accept(id, asked)) return
       this.users = this.users.map((row) => row.id === id ? user : row)
       if (this.#opening !== id && this.selected?.id !== id) return
@@ -166,10 +170,13 @@ export class AccountsState implements PageState {
       if (wanted) this.#session.showError(reason)
       return
     }
-    answers.done = ''
     const closed = this.#closeAccount(id)
+    if (!closed && !wanted && !listed && this.lookup === 'loading') return
+    answers.done = ''
     if (listed) this.outdated = [...this.outdated, id]
-    if (closed || wanted || listed) this.#session.showError(new Error(`${done} ${closed ? CLOSED : NOT_REFRESHED}`))
+    if (!closed && !wanted && !listed) return
+    answers.warning = `${done} ${closed ? CLOSED : NOT_REFRESHED}`
+    this.#session.showError(new Error(answers.warning))
   }
 
   #readAfter(id: string, done: string) {
@@ -204,8 +211,8 @@ export class AccountsState implements PageState {
       const ids = this.users.map(({ id }) => id)
       for (const id of ids) this.#accept(id, asked)
       this.outdated = ids.filter((id) => asked < this.#answersFor(id).written)
-      for (const id of this.outdated) void this.#read(id)
       if (this.users.length === 1) await this.open(this.users[0].id)
+      else for (const id of this.outdated) void this.#read(id)
     } catch (reason) {
       if (turn !== this.#turn) return
       this.lookup = 'failed'

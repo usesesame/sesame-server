@@ -80,7 +80,7 @@ async function sendDeletion() {
   await onItsWay('DELETE', MIRA)
 }
 
-const WRONG: [string, () => unknown][] = [['no account', () => ({})], ['another account', () => ({ user: account('jonas') })]]
+const WRONG: [string, () => unknown][] = [['no account', () => ({})], ['an account without an id', () => ({ user: { ...account('mira'), id: undefined } })], ['another account', () => ({ user: account('jonas') })]]
 
 test.each(WRONG)('an answer with %s after a change closes the account and keeps the list', async (_, wrong) => {
   await open(withLimit(100))
@@ -105,7 +105,7 @@ test.each(WRONG)('an answer with %s to a click says so and opens nothing', async
   expect(line('mira')).toBeTruthy()
 })
 
-test.each([['no list', {}], ['an empty person', { users: [null] }]])('a search answered with %s says so', async (_, answer) => {
+test.each([['no list', {}], ['an empty person', { users: [null] }], ['a person without an id', { users: [{ ...account('mira'), id: undefined }] }]])('a search answered with %s says so', async (_, answer) => {
   render(App)
   server.routes['GET /v1/admin/users'] = () => answer
   await lookUp('both')
@@ -382,5 +382,104 @@ test('a change saved after Accounts was left keeps the question asked on Mail si
   await press('Pause for everyone')
   await change({})
   await screen.findByText(DONE)
+  expect(screen.getByRole('group', { name: 'Confirm the change' })).toBeTruthy()
+})
+
+test.each(['fails', 'succeeds'])('controls stay gone when the click made during a change is answered after a retry that %s', async (retry) => {
+  await open(withLimit(100))
+  const [change] = hold(`DELETE ${MIRA}/mail-limit`)
+  await sendUsualLimit()
+  const [clicked, refresh, again] = hold(`GET ${MIRA}`, 3)
+  await click('mira')
+  await change({})
+  await refresh(down())
+  await screen.findByText(CLOSED)
+  await click('mira')
+  await clicked({ user: withLimit(100) })
+  expect(details('mira')).toBeNull()
+  await again(retry === 'fails' ? down() : { user: withLimit(30) })
+  if (retry === 'fails') {
+    expect(details('mira')).toBeNull()
+    expect(status('mira')).toBe('Not refreshed')
+  } else {
+    expect(await screen.findByText('Laptop of mira')).toBeTruthy()
+    expect(status('mira')).toBe('Active')
+    expect(screen.queryByText(CLOSED)).toBeNull()
+  }
+  expect(server.sent('DELETE', `${MIRA}/mail-limit`)).toHaveLength(1)
+})
+
+test.each(['first', 'last'])('of two clicks the last one counts when its refusal comes %s', async (order) => {
+  await open(withLimit(100))
+  await press('Close details')
+  const [older, newer] = hold(`GET ${MIRA}`, 2)
+  await click('mira')
+  await click('mira')
+  const steps = [() => newer(refusal(404, 'x', 'No such account.')), () => older({ user: withLimit(100) })]
+  for (const step of order === 'first' ? steps : steps.reverse()) await step()
+  await screen.findByText('No such account.')
+  expect(details('mira')).toBeNull()
+})
+
+test.each([1, 2])('a change saved while a search with %d result is on its way says when its status stays unknown', async (results) => {
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  const [found] = hold('GET /v1/admin/users')
+  await lookUp('both')
+  server.routes[`GET ${MIRA}`] = down
+  await change({})
+  await screen.findByText(DONE)
+  server.forget()
+  await found({ users: [withLimit(100), account('jonas')].slice(0, results) })
+  await screen.findByText(NOT_REFRESHED)
+  expect(status('mira')).toBe('Not refreshed')
+  expect(server.sent('GET', MIRA)).toHaveLength(1)
+})
+
+const WITH_MIRA = { people: [{ accountId: 'mira', username: 'mira', paused: true, pausedReason: 'burst_rate_exceeded' }] }
+
+test('what a change said before Accounts was left is not repeated later', async () => {
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: null })
+  server.routes['GET /v1/admin/mail/people'] = () => WITH_MIRA
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  hold('GET /v1/admin/users')
+  await lookUp('both')
+  server.routes[`GET ${MIRA}`] = down
+  await change({})
+  await screen.findByText(DONE)
+  await openSection('Mail')
+  await press(/^mira\s*Paused by the sending limits/)
+  await screen.findByText('Down')
+  expect(screen.queryByText(NOT_REFRESHED)).toBeNull()
+})
+
+test('a change saved after Accounts was left shows no warning on the next page', async () => {
+  await open(withLimit(100))
+  const [change] = hold(`POST ${MIRA}/suspend`)
+  await sendSuspend()
+  await openSection('Audit log')
+  server.routes[`GET ${MIRA}`] = down
+  await change({})
+  await waitFor(() => expect(server.sent('GET', MIRA).length).toBeGreaterThan(1))
+  await act(() => new Promise((resolve) => setTimeout(resolve)))
+  expect(screen.queryByText(NOT_REFRESHED)).toBeNull()
+})
+
+test('a refund that went through leaves a question asked on another page', async () => {
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: null })
+  server.routes['GET /v1/admin/mail/people'] = () => ({ people: [] })
+  await open(withLimit(100))
+  await press('Refund the latest payment')
+  await fireEvent.click(await screen.findByRole('radio', { name: 'End the plan now' }))
+  await pick(screen.getByLabelText('Reason, shown only to staff'), 'goodwill')
+  const [refund] = hold(`POST ${MIRA}/billing/refund`)
+  await press('Refund payment')
+  await onItsWay('POST', `${MIRA}/billing/refund`)
+  await openSection('Mail')
+  await press('Pause for everyone')
+  await refund({ refund: { action: 'refund_end', amountMinor: 2400, currency: 'eur', alreadyRefunded: false, refundPending: false } })
   expect(screen.getByRole('group', { name: 'Confirm the change' })).toBeTruthy()
 })
