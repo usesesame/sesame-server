@@ -23,6 +23,10 @@ export function isLower(hour: number | null, day: number | null, usual: SendingL
   return (hour ?? usual.hour) < usual.hour || (day ?? usual.day) < usual.day
 }
 
+export function isHigher(hour: number | null, day: number | null, usual: SendingLimit): boolean {
+  return (hour ?? usual.hour) > usual.hour || (day ?? usual.day) > usual.day
+}
+
 export function heldBackState(person: HeldBackPerson): string {
   const limit = person.limitUntil ? `Own limit until ${moment(person.limitUntil)}` : ''
   if (!person.paused) return limit

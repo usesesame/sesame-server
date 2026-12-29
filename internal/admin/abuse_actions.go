@@ -68,6 +68,10 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 			}
 			return nil
 		}
+		if !current.active {
+			detail["unchanged"] = true
+			return nil
+		}
 		return liftRestriction(ctx, tx, MeasureMailPause, accountID, current, detail)
 	})
 }

@@ -4,6 +4,7 @@ import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { deferred } from './deferred'
 import { FakeAdminServer, account, lookUp, openSection, openTicket, press, refundPreview, refusal, report, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
+import { pick } from './choices'
 
 function start(role: Role = 'super') {
   const server = new FakeAdminServer(role)
@@ -22,7 +23,7 @@ const field = async (label: string) => await screen.findByLabelText(label) as HT
 const confirmation = () => screen.queryByRole('group', { name: 'Confirm the change' })
 
 async function choose(label: string, value: string) {
-  await fireEvent.change(await screen.findByLabelText(label), { target: { value } })
+  await pick(await screen.findByLabelText(label), value)
 }
 
 afterEach(() => {

@@ -2,10 +2,12 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
-import { heldBackState, isLower, limitProblem } from '../src/lib/mail/limits'
+import { heldBackNow, runningPause, wakeAtNextEnd, withLimitOfNow } from '../src/lib/mail/ending'
+import { heldBackState, isHigher, isLower, limitProblem } from '../src/lib/mail/limits'
 import { liveMailNews } from '../src/lib/mail/readings'
 import type { HeldBackPerson, LiveMailReport, OutgoingPause, Role, Sending } from '../src/lib/types'
 import { FakeAdminServer, account, lookUp, openSection, press, refusal } from './fakeAdminServer'
+import { choose } from './choices'
 
 const PAUSE = '/v1/admin/mail/outgoing-pause'
 const usual = { hour: 30, day: 150 }
@@ -48,7 +50,7 @@ test('pauses mail for everyone, changes the end and resumes it', async () => {
   await press('Pause for everyone')
   expect(server.changes()).toEqual([])
   expect(outside().getByText(/Mail that is already on its way still goes out/)).toBeTruthy()
-  await userEvent.selectOptions(outside().getByLabelText('Ends by itself after'), '3 hours')
+  await choose('Ends by itself after', '3 hours')
   await press('Pause for everyone')
   await outside().findByText(/^Paused for everyone until/)
   expect(within(screen.getByRole('list', { name: 'Mail status' })).getByText(/^Sending is paused until/)).toBeTruthy()
@@ -97,6 +99,89 @@ test('leads from a paused person to their account', async () => {
   expect(server.sent('GET', '/v1/admin/users/account-two')).toHaveLength(1)
 })
 
+test('does not call mail as usual when the state could not be checked', async () => {
+  const server = start()
+  await openSection('Mail')
+  await press('Pause for everyone')
+  server.routes['GET /v1/admin/mail/health'] = () => refusal(503, 'x', 'Down')
+  await press('Pause for everyone')
+  await outside().findByText('Could not be checked.')
+  expect(outside().queryByText('Goes out as usual')).toBeNull()
+  expect(outside().queryByRole('button', { name: 'Pause for everyone' })).toBeNull()
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: { startedAt: later(0), endsAt: later(1) } })
+  await userEvent.click(outside().getByRole('button', { name: 'Try again' }))
+  await outside().findByText(/^Paused for everyone until/)
+})
+
+test('shows more people and does not repeat somebody who moved between pages', async () => {
+  const server = start()
+  const person = (name: string): HeldBackPerson => ({ accountId: name, username: name, paused: true, pausedReason: 'staff_abuse' })
+  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.endsWith('?page=2') ? { people: [person('second'), person('third')], more: false } : { people: [person('first'), person('second')], more: true }
+  await openSection('Mail')
+  await press('Show more')
+  await screen.findByRole('button', { name: /^third/ })
+  expect(screen.getAllByRole('button', { name: /^second/ })).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+})
+
+test('a failed next page keeps the people already shown', async () => {
+  const server = start()
+  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.endsWith('?page=2') ? refusal(503, 'x', 'The next people could not be loaded.') : { people: [{ accountId: 'first', username: 'first', paused: true, pausedReason: 'staff_abuse' }], more: true }
+  await openSection('Mail')
+  await press('Show more')
+  await screen.findByText('The next people could not be loaded.')
+  expect(screen.getByRole('button', { name: /^first/ })).toBeTruthy()
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Show more' }) as HTMLButtonElement).disabled).toBe(false))
+})
+
+test.each<[Role, string]>([['super', 'Nobody right now. Find a person to pause or limit their mail.'], ['readonly', 'Nobody right now.']])('%s is invited only to what they may do', async (role, text) => {
+  start(role)
+  await openSection('Mail')
+  expect((await screen.findByText(/^Nobody right now/)).textContent).toBe(text)
+})
+
+test('an ended limit and pause disappear without a reload', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z')
+  const end = '2026-12-29T12:00:00Z'
+  const user = account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled: true, sending: { usual, limit: { hour: 100, day: 600 }, sent: { hour: 0, day: 0 }, endsAt: end } } })
+  expect(withLimitOfNow(user, now - 1).mailbox?.sending?.limit).toEqual({ hour: 100, day: 600 })
+  expect(withLimitOfNow(user, now).mailbox?.sending).toEqual({ usual, limit: usual, sent: { hour: 0, day: 0 } })
+  const people = [{ accountId: 'a', paused: false, limitUntil: end }, { accountId: 'b', paused: true, limitUntil: end }]
+  expect(heldBackNow(people, now - 1)).toHaveLength(2)
+  expect(heldBackNow(people, now).map((person) => person.accountId)).toEqual(['b'])
+  expect(runningPause({ startedAt: end, endsAt: end }, now - 1)).toBeTruthy()
+  expect(runningPause({ startedAt: end, endsAt: end }, now)).toBeNull()
+  expect(runningPause(undefined, now)).toBeUndefined()
+})
+
+test('wakes at the next end, and never sooner for an end that is months away', () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-29T12:00:00Z') })
+  const wake = vi.fn()
+  wakeAtNextEnd([undefined, '2026-12-29T11:00:00Z', '2026-12-29T13:00:00Z', '2026-12-29T14:00:00Z'], Date.now(), wake)
+  vi.advanceTimersByTime(3_599_999)
+  expect(wake).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(wake).toHaveBeenCalledWith(Date.parse('2026-12-29T13:00:00Z'))
+  wake.mockClear()
+  const stop = wakeAtNextEnd(['2027-03-29T12:00:00Z'], Date.now(), wake)
+  vi.advanceTimersByTime(60_000)
+  expect(wake).not.toHaveBeenCalled()
+  stop?.()
+  expect(vi.getTimerCount()).toBe(0)
+  vi.useRealTimers()
+})
+
+test('the open account and the list drop a limit when it ends', async () => {
+  const server = start('super', [{ accountId: 'mira', username: 'mira', paused: false, limitUntil: new Date(Date.now() + 1500).toISOString() }])
+  await openSection('Mail')
+  await screen.findByRole('button', { name: /^mira/ })
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^mira/ })).toBeNull(), { timeout: 3000 })
+  await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: new Date(Date.now() + 1000).toISOString() })
+  await screen.findByText(/^Sent to 12 of 100/)
+  await screen.findByText(/^Sent to 12 of 30/, undefined, { timeout: 3000 })
+  expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
+})
+
 test('says when the list of people could not be loaded', async () => {
   const server = start()
   server.routes['GET /v1/admin/mail/people'] = () => refusal(503, 'x', 'Down')
@@ -112,11 +197,11 @@ test('raises a limit because the person asked', async () => {
   await openAccount(server)
   expect(screen.getByText('Sent to 12 of 30 people in the last hour, 64 of 150 in the last day')).toBeTruthy()
   await press('Change sending limit')
-  expect((screen.getByRole('button', { name: 'Raise limit' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Set limit' }) as HTMLButtonElement).disabled).toBe(true)
   await enter('An hour', '100')
   await enter('A day', '600')
-  expect(screen.queryByLabelText('Reason')).toBeNull()
-  await press('Raise limit')
+  expect(screen.queryByRole('button', { name: 'Reason' })).toBeNull()
+  await press('Set limit')
   await waitFor(() => expect(server.changes()).toEqual([{ method: 'POST', path: '/v1/admin/users/mira/mail-limit', body: { hour: 100, day: 600, days: 7, reason: 'person_asked' } }]))
 })
 
@@ -126,13 +211,13 @@ test('lowers a limit only with a reason for the statement', async () => {
   await press('Change sending limit')
   await enter('An hour', '5')
   await enter('A day', '20')
-  const lower = screen.getByRole('button', { name: 'Lower limit' }) as HTMLButtonElement
+  const lower = screen.getByRole('button', { name: 'Set limit' }) as HTMLButtonElement
   expect(lower.disabled).toBe(true)
-  expect(screen.getByText(/A statement of reasons email/)).toBeTruthy()
-  await userEvent.selectOptions(screen.getByLabelText('Reason'), 'abuse')
-  await userEvent.selectOptions(screen.getByLabelText('For'), '1 day')
+  expect(screen.getByText(/A statement of reasons email.*If this server sends no email, it is only posted to the account notices\./)).toBeTruthy()
+  await choose('Reason', 'Abuse of the service')
+  await choose('For', '1 day')
   await userEvent.type(screen.getByLabelText('Facts for the statement, optional'), 'Fictional facts.')
-  await press('Lower limit')
+  await press('Set limit')
   await waitFor(() => expect(server.changes().map((call) => call.body)).toEqual([{ hour: 5, day: 20, days: 1, reason: 'abuse', details: 'Fictional facts.' }]))
 })
 
@@ -142,12 +227,32 @@ test('does not offer a higher limit while the person is paused', async () => {
   await press('Change sending limit')
   await enter('A day', '600')
   expect(screen.getByText(/Resume outgoing mail before you raise the limit/)).toBeTruthy()
-  expect((screen.getByRole('button', { name: 'Raise limit' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Set limit' }) as HTMLButtonElement).disabled).toBe(true)
+  await enter('An hour', '14')
+  expect(screen.getByText(/Resume outgoing mail before you raise the limit/)).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Set limit' }) as HTMLButtonElement).disabled).toBe(true)
+  await enter('A day', '100')
+  await choose('Reason', 'Abuse of the service')
+  expect((screen.getByRole('button', { name: 'Set limit' }) as HTMLButtonElement).disabled).toBe(false)
+})
+
+test('a limit with one higher number is only for a person who asked, even after another reason was chosen', async () => {
+  const server = start()
+  await openAccount(server)
+  await press('Change sending limit')
+  await enter('An hour', '5')
+  await choose('Reason', 'Abuse of the service')
+  await enter('A day', '600')
+  expect(screen.queryByRole('button', { name: 'Reason' })).toBeNull()
+  expect(screen.getByText(/Raise it only when they asked\. A statement of reasons/)).toBeTruthy()
+  await press('Set limit')
+  await waitFor(() => expect(server.changes().map((call) => call.body)).toEqual([{ hour: 5, day: 600, days: 7, reason: 'person_asked' }]))
 })
 
 test('returns a person to the usual limit', async () => {
   const server = start()
   await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: later(48) })
+  expect(screen.getByText('Sent to 12 of 100 people in the last hour, 64 of 600 in the last day')).toBeTruthy()
   expect(screen.getByText(/^Own limit until .*, usually 30 an hour and 150 a day$/)).toBeTruthy()
   await press('Use usual limit')
   await userEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Use usual limit' }))
@@ -170,6 +275,10 @@ test.each([
 
 test('a limit is lower when either part is lower', () => {
   expect([isLower(31, 151, usual), isLower(29, 500, usual), isLower(100, 149, usual), isLower(30, 151, usual)]).toEqual([false, true, true, false])
+})
+
+test('a limit is higher when either part is higher', () => {
+  expect([isHigher(30, 150, usual), isHigher(31, 150, usual), isHigher(5, 600, usual), isHigher(5, 20, usual)]).toEqual([false, true, true, false])
 })
 
 test('puts a pause after what is broken and before what can wait', () => {

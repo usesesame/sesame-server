@@ -1,5 +1,7 @@
 <script lang="ts">
+  import Choice from '../lib/Choice.svelte'
   import ConfirmRow from '../lib/ConfirmRow.svelte'
+  import { heldBackNow, runningPause, wakeAtNextEnd } from '../lib/mail/ending'
   import { PAUSE_LENGTHS, heldBackState } from '../lib/mail/limits'
   import { moment } from '../lib/mail/readings'
   import type { SessionState } from '../session/session.svelte'
@@ -7,7 +9,12 @@
 
   const { session, page, onOpenAccount }: { session: SessionState; page: MailState; onOpenAccount: (id: string) => void } = $props()
 
-  const pause = $derived(page.live.report?.outgoingPause)
+  const LENGTHS = PAUSE_LENGTHS.map(({ hours, name }) => ({ value: hours, label: name }))
+  let now = $state(Date.now())
+  const pause = $derived(runningPause(page.live.report?.outgoingPause, now))
+  const people = $derived(page.held && heldBackNow(page.held.people, now))
+  $effect(() => wakeAtNextEnd([pause?.endsAt, ...(people ?? []).map((person) => person.limitUntil)], now, (time) => { now = time }))
+  const invitation = $derived(session.canControlMail ? ' Find a person to pause or limit their mail.' : '')
   const asking = $derived(session.pending === 'mail-pause' || session.pending === 'mail-resume')
 </script>
 
@@ -17,20 +24,24 @@
     <div class="overview-pair mail-controls">
       <section class="card" aria-labelledby="mail-outside">
         <h3 id="mail-outside">Mail to outside addresses</h3>
-        <p class="mail-outside-state"><i class="state {pause ? 'warn' : ''}" aria-hidden="true"></i>{pause ? `Paused for everyone until ${moment(pause.endsAt)}` : 'Goes out as usual'}</p>
-        {#if session.canControlMail}
-          {#if session.pending === 'mail-pause'}
-            <ConfirmRow message="New mail to outside addresses is refused, and people are told to try later. Mail between Sesame addresses and incoming mail still work. Mail that is already on its way still goes out." action={pause ? 'Change end' : 'Pause for everyone'} busy={session.confirmBusy} onConfirm={() => page.pause()} onCancel={() => { session.pending = '' }}>
-              <label class="confirm-field">Ends by itself after<select bind:value={page.hours}>{#each PAUSE_LENGTHS as length (length.hours)}<option value={length.hours}>{length.name}</option>{/each}</select></label>
-            </ConfirmRow>
-          {:else if session.pending === 'mail-resume'}
-            <ConfirmRow tone="change" message="Let everyone send to outside addresses again?" action="Resume now" busy={session.confirmBusy} onConfirm={() => page.resume()} onCancel={() => { session.pending = '' }} />
-          {/if}
-          {#if !asking}
-            <div class="confirm-actions">
-              {#if pause}<button type="button" onclick={() => page.ask('mail-resume')}>Resume now</button><button type="button" class="quiet-button" onclick={() => page.ask('mail-pause')}>Change end</button>
-              {:else}<button type="button" onclick={() => page.ask('mail-pause')}>Pause for everyone</button>{/if}
-            </div>
+        {#if page.live.failed}
+          <div class="health-failed"><span role="alert">Could not be checked.</span><button type="button" onclick={page.live.check}>Try again</button></div>
+        {:else}
+          <p class="mail-outside-state"><i class="state {pause ? 'warn' : ''}" aria-hidden="true"></i>{pause ? `Paused for everyone until ${moment(pause.endsAt)}` : 'Goes out as usual'}</p>
+          {#if session.canControlMail}
+            {#if session.pending === 'mail-pause'}
+              <ConfirmRow message="New mail to outside addresses is refused, and people are told to try later. Mail between Sesame addresses and incoming mail still work. Mail that is already on its way still goes out." action={pause ? 'Change end' : 'Pause for everyone'} busy={session.confirmBusy} onConfirm={() => page.pause()} onCancel={() => { session.pending = '' }}>
+                <Choice label="Ends by itself after" options={LENGTHS} value={page.hours} onPick={(value) => { page.hours = value }} />
+              </ConfirmRow>
+            {:else if session.pending === 'mail-resume'}
+              <ConfirmRow tone="change" message="Let everyone send to outside addresses again?" action="Resume now" busy={session.confirmBusy} onConfirm={() => page.resume()} onCancel={() => { session.pending = '' }} />
+            {/if}
+            {#if !asking}
+              <div class="confirm-actions">
+                {#if pause}<button type="button" onclick={() => page.ask('mail-resume')}>Resume now</button><button type="button" class="quiet-button" onclick={() => page.ask('mail-pause')}>Change end</button>
+                {:else}<button type="button" onclick={() => page.ask('mail-pause')}>Pause for everyone</button>{/if}
+              </div>
+            {/if}
           {/if}
         {/if}
       </section>
@@ -40,17 +51,17 @@
             <h3 id="mail-held">Paused or limited people</h3>
             <button type="button" class="quiet-button" onclick={() => session.openPage('users')}>Find a person</button>
           </header>
-          {#if page.held}
-            {#each page.held.people as person (person.accountId)}
+          {#if people}
+            {#each people as person (person.accountId)}
               <button type="button" onclick={() => onOpenAccount(person.accountId)}>
                 <i class="state {person.paused ? 'warn' : ''}" aria-hidden="true"></i>
                 <span><strong>{person.username || person.email || person.accountId}</strong><small>{heldBackState(person)}</small></span>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
               </button>
             {:else}
-              <p class="empty">Nobody right now. Find a person to pause or limit their mail.</p>
+              <p class="empty">Nobody right now.{invitation}</p>
             {/each}
-            {#if page.held.more}<p class="empty">Showing the first {page.held.people.length}.</p>{/if}
+            {#if page.held?.more}<div class="confirm-actions"><button type="button" class="quiet-button" onclick={page.loadMoreHeld} disabled={page.heldLoading}>Show more</button></div>{/if}
           {:else if page.heldFailed}
             <div class="health-failed"><span role="alert">The list could not be loaded.</span><button type="button" onclick={page.loadHeld}>Try again</button></div>
           {:else}

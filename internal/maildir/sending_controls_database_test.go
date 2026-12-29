@@ -118,7 +118,7 @@ func TestLoweredLimitRefusesWithoutPausing(t *testing.T) {
 		t.Fatal("an ordinary message above a lowered limit paused the person")
 	}
 	c.send(2, "")
-	c.send(16, "Sending paused")
+	c.send(16, "Sending paused. A message to more than 15 external recipients pauses sending.")
 	if !c.paused() {
 		t.Fatal("a burst above the usual limit did not pause the person")
 	}
@@ -173,6 +173,9 @@ func TestPauseForEveryoneStopsOnlyNewOutsideMail(t *testing.T) {
 	}
 	c.shown(maildir.RecipientLimits{Hour: 15, Day: 50}, maildir.RecipientLimits{}, false)
 
+	if _, err := c.svc.RegisterPublicKey(context.Background(), c.account, newTestPGPKey(t, c.clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	from := &maildir.MTAHookAddress{Address: c.mailbox.PrimaryAddress}
 	hook := func(name string, request maildir.MTAHookRequest) {
 		t.Helper()
@@ -180,7 +183,7 @@ func TestPauseForEveryoneStopsOnlyNewOutsideMail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response.Response != nil && strings.Contains(response.Response.Message, "everyone") {
+		if response.Action != "accept" {
 			t.Fatalf("the pause stopped %s: %+v", name, response.Response)
 		}
 	}

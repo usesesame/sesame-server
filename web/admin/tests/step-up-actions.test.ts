@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
 import type { AdminAccount, Role, User } from '../src/lib/types'
 import { FakeAdminServer, account, lookUp, openSection, openTicket, press, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
+import { pick } from './choices'
 
 type Action = { name: string; sends: string; body?: unknown; role?: Role; account?: Partial<User>; mailTest?: boolean; admins?: AdminAccount[]; run: () => Promise<unknown> }
 
@@ -11,7 +12,7 @@ async function confirmStrip(action: string) {
 }
 
 async function choose(label: string, value: string) {
-  await fireEvent.change(await screen.findByLabelText(label), { target: { value } })
+  await pick(await screen.findByLabelText(label), value)
 }
 
 async function onAccount(...steps: (() => Promise<unknown>)[]) {

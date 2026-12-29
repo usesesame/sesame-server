@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +72,7 @@ func TestAdminRaisesAndEndsAPersonsLimit(t *testing.T) {
 		t.Fatalf("raised = %+v", state)
 	}
 	subject, body := w.lastMail()
-	if !strings.HasPrefix(subject, "Your Sesame sending limit is higher until ") || !strings.Contains(body, "100 recipients outside Sesame in 60 minutes and 800 in 24 hours") || strings.Contains(body, "restriction") {
+	if !strings.HasPrefix(subject, "Your Sesame sending limit until ") || !strings.Contains(body, "100 recipients outside Sesame in 60 minutes and 800 in 24 hours") || !strings.Contains(body, "Any other restriction on your account stays in place") || strings.Contains(body, "Ground:") {
 		t.Fatalf("raise notice = %q %q", subject, body)
 	}
 	if w.audited("mail.limit.set", `{"hour":100,"day":800,"lowered":false,"reason":"person_asked","statementEmailed":true}`) != 1 {
@@ -93,13 +97,16 @@ func TestAdminLoweredLimitSendsAStatementOfReasons(t *testing.T) {
 	body["details"] = "Fictional facts about bulk mail."
 	w.must(w.owner, http.MethodPost, "mail-limit", body)
 	subject, text := w.lastMail()
-	if subject != "Statement of reasons: the sending limit on your Sesame account was lowered" {
+	if subject != "Statement of reasons: your Sesame sending limit" {
 		t.Fatalf("subject = %q", subject)
 	}
 	for _, want := range []string{"5 recipients outside Sesame in 60 minutes and 10 in 24 hours", "ends by itself on", "applies worldwide", "Ground: Sesame Terms of Use", "Fictional facts about bulk mail.", "How to contest this decision", "judicial redress"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the statement lacks %q: %s", want, text)
 		}
+	}
+	if strings.Contains(text, "lowered") || strings.Contains(text, "still arrives") {
+		t.Errorf("the statement says more than the limit does: %s", text)
 	}
 	if w.audited("mail.limit.set", `{"lowered":true,"source":"own_initiative","hasDetails":true}`) != 1 || w.audited("mail.limit.set", `{"details":"Fictional facts about bulk mail."}`) != 0 {
 		t.Fatal("the audit record is wrong")
@@ -129,15 +136,19 @@ func TestAdminLimitRefusals(t *testing.T) {
 		{limitBody(100, 800, 7, "reason_withheld"), "invalid_limit_reason"},
 		{limitBody(100, 800, 7, ""), "invalid_limit_reason"},
 		{limitBody(100, 800, 7, "abuse"), "invalid_limit_reason"},
+		{limitBody(int(usual.Hour)-1, 2000, 7, "abuse"), "invalid_limit_reason"},
+		{limitBody(int(usual.Hour)+1, int(usual.Day)-1, 7, "account_takeover"), "invalid_limit_reason"},
 	} {
 		w.refused(w.owner, http.MethodPost, "mail-limit", attempt.body, http.StatusBadRequest, attempt.code)
 	}
 	w.refused(w.owner, http.MethodPost, "mail-limit", limitBody(int(usual.Hour), int(usual.Day), 7, "person_asked"), http.StatusConflict, "usual_limit")
 	w.must(w.support, http.MethodPost, "mail-outbound", map[string]any{"reason": "abuse"})
 	w.refused(w.owner, http.MethodPost, "mail-limit", good, http.StatusConflict, "mail_paused")
+	w.refused(w.owner, http.MethodPost, "mail-limit", limitBody(int(usual.Hour)-1, 2000, 7, "person_asked"), http.StatusConflict, "mail_paused")
 	if state := w.sending(); state.Limit != usual {
 		t.Fatalf("a refused limit was stored: %+v", state)
 	}
+	w.must(w.owner, http.MethodPost, "mail-limit", limitBody(int(usual.Hour)-1, int(usual.Day)-1, 7, "abuse"))
 }
 
 func TestLimitFailsWhenThePersonCannotBeTold(t *testing.T) {
@@ -145,6 +156,109 @@ func TestLimitFailsWhenThePersonCannotBeTold(t *testing.T) {
 	w.refused(w.owner, http.MethodPost, "mail-limit", limitBody(5, 10, 1, "abuse"), http.StatusServiceUnavailable, "email_unavailable")
 	if state := w.sending(); state.EndsAt != nil {
 		t.Fatalf("an unannounced limit was stored: %+v", state)
+	}
+}
+
+type breakingSender struct{ transactionalRecordingSender }
+
+func (s *breakingSender) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
+	if err := s.transactionalRecordingSender.SendAccountEmailTx(ctx, tx, message); err != nil {
+		return err
+	}
+	return errors.New("fictional outbox outage")
+}
+
+func TestLimitIsUndoneWhenTheNoticeFailsHalfway(t *testing.T) {
+	sender := &breakingSender{}
+	w := newMailControlsEnv(t, "limit-halfway", func(config *Config) { config.EmailSender = sender })
+	for _, body := range []map[string]any{limitBody(5, 10, 1, "abuse"), limitBody(100, 800, 1, "person_asked")} {
+		audits, tried := w.audits(), len(sender.sent)
+		if recorder := w.call(w.owner, http.MethodPost, "mail-limit", body); recorder.Code < http.StatusInternalServerError {
+			t.Fatalf("a limit without a notice = %d %s", recorder.Code, recorder.Body)
+		}
+		if len(sender.sent) != tried+1 {
+			t.Fatal("the notice was not tried inside the change")
+		}
+		if emails, records := len(w.outboxRows(w.email)), w.audits()-audits; emails != 0 || records != 0 {
+			t.Fatalf("%d emails and %d records stayed after the notice failed", emails, records)
+		}
+		if state := w.sending(); state.EndsAt != nil {
+			t.Fatalf("a limit stayed after the notice failed: %+v", state)
+		}
+	}
+}
+
+func (w *withheldEnv) whileWaiting(method, path string, body any, change string) {
+	w.t.Helper()
+	tx, err := w.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(context.Background(), `SELECT 1 FROM sesame_mail_mailboxes WHERE account_id = $1 FOR UPDATE`, w.account); err != nil {
+		w.t.Fatal(err)
+	}
+	var holder int
+	if err := tx.QueryRowContext(context.Background(), `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		w.t.Fatal(err)
+	}
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- w.call(w.owner, method, path, body) }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var waiting int
+		if err := w.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holder).Scan(&waiting); err != nil {
+			w.t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			w.t.Fatal("the change never waited for the mailbox")
+		}
+	}
+	if _, err := tx.ExecContext(context.Background(), change, w.account); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		w.t.Fatal(err)
+	}
+	if recorder := <-answer; recorder.Code != http.StatusNoContent {
+		w.t.Fatalf("%s %s = %d %s", method, path, recorder.Code, recorder.Body)
+	}
+}
+
+func TestResumeThatWaitedStillEndsAnOlderRaisedLimit(t *testing.T) {
+	w := newMailControlsEnv(t, "resume-waited")
+	usual := w.sending().Usual
+	w.must(w.support, http.MethodPost, "mail-outbound", map[string]any{"reason": "abuse"})
+	w.whileWaiting(http.MethodDelete, "mail-outbound", nil, `
+		UPDATE sesame_mail_mailboxes SET outbound_limit_hour = 100, outbound_limit_day = 800,
+			outbound_limit_set_at = statement_timestamp(), outbound_limit_until = statement_timestamp() + INTERVAL '7 days'
+		WHERE account_id = $1`)
+	if state := w.sending(); state.Limit != usual {
+		t.Fatalf("a raised limit survived a later resume: %+v", state)
+	}
+}
+
+func TestLimitThatWaitedForAResumeIsTheOnePromised(t *testing.T) {
+	w := newMailControlsEnv(t, "limit-waited")
+	w.whileWaiting(http.MethodPost, "mail-limit", limitBody(100, 800, 7, "person_asked"), `UPDATE sesame_mail_mailboxes SET outbound_resumed_at = statement_timestamp() WHERE account_id = $1`)
+	if state := w.sending(); state.Limit != (maildir.RecipientLimits{Hour: 100, Day: 800}) {
+		t.Fatalf("the person was promised 100 and 800 but has %+v", state)
+	}
+}
+
+func TestResumingAnOpenMailboxKeepsTheRaisedLimit(t *testing.T) {
+	w := newMailControlsEnv(t, "resume-twice")
+	w.must(w.support, http.MethodPost, "mail-outbound", map[string]any{"reason": "abuse"})
+	w.must(w.support, http.MethodDelete, "mail-outbound", nil)
+	w.must(w.owner, http.MethodPost, "mail-limit", limitBody(100, 800, 7, "person_asked"))
+	w.must(w.support, http.MethodDelete, "mail-outbound", nil)
+	if state := w.sending(); state.Limit != (maildir.RecipientLimits{Hour: 100, Day: 800}) {
+		t.Fatalf("a second resume changed the limit: %+v", state)
+	}
+	if w.audited("mail.outbound.resume", `{"unchanged":true}`) != 1 {
+		t.Fatal("the second resume is not recorded as unchanged")
 	}
 }
 
@@ -173,6 +287,13 @@ func TestAdminPausesOutgoingMailForEveryone(t *testing.T) {
 	if first == nil || time.Until(first.EndsAt).Round(time.Minute) != 24*time.Hour {
 		t.Fatalf("pause = %+v", first)
 	}
+	for _, role := range []adminstore.Role{adminstore.RoleOps, adminstore.RoleSupport, adminstore.RoleBilling, adminstore.RoleReadonly} {
+		call(w.seedAdmin("pause-all-end-"+string(role), role), now, http.MethodDelete, nil, http.StatusForbidden, "admin_forbidden")
+	}
+	call(w.owner, now.Add(-time.Hour), http.MethodDelete, nil, http.StatusForbidden, "admin_step_up_required")
+	if kept := w.pauseAnswer(ops); kept == nil || !kept.EndsAt.Equal(first.EndsAt) {
+		t.Fatalf("a refused end changed the pause: %+v, first %+v", kept, first)
+	}
 	call(w.owner, now, http.MethodPost, map[string]any{"hours": 1}, http.StatusNoContent, "")
 	second := w.pauseAnswer(ops)
 	if second == nil || !second.StartedAt.Equal(first.StartedAt) || time.Until(second.EndsAt).Round(time.Minute) != time.Hour {
@@ -182,6 +303,7 @@ func TestAdminPausesOutgoingMailForEveryone(t *testing.T) {
 	if w.pauseAnswer(ops) != nil {
 		t.Fatal("an ended pause is still shown")
 	}
+	call(w.owner, now, http.MethodDelete, nil, http.StatusNotFound, "admin_record_not_found")
 	call(w.owner, now, http.MethodPost, map[string]any{"hours": 3}, http.StatusNoContent, "")
 	if third := w.pauseAnswer(ops); third == nil || time.Since(third.StartedAt) > time.Minute {
 		t.Fatalf("a new pause kept the old start: %+v", third)
@@ -235,5 +357,46 @@ func TestPeopleHeldBackNeedsPeoplePermission(t *testing.T) {
 	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_limit_set_at = NOW() - INTERVAL '2 days', outbound_limit_until = NOW() - INTERVAL '1 day' WHERE account_id = $1`, w.account)
 	if _, mine := list(w.support); len(mine) != 0 {
 		t.Fatalf("after the end = %+v", mine)
+	}
+}
+
+func TestPeopleHeldBackComeInPages(t *testing.T) {
+	w := newMailControlsEnv(t, "held-pages")
+	const more = 101
+	for index := range more {
+		id := fmt.Sprintf("held-pages-%03d", index)
+		w.seedAccount(id, false)
+		w.seedMailbox(id)
+	}
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = 'staff_abuse', outbound_paused_at = NOW() WHERE account_id LIKE 'held-pages-___'`)
+	seen := map[string]int{}
+	for page := 1; ; page++ {
+		recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, fmt.Sprintf("/v1/admin/mail/people?page=%d", page), nil)
+		var answer struct {
+			People []adminstore.HeldBackPerson `json:"people"`
+			More   bool                        `json:"more"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
+			t.Fatalf("page %d = %d %s %v", page, recorder.Code, recorder.Body, err)
+		}
+		if len(answer.People) > 100 || (answer.More && len(answer.People) != 100) {
+			t.Fatalf("page %d has %d people, more %t", page, len(answer.People), answer.More)
+		}
+		for _, person := range answer.People {
+			seen[person.AccountID]++
+		}
+		if !answer.More {
+			break
+		}
+	}
+	for index := range more {
+		if id := fmt.Sprintf("held-pages-%03d", index); seen[id] != 1 {
+			t.Errorf("%s was listed %d times", id, seen[id])
+		}
+	}
+	for _, page := range []string{"0", "-1", "1001", "two", "1.5"} {
+		if recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, "/v1/admin/mail/people?page="+page, nil); recorder.Code != http.StatusBadRequest || errorCode(t, recorder) != "invalid_page" {
+			t.Errorf("page %s = %d %s", page, recorder.Code, recorder.Body)
+		}
 	}
 }

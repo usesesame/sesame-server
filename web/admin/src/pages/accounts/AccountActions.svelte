@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Choice, { asOptions } from '../../lib/Choice.svelte'
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
   import EndField from '../../lib/EndField.svelte'
   import { date } from '../../lib/format'
@@ -20,11 +21,11 @@
 </script>
 
 {#snippet restrictionFields(reasons: Record<string, string>)}
-  <label class="confirm-field">Reason<select bind:value={page.form.reason}><option value="" disabled>Choose a reason</option>{#each choosableReasons(reasons, session.me?.role ?? '') as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+  <Choice label="Reason" options={asOptions(choosableReasons(reasons, session.me?.role ?? ''))} placeholder="Choose a reason" value={page.form.reason} onPick={(value) => { page.form.reason = value }} />
   {#if page.form.reason === REASON_WITHHELD}
     <EndField bind:value={page.form.restrictionEnd} limit={FIRST_LIMIT} hint="At most 48 hours from now." />
   {:else if page.form.reason && page.form.reason !== 'person_asked'}
-    <label class="confirm-field">How this was found<select bind:value={page.form.source}>{#each Object.entries(STATEMENT_SOURCE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+    <Choice label="How this was found" options={asOptions(Object.entries(STATEMENT_SOURCE_LABELS))} value={page.form.source} onPick={(value) => { page.form.source = value }} />
     <label class="confirm-field">Facts for the statement, optional<textarea bind:value={page.form.details} maxlength="1500" rows="3" placeholder="Optional facts included in the statement of reasons."></textarea></label>
   {/if}
 {/snippet}
@@ -38,7 +39,7 @@
   </ConfirmRow>
 {:else if session.pending === 'user-warn'}
   <ConfirmRow message={`${accountHasMail(user) ? 'Email' : 'Send'} ${accountName(user)} a warning${accountHasMail(user) ? '' : ' in the portal'}? It names the reason and says outgoing mail or the account can be stopped next.`} action="Send warning" busy={working} ready={page.form.warnReason !== ''} onConfirm={() => page.confirm('warn', 'POST', { reason: page.form.warnReason })} onCancel={() => page.cancel()}>
-    <label class="confirm-field">Reason, shown in the warning<select bind:value={page.form.warnReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(WARNING_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+    <Choice label="Reason, shown in the warning" options={asOptions(Object.entries(WARNING_REASON_LABELS))} placeholder="Choose a reason" value={page.form.warnReason} onPick={(value) => { page.form.warnReason = value }} />
   </ConfirmRow>
 {:else if session.pending === 'user-pause-mail'}
   <ConfirmRow message={`Pause outgoing mail for ${user.mailbox?.address ?? accountName(user)}? Mail to them still arrives. ${page.form.reason === REASON_WITHHELD ? 'The person will be told, and it ends by itself.' : statementDelivery(user, 'pause')}`} action="Pause outgoing mail" busy={working} ready={restrictionReady} onConfirm={() => page.restrict('mail-outbound')} onCancel={() => page.cancel()}>

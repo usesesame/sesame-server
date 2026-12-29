@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, User } from '../src/lib/types'
+import { choicesOf, pick } from './choices'
 
 const api = vi.hoisted(() => ({ request: vi.fn(), mutate: vi.fn() }))
 
@@ -165,11 +166,11 @@ test('suspends with a reason from the list after the inline confirmation and uns
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(reason.tagName).toBe('SELECT')
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
+  expect(reason.textContent).toContain('Choose a reason')
+  expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
-  await fireEvent.change(reason, { target: { value: 'payment_fraud' } })
+  await pick(reason, 'payment_fraud')
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
   expect(promptMock).not.toHaveBeenCalled()
@@ -223,7 +224,7 @@ test('cancelling a suspension sends nothing', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(screen.getByLabelText('Reason'), 'abuse')
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByLabelText('Reason')).toBeNull()
   expect(api.mutate).not.toHaveBeenCalled()
@@ -463,10 +464,10 @@ test('warns a user with a reason from the list after the inline confirmation', a
   await fireEvent.click(await screen.findByRole('button', { name: 'Warn' }))
   expect(api.mutate).not.toHaveBeenCalled()
   const reason = screen.getByLabelText('Reason, shown in the warning') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
+  expect(await choicesOf(reason)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
   const confirm = screen.getByRole('button', { name: 'Send warning' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
-  await fireEvent.change(reason, { target: { value: 'phishing' } })
+  await pick(reason, 'phishing')
   await fireEvent.click(confirm)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' })
   expect(screen.queryByRole('button', { name: 'Pause outgoing mail' })).toBeNull()
@@ -490,8 +491,8 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(screen.getByText('Sending')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'person_asked'])
-  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'person_asked'])
+  await pick(reason, 'abuse')
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
   expect(await screen.findByText('Paused by staff, Abuse of the service')).toBeTruthy()
@@ -515,21 +516,21 @@ test('lets staff set statement of reasons source and facts', async () => {
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  await pick(reason, 'abuse')
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
-  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
   const suspendReason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(suspendReason, { target: { value: 'abuse' } })
+  await pick(suspendReason, 'abuse')
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(pauseReasonAgain, { target: { value: 'abuse' } })
+  await pick(pauseReasonAgain, 'abuse')
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
-  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', {
@@ -559,7 +560,7 @@ test.each([
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: open }))
-  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'reason_withheld' } })
+  await pick(screen.getByLabelText('Reason'), 'reason_withheld')
   expect(screen.getByText(warning)).toBeTruthy()
   expect(screen.getByText('At most 48 hours from now.')).toBeTruthy()
   expect(screen.queryByLabelText('How this was found')).toBeNull()
@@ -658,7 +659,7 @@ test('a username account shows its name, its recovery email state and portal not
   expect(await screen.findByText(/^Send ada a warning in the portal\?/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Suspend ada\? .*posted to the account notices\./)).toBeTruthy()
 })
 
@@ -724,12 +725,12 @@ test('a username account with a mailbox and no recovery email is emailed at its 
   expect(await screen.findByText(/^Email lin a warning\?/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Suspend lin\? .*posted to the account notices\./)).toBeTruthy()
   expect(screen.queryByText(/Suspend lin\? .*mailbox/)).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Pause outgoing mail for lin@example\.invalid\? .*sent to the account mailbox\./)).toBeTruthy()
 })
 
@@ -744,11 +745,11 @@ test('an account with an email and a mailbox names both for a pause and only the
   await findUser()
   expect(await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/sent to the account email\.$/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/sent to the account email and mailbox\.$/)).toBeTruthy()
 })
 

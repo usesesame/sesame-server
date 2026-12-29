@@ -696,6 +696,9 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 		if err := tx.Commit(); err != nil {
 			return MTAHookResponse{}, fmt.Errorf("commit outbound burst pause: %w", err)
 		}
+		if burst > state.Limit.Hour {
+			return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. A message to more than %d external recipients pauses sending. Contact Support for review.", burst)), nil
+		}
 		return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. This message exceeds the limit of %d external recipients in 60 minutes. Contact Support for review.", burst)), nil
 	}
 	if delta > state.Limit.Day-state.Sent.Day {

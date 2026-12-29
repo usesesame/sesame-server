@@ -13,7 +13,8 @@ const (
 	SendingLimitHourMax = 250
 	SendingLimitDayMax  = 2000
 	SendingLimitDaysMax = 90
-	heldBackMax         = 100
+	heldBackPageSize    = 100
+	HeldBackPagesMax    = 1000
 )
 
 var OutgoingPauseHours = map[int]bool{1: true, 3: true, 12: true, 24: true}
@@ -67,19 +68,20 @@ func (s *Store) SetSendingLimit(ctx context.Context, actor Account, accountID, i
 			return err
 		}
 		lowered := change.Limit.Hour < sending.Usual.Hour || change.Limit.Day < sending.Usual.Day
+		raised := change.Limit.Hour > sending.Usual.Hour || change.Limit.Day > sending.Usual.Day
 		switch {
 		case change.Limit == sending.Usual:
 			return ErrUsualLimit
-		case !lowered && change.Reason != "person_asked":
+		case raised && change.Reason != "person_asked":
 			return ErrRaiseReason
-		case !lowered && current.active:
+		case raised && current.active:
 			return ErrRaiseWhilePaused
 		}
 		var until time.Time
 		err = tx.QueryRowContext(ctx, `
 			UPDATE sesame_mail_mailboxes
-			SET outbound_limit_hour = $2, outbound_limit_day = $3, outbound_limit_set_at = NOW(),
-				outbound_limit_until = NOW() + make_interval(days => $4), updated_at = NOW()
+			SET outbound_limit_hour = $2, outbound_limit_day = $3, outbound_limit_set_at = statement_timestamp(),
+				outbound_limit_until = statement_timestamp() + make_interval(days => $4), updated_at = statement_timestamp()
 			WHERE account_id = $1
 			RETURNING outbound_limit_until
 		`, accountID, change.Limit.Hour, change.Limit.Day, change.Days).Scan(&until)
@@ -108,7 +110,7 @@ func (s *Store) ClearSendingLimit(ctx context.Context, actor Account, accountID,
 		var hour, day int64
 		err = tx.QueryRowContext(ctx, `
 			SELECT outbound_limit_hour, outbound_limit_day FROM sesame_mail_mailboxes
-			WHERE account_id = $1 AND outbound_limit_until > NOW()
+			WHERE account_id = $1 AND outbound_limit_until > statement_timestamp()
 		`, accountID).Scan(&hour, &day)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -150,11 +152,11 @@ func (s *Store) PauseOutgoingMail(ctx context.Context, actor Account, hours int,
 
 func (s *Store) ResumeOutgoingMail(ctx context.Context, actor Account, ipHash string) error {
 	return s.mutate(ctx, actor, "mail.outgoing.resume", "mail", "", ipHash, map[string]any{}, func(tx *sql.Tx) error {
-		return affected(tx.ExecContext(ctx, `DELETE FROM sesame_mail_outgoing_pause`))
+		return affected(tx.ExecContext(ctx, `DELETE FROM sesame_mail_outgoing_pause WHERE ends_at > statement_timestamp()`))
 	})
 }
 
-func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, ipHash string) ([]HeldBackPerson, bool, error) {
+func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, page int, ipHash string) ([]HeldBackPerson, bool, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.id, COALESCE(a.username, ''), COALESCE(a.email, ''), NOT m.outbound_enabled,
 			CASE WHEN m.outbound_enabled THEN '' ELSE COALESCE(m.outbound_paused_reason, '') END,
@@ -164,8 +166,8 @@ func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, ipHash string
 		JOIN sesame_accounts a ON a.id = m.account_id
 		WHERE NOT m.outbound_enabled OR m.outbound_limit_until > NOW()
 		ORDER BY m.outbound_enabled, COALESCE(m.outbound_paused_at, m.outbound_limit_set_at) DESC NULLS LAST, a.id
-		LIMIT $2
-	`, staffReasonPrefix+ReasonWithheld, heldBackMax+1)
+		LIMIT $2 OFFSET $3
+	`, staffReasonPrefix+ReasonWithheld, heldBackPageSize+1, (page-1)*heldBackPageSize)
 	if err != nil {
 		return nil, false, err
 	}
@@ -184,11 +186,11 @@ func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, ipHash string
 	if err := rows.Close(); err != nil {
 		return nil, false, err
 	}
-	if err := s.recordSearch(ctx, actor, "mail.people.list", "account", map[string]any{}, ipHash); err != nil {
+	if err := s.recordSearch(ctx, actor, "mail.people.list", "account", map[string]any{"page": page}, ipHash); err != nil {
 		return nil, false, err
 	}
-	if len(people) > heldBackMax {
-		return people[:heldBackMax], true, nil
+	if len(people) > heldBackPageSize {
+		return people[:heldBackPageSize], true, nil
 	}
 	return people, false, nil
 }

@@ -156,9 +156,9 @@ export class AccountsState implements PageState {
     this.form.limitDay = current.day
   }
 
-  setLimit(lowered: boolean) {
+  setLimit(raised: boolean) {
     const { limitHour: hour, limitDay: day, limitDays: days } = this.form
-    return this.confirm('mail-limit', 'POST', { hour, day, days, ...(lowered ? this.#restriction() : { reason: 'person_asked' }) })
+    return this.confirm('mail-limit', 'POST', { hour, day, days, ...(raised ? { reason: 'person_asked' } : this.#restriction()) })
   }
 
   extend(measure: Measure) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,7 +153,16 @@ func (a *api) adminPeopleHeldBack(response http.ResponseWriter, request *http.Re
 	if !ok || !a.requireMail(response) {
 		return
 	}
-	people, more, err := a.config.Admin.PeopleHeldBack(request.Context(), actor, a.adminIPHash(request))
+	page := 1
+	if value := request.URL.Query().Get("page"); value != "" {
+		number, err := strconv.Atoi(value)
+		if err != nil || number < 1 || number > adminstore.HeldBackPagesMax {
+			writeError(response, http.StatusBadRequest, "invalid_page", "Choose a page from the list.")
+			return
+		}
+		page = number
+	}
+	people, more, err := a.config.Admin.PeopleHeldBack(request.Context(), actor, page, a.adminIPHash(request))
 	if err != nil {
 		adminReadError(response, err)
 		return
@@ -165,8 +175,8 @@ func recipientsText(limit maildir.RecipientLimits) string {
 }
 
 func loweredLimitEmail(to string, news adminstore.SendingLimitNews, reason, source, details, webBaseURL string) AccountEmail {
-	return statementEmail(to, "Statement of reasons: the sending limit on your Sesame account was lowered",
-		"We have limited outgoing mail from your Sesame Mail address to "+recipientsText(news.Limit)+". Mail sent to you still arrives. This restriction applies worldwide and ends by itself on "+withheldEndText(news.Until)+".",
+	return statementEmail(to, "Statement of reasons: your Sesame sending limit",
+		"Your Sesame Mail address can now send to at most "+recipientsText(news.Limit)+". At least one of these numbers is below your usual limit. The limit covers outgoing mail only, applies worldwide and ends by itself on "+withheldEndText(news.Until)+". Any other restriction on your account stays in place.",
 		reason, source, details, webBaseURL)
 }
 
@@ -179,11 +189,11 @@ func sendingLimitEmail(to, subject, body, webBaseURL string) AccountEmail {
 }
 
 func raisedLimitEmail(to string, news adminstore.SendingLimitNews, webBaseURL string) AccountEmail {
-	return sendingLimitEmail(to, "Your Sesame sending limit is higher until "+withheldEndText(news.Until),
-		"You can now send to "+recipientsText(news.Limit)+". After "+withheldEndText(news.Until)+" your usual limit applies again.", webBaseURL)
+	return sendingLimitEmail(to, "Your Sesame sending limit until "+withheldEndText(news.Until),
+		"Your Sesame Mail address has a sending limit of "+recipientsText(news.Limit)+". After "+withheldEndText(news.Until)+" your usual limit applies again. Any other restriction on your account stays in place, and an unconfirmed account cannot send outside Sesame.", webBaseURL)
 }
 
 func usualLimitEmail(to, webBaseURL string) AccountEmail {
 	return sendingLimitEmail(to, "Your usual Sesame sending limit applies again",
-		"The temporary sending limit on your Sesame Mail address has ended early, and your usual limit applies again. If you have a question, contact Sesame support at the link below.", webBaseURL)
+		"The temporary sending limit on your Sesame Mail address has ended early, and your usual limit applies again. Any other restriction on your account stays in place. If you have a question, contact Sesame support at the link below.", webBaseURL)
 }
