@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, ChromeListingState } from '../src/lib/types'
 import App from '../src/App.svelte'
@@ -17,7 +17,7 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-function mockApi(states: (ChromeListingState | 'fail')[]) {
+function mockApi(states: (ChromeListingState | 'fail' | Promise<ChromeListingState>)[]) {
   let reads = 0
   const patches: string[] = []
   fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -31,7 +31,7 @@ function mockApi(states: (ChromeListingState | 'fail')[]) {
       const state = states[Math.min(reads, states.length - 1)]
       reads += 1
       if (state === 'fail') return jsonResponse({ error: { code: 'admin_store_unavailable', message: 'The admin store is unavailable.' } }, 503)
-      return jsonResponse({ publications: [], chrome: state })
+      return jsonResponse({ publications: [], chrome: await state })
     }
     if (url.endsWith('/v1/admin/flags/browser_extension_visible') && method === 'PATCH') {
       patches.push(String(init?.body ?? ''))
@@ -82,4 +82,17 @@ test('keeps a failed refresh visible and leaves the switch on after the change s
   expect(screen.queryByText(/The website now links|The switch is on/)).toBeNull()
   expect(value()).toBe('true')
   expect(patches).toHaveLength(1)
+})
+
+test('keeps the switch locked until the change was read back', async () => {
+  let answer!: (state: ChromeListingState) => void
+  const patches = mockApi([{ listingUrl: listing, visible: false, public: [] }, new Promise((resolve) => { answer = resolve })])
+  await turnOn()
+  await waitFor(() => expect(patches).toHaveLength(1))
+  const field = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Show the Chrome extension on the website' })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect([field().disabled, field().value]).toEqual([true, 'true'])
+  answer({ listingUrl: listing, visible: true, public: [] })
+  await waitFor(() => expect(field().disabled).toBe(false))
+  expect(field().value).toBe('true')
 })

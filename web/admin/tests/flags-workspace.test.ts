@@ -12,7 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
-import { findShowing, pick, showing } from './choices'
+import { choicesOf, findShowing, pick, showing } from './choices'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -138,8 +138,9 @@ async function openMailRegistration(read: () => Flag) {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Feature flags' }))
   expect(await screen.findByText('Mail test registration')).toBeTruthy()
-  expect(screen.queryByRole('option', { name: 'Public' })).toBeNull()
-  return screen.getByLabelText('Mail test registration setting') as HTMLButtonElement
+  const setting = screen.getByLabelText('Mail test registration setting') as HTMLButtonElement
+  expect(await choicesOf(setting)).toEqual(['closed', 'invite'])
+  return setting
 }
 
 test('Mail test confirms the pause with the current revision and allows invitation-only resumption', async () => {

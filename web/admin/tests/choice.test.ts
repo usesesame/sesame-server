@@ -96,18 +96,20 @@ test('no page uses a native dropdown', () => {
   expect(files.filter((name) => /<select[\s>]/.test(readFileSync(`src/${name}`, 'utf8')))).toEqual([])
 })
 
-test('the second half of a double click does not press what was under the menu', async () => {
+test('the second half of a double click presses neither a button nor a label that was under the menu', async () => {
   const pressed = vi.fn()
-  document.body.addEventListener('click', pressed)
+  const under = document.body.appendChild(document.createElement('div'))
+  under.innerHTML = '<label><input type="radio"> End the plan now</label><button>Refund payment</button>'
+  const [label, button] = [under.querySelector('label')!, under.querySelector('button')!]
+  button.addEventListener('click', pressed)
   render(Choice, { label: 'What happened', options, value: '', onPick: vi.fn() })
-  await fireEvent.click(trigger())
-  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Spam' }))
-  pressed.mockClear()
-  await fireEvent.click(document.body, { detail: 2 })
-  expect(pressed).not.toHaveBeenCalled()
-  await fireEvent.click(document.body, { detail: 1 })
-  expect(pressed).toHaveBeenCalledOnce()
-  document.body.removeEventListener('click', pressed)
+  for (const [target, detail] of [[label, 2], [button, 2], [button, 1]] as const) {
+    await fireEvent.click(trigger())
+    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Spam' }))
+    await fireEvent.click(target, { detail })
+    expect([under.querySelector('input')!.checked, pressed.mock.calls.length]).toEqual([false, detail === 1 ? 1 : 0])
+  }
+  under.remove()
 })
 
 test.each(['Enter', ' '])('holding %j opens the menu and chooses nothing', async (key) => {

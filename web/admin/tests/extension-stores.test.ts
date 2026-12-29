@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import ExtensionStoresWorkspace from '../src/lib/releases/ExtensionStoresWorkspace.svelte'
 import type { ExtensionPublication } from '../src/lib/types'
-import { pick } from './choices'
+import { choose, pick } from './choices'
 
 function publication(overrides: Partial<ExtensionPublication> = {}): ExtensionPublication {
   return {
@@ -52,6 +52,7 @@ test('records a built package with a valid digest and rejects an invalid one', a
   const digest = screen.getByPlaceholderText('64 hex characters') as HTMLInputElement
   const bytes = screen.getByLabelText('Package bytes') as HTMLInputElement
   const filename = screen.getByPlaceholderText('sesame-extension-0.1.0-chrome.zip') as HTMLInputElement
+  await choose('Store', 'Firefox Add-ons')
   await fireEvent.input(version, { target: { value: '0.1.0' } })
   await fireEvent.input(digest, { target: { value: 'zz' } })
   await fireEvent.input(bytes, { target: { value: '48213' } })
@@ -60,7 +61,7 @@ test('records a built package with a valid digest and rejects an invalid one', a
   await fireEvent.input(digest, { target: { value: 'a'.repeat(64) } })
   expect((screen.getByRole('button', { name: 'Record built package' }) as HTMLButtonElement).disabled).toBe(false)
   await fireEvent.click(screen.getByRole('button', { name: 'Record built package' }))
-  expect(onAccept).toHaveBeenCalledWith({ store: 'chrome', version: '0.1.0', packageSha256: 'a'.repeat(64), filename: 'sesame-extension-0.1.0-chrome.zip', packageBytes: 48213 })
+  expect(onAccept).toHaveBeenCalledWith({ store: 'firefox', version: '0.1.0', packageSha256: 'a'.repeat(64), filename: 'sesame-extension-0.1.0-chrome.zip', packageBytes: 48213 })
 })
 
 test('shows evidence and audit history', () => {

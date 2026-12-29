@@ -12,7 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
-import {  } from './choices'
+import { choose } from './choices'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -74,9 +74,11 @@ test('saves plan changes', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Plans' }))
   await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Starter Plus' } })
   await fireEvent.input(screen.getByLabelText('Price'), { target: { value: '5.99' } })
+  await choose('Billing', 'Yearly')
   await fireEvent.click(screen.getByLabelText('Available'))
   await fireEvent.click(screen.getByRole('button', { name: 'Save plan' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/plans/plan-starter', 'PATCH', expect.objectContaining({
+    billing: 'yearly',
     id: 'plan-starter',
     name: 'Starter Plus',
     price: '5.99',

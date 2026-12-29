@@ -43,7 +43,9 @@
   }
 
   function dropSecondClick(event: MouseEvent) {
-    if (event.detail > 1) event.stopImmediatePropagation()
+    if (event.detail < 2) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
   }
 
   function pick(next: Value) {

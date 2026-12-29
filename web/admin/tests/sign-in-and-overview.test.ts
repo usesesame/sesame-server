@@ -15,7 +15,6 @@ vi.mock('../src/lib/api', () => {
 
 import App from '../src/App.svelte'
 import { APIError } from '../src/lib/api'
-import {  } from './choices'
 
 const admin: AdminAccount = {
   id: 'ops',
