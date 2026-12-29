@@ -1304,6 +1304,34 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   complaint limits then count only mail after the resume. The audit entry keeps the reason it replaced
   or cleared. An account without a mailbox answers `404`. Both need step-up and
   `users:manage`.
+- `POST /v1/admin/users/{accountID}/mail-limit` takes
+  `{hour,day,days,reason,source?,details?}` and gives one mailbox its own limit
+  on recipients outside Sesame, `hour` in 60 minutes and `day` in 24 hours, for
+  `days` days. `hour` is 1 to 250, `day` is at least `hour` and at most 2000,
+  and `days` is 1 to 90. When either number is below the usual limit, `reason`
+  is `abuse`, `account_takeover` or `person_asked`, and a
+  `statement-of-reasons` email with the end is queued in the same transaction.
+  Otherwise the reason has to be `person_asked`, and the person gets a short
+  notice. The usual limit answers `409 usual_limit`, and raising the limit of a
+  paused mailbox answers `409 mail_paused`. The limit ends by itself without a
+  job. After a pause is lifted, a limit set before that can only lower the
+  usual one. A message to more recipients than the higher of both hourly limits
+  still pauses the mailbox. `DELETE` on the same path returns the person to the
+  usual limit and tells them, or answers `404` when no own limit runs. Both
+  need step-up and `mail:control`, which only `super` has, and write
+  `mail.limit.set` or `mail.limit.clear`.
+- `POST /v1/admin/mail/outgoing-pause` takes `{hours}`, one of 1, 3, 12 or 24,
+  and pauses new mail to addresses outside Sesame for everyone until then.
+  Sending it again moves the end. The engine then answers `451 4.7.1`, and the
+  message counts toward no limit. Mail between Sesame addresses, incoming mail
+  and mail the engine already accepted are not affected. `DELETE` ends the
+  pause, or answers `404` when there is none. Both need step-up and
+  `mail:control`, exist only in the project profile and write
+  `mail.outgoing.pause` or `mail.outgoing.resume`.
+- `GET /v1/admin/mail/people` returns `{people,more}` for `users:read`, at most
+  100 people whose outgoing mail is paused or who have their own limit now,
+  with the account ID, username, email, the pause reason and the ends. It
+  writes a `mail.people.list` audit entry.
 - `reason_withheld` is a suspension or pause whose reason the owner can't give
   yet. Only a `super` admin can set, change, extend or lift it, and anyone else
   gets `403 owner_only_restriction`. It needs `endsAt`, an RFC 3339 time at most
@@ -1368,9 +1396,11 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   in the same transaction as its audit entry. It answers `503` when the email
   outbox cannot take part in that transaction. It needs step-up and
   `users:manage`.
-- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedAt?,outboundPausedUntil?,outboundPauseExtensions?}`
-  when the account has a mailbox, and `suspendedUntil?` and
-  `suspensionExtensions?` beside `suspendedReason?`. The start of a pause, both
+- `GET /v1/admin/users/{accountID}` includes `mailbox?:{address,outboundEnabled,outboundPausedReason?,outboundPausedAt?,outboundPausedUntil?,outboundPauseExtensions?,sending?}`
+  when the account has a mailbox. `sending` has the `usual` limit, the `limit`
+  that applies now, what was `sent` in the last 60 minutes and 24 hours, and
+  `endsAt` while the person has an own limit. `suspendedUntil?` and
+  `suspensionExtensions?` come beside `suspendedReason?`. The start of a pause, both
   ends and both counts are present only for `reason_withheld`, and a count is
   left out until the first extension. The person's own mailbox answer and the engine's directory answer never carry a
   pause reason.
@@ -1534,6 +1564,9 @@ route decoding.
   still wait to be erased. `hours` has at most 30 days of UTC hours with the
   number of readings, the longest queue, the longest delay, the last mailbox
   total and the least free space. An hour without readings is absent.
+  `outgoingPause` is `{startedAt,endsAt}` while mail to outside addresses is
+  paused for everyone, null when it is not, and absent on a server without
+  Mail.
 - `GET /v1/admin/system/config` returns the feature-flag document for
   `system:read`.
 - `GET /v1/admin/support?status=overdue` requires `support:read`. It matches

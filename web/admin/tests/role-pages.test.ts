@@ -15,7 +15,7 @@ const requests: Record<string, string[]> = {
   Plans: ['/v1/admin/plans'],
   Administrators: ['/v1/admin/admins'],
   'Audit log': ['/v1/admin/audit/me?size=100'],
-  Mail: ['/v1/admin/mail/health'],
+  Mail: ['/v1/admin/mail/health', '/v1/admin/mail/people'],
   System: ['/v1/admin/system/config', '/v1/admin/system/health'],
 }
 const projectPages = ['Releases', 'Plans', 'Mail']
@@ -25,7 +25,7 @@ const withHealth = ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/
 const roles: [Role, string[], Record<string, string[]>][] = [
   ['super', ['Overview', 'Support', 'Accounts', 'Mail', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
   ['support', ['Overview', 'Support', 'Accounts', 'Audit log'], {}],
-  ['ops', ['Overview', 'Mail', 'Releases', 'Feature flags', 'System', 'Audit log'], { Overview: withHealth }],
+  ['ops', ['Overview', 'Mail', 'Releases', 'Feature flags', 'System', 'Audit log'], { Overview: withHealth, Mail: ['/v1/admin/mail/health'] }],
   ['billing', ['Overview', 'Accounts', 'Plans', 'Audit log'], {}],
   ['readonly', ['Overview', 'Support', 'Accounts', 'Mail', 'Releases', 'Feature flags', 'Plans', 'System', 'Administrators', 'Audit log'], { Overview: withHealth, 'Audit log': wholeAudit }],
 ]
@@ -145,10 +145,10 @@ const allAudit = ['Action', 'Admin ID', 'From', 'To', 'Apply filters', 'Export C
 const allowed: Record<string, Record<string, string[]>> = {
   super: {
     Overview: [...ticketTotals, ...health, ...graph], ...tickets,
-    Accounts: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Delete account', 'Add to owner update ring', ...money, 'Revoke', ...links],
+    Accounts: [...noSearch, ...links], 'an account': [...opened, ...moderation.slice(0, -1), 'Change sending limit', 'Suspend', 'Delete account', 'Add to owner update ring', ...money, 'Revoke', ...links],
     'Feature flags': flags, Releases: releases, Plans: [...plan, 'Save plan'],
     Administrators: ['Administrator email', 'Role for the new administrator', ...off(['Create setup link']), 'Role for super@example.invalid', ...off(['Suspend', 'Delete']), 'Role for ops@example.invalid', 'Suspend', 'Delete'],
-    'Audit log': allAudit, System: [], Mail: mail,
+    'Audit log': allAudit, System: [], Mail: ['Pause for everyone', 'Find a person', ...mail],
   },
   support: { Overview: [...ticketTotals, ...graph], ...tickets, Accounts: [...noSearch, ...links], 'an account': [...opened, ...moderation, 'Revoke', ...links], 'Audit log': ownAudit },
   ops: { Overview: health, 'Feature flags': flags, Releases: releases, 'Audit log': ownAudit, System: [], Mail: mail },
@@ -156,7 +156,7 @@ const allowed: Record<string, Record<string, string[]>> = {
   readonly: {
     Overview: [...ticketTotals, ...health, ...graph], ...readTickets, Accounts: noSearch, 'an account': opened,
     'Feature flags': off(flags), Releases: [...off([extension]), 'Package records'], Plans: off(plan),
-    Administrators: off(['Role for super@example.invalid', 'Role for ops@example.invalid']), 'Audit log': allAudit, System: [], Mail: mail,
+    Administrators: off(['Role for super@example.invalid', 'Role for ops@example.invalid']), 'Audit log': allAudit, System: [], Mail: ['Find a person', ...mail],
   },
 }
 
@@ -170,7 +170,7 @@ test.each(roles)('%s gets exactly these controls on every page', async (role, pa
     ticket('ticket-closed', { status: 'closed' }),
   ]
   server.routes['GET /v1/admin/mail/health'] = () => ({
-    configured: true, deletions: { waiting: 0 }, hours: [{ hour: new Date().toISOString(), readings: 1, queuedPeak: 0, overdueSecondsPeak: 0, mailboxBytes: 4096, diskFreeBytesMin: 140 }],
+    configured: true, outgoingPause: null, deletions: { waiting: 0 }, hours: [{ hour: new Date().toISOString(), readings: 1, queuedPeak: 0, overdueSecondsPeak: 0, mailboxBytes: 4096, diskFreeBytesMin: 140 }],
     current: { sampledAt: new Date().toISOString(), freshForMs: 80_000, problems: [], queued: 0, overdueSeconds: 0, mailboxBytes: 4096, diskUsedBytes: 60, diskTotalBytes: 200, backupAgeSeconds: 600, certificateDaysLeft: 40 },
   })
   server.routes['GET /v1/admin/invites'] = () => ({ invites: [{ id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }], more: false })

@@ -651,18 +651,12 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 	if err := lockMailboxOwnerTx(ctx, tx, sender.MailboxID); err != nil {
 		return MTAHookResponse{}, err
 	}
-	var outboundEnabled bool
-	var resumedAt sql.NullTime
-	err = tx.QueryRowContext(ctx, `
-		SELECT outbound_enabled, outbound_resumed_at
-		FROM sesame_mail_mailboxes
-		WHERE id = $1
-		FOR UPDATE
-	`, sender.MailboxID).Scan(&outboundEnabled, &resumedAt)
+	var row sendingRow
+	err = tx.QueryRowContext(ctx, `SELECT `+sendingColumns+` FROM sesame_mail_mailboxes WHERE id = $1 FOR UPDATE`, sender.MailboxID).Scan(row.targets()...)
 	if err != nil {
 		return MTAHookResponse{}, fmt.Errorf("lock mailbox for outbound check: %w", err)
 	}
-	if !outboundEnabled {
+	if !row.enabled {
 		return rejectHook(550, "5.7.1", "Outbound mail is temporarily paused for this mailbox"), nil
 	}
 
@@ -677,36 +671,38 @@ func (s *Service) recordAndEnforceOutboundBurst(ctx context.Context, sender reci
 	if !account.EmailVerified {
 		return rejectHook(550, "5.7.1", "Verify your email address in Account before sending outside Sesame."), nil
 	}
-	established := now.Sub(account.CreatedAt) >= establishedAge && (!resumedAt.Valid || now.Sub(resumedAt.Time) >= establishedAge)
-	limits := s.cfg.SendingLimits.forAccount(account.PaidMail, established)
-	var sentHour, sentDay int64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
-			COALESCE(SUM(recipient_count) FILTER (WHERE occurred_at > $2), 0)::BIGINT,
-			COALESCE(SUM(recipient_count), 0)::BIGINT
-		FROM sesame_mail_outbound_events
-		WHERE mailbox_id = $1 AND event_type = 'sent' AND occurred_at > $3
-	`, sender.MailboxID, now.Add(-time.Hour), now.Add(-24*time.Hour)).Scan(&sentHour, &sentDay); err != nil {
-		return MTAHookResponse{}, fmt.Errorf("sum outbound recipients: %w", err)
+	pause, err := outgoingPause(ctx, tx, now)
+	if err != nil {
+		return MTAHookResponse{}, err
+	}
+	if pause != nil {
+		return rejectHook(451, "4.7.1", "Sending outside Sesame is paused for everyone. Try again later."), nil
+	}
+	state, err := s.sending(ctx, tx, sender.MailboxID, account, row, now)
+	if err != nil {
+		return MTAHookResponse{}, err
 	}
 
 	delta := int64(externalCount)
-	if delta > limits.Hour {
+	if burst := max(state.Usual.Hour, state.Limit.Hour); delta > burst {
 		reason := "burst_rate_exceeded"
-		limit := fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", limits.Hour, limits.Day)
+		limit := fmt.Sprintf("Your address tried to send one message to %d recipients outside Sesame. A message to more than %d pauses sending.", delta, burst)
+		if state.EndsAt == nil {
+			limit = fmt.Sprintf("Your address tried to send to more recipients than its limit of %d an hour or %d a day for an account of its age.", state.Usual.Hour, state.Usual.Day)
+		}
 		if err := s.pauseMailboxAndAlertTx(ctx, tx, sender.MailboxID, "critical", reason, "Outbound mail paused after a large recipient burst", limit, now); err != nil {
 			return MTAHookResponse{}, err
 		}
 		if err := tx.Commit(); err != nil {
 			return MTAHookResponse{}, fmt.Errorf("commit outbound burst pause: %w", err)
 		}
-		return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. This message exceeds the limit of %d external recipients in 60 minutes. Contact Support for review.", limits.Hour)), nil
+		return rejectHook(550, "5.7.1", fmt.Sprintf("Sending paused. This message exceeds the limit of %d external recipients in 60 minutes. Contact Support for review.", burst)), nil
 	}
-	if delta > limits.Day-sentDay {
-		return recipientLimitResponse(limits.Day, "24 hours"), nil
+	if delta > state.Limit.Day-state.Sent.Day {
+		return recipientLimitResponse(state.Limit.Day, "24 hours"), nil
 	}
-	if delta > limits.Hour-sentHour {
-		return recipientLimitResponse(limits.Hour, "60 minutes"), nil
+	if delta > state.Limit.Hour-state.Sent.Hour {
+		return recipientLimitResponse(state.Limit.Hour, "60 minutes"), nil
 	}
 
 	eventID, err := randomID("ev")

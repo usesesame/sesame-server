@@ -221,6 +221,10 @@ func statementOfReasonsEmail(to string, measure adminstore.Measure, reason, sour
 		subject = "Statement of reasons: outgoing mail was paused on your Sesame account"
 		measureParagraph = "We have paused outgoing mail from your Sesame Mail address. Mail sent to you still arrives. This restriction applies worldwide and lasts until we review your account and lift it."
 	}
+	return statementEmail(to, subject, measureParagraph, reason, source, details, webBaseURL)
+}
+
+func statementEmail(to, subject, measureParagraph, reason, source, details, webBaseURL string) AccountEmail {
 	sourceParagraph := "This decision followed our own review of account activity."
 	if reason == "person_asked" {
 		sourceParagraph = "This action followed a request from the account holder."

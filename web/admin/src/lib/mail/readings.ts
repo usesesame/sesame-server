@@ -18,7 +18,7 @@ export function duration(seconds: number): string {
   return `${Math.floor(hours / 24)} days`
 }
 
-function since(value: string) {
+export function moment(value: string) {
   const then = new Date(value)
   if (then.toDateString() !== new Date().toDateString()) return date(value)
   return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(then)
@@ -32,7 +32,7 @@ function daysLeft(days: number) {
 const percentFree = ({ diskTotalBytes: total, diskUsedBytes: used }: MailReading) => total && used !== undefined ? Math.floor(((total - used) * 100) / total) : undefined
 
 const PROBLEMS: Record<MailProblem, (current: MailReading) => News> = {
-  silent: (current) => ({ level: 'bad', text: `No numbers since ${since(current.sampledAt)}` }),
+  silent: (current) => ({ level: 'bad', text: `No numbers since ${moment(current.sampledAt)}` }),
   overdue: (current) => ({ level: 'bad', text: `Deliveries are up to ${duration(current.overdueSeconds ?? 0)} late` }),
   disk: (current) => ({ level: 'bad', text: `Disk has ${percentFree(current) ?? 0}% free` }),
   backup: (current) => ({ level: 'warn', text: `Last backup was ${duration(current.backupAgeSeconds ?? 0)} ago` }),
@@ -41,7 +41,18 @@ const PROBLEMS: Record<MailProblem, (current: MailReading) => News> = {
 }
 const ORDER = Object.keys(PROBLEMS) as MailProblem[]
 
-export function liveMailNews({ report, failed }: { report: LiveMailReport | null; failed: boolean }): News[] | null {
+type LiveMailState = { report: LiveMailReport | null; failed: boolean }
+
+export function liveMailNews(live: LiveMailState): News[] | null {
+  const readings = readingNews(live)
+  const pause = !live.failed && live.report?.outgoingPause
+  if (!pause) return readings
+  const others = (readings ?? []).filter((news) => news.level !== 'ok')
+  const paused: News = { level: 'warn', text: `Sending is paused until ${moment(pause.endsAt)}` }
+  return [...others.filter((news) => news.level === 'bad'), paused, ...others.filter((news) => news.level === 'warn')]
+}
+
+function readingNews({ report, failed }: LiveMailState): News[] | null {
   if (failed) return [{ level: 'warn', text: 'Could not be checked' }]
   if (!report?.configured) return null
   if (!report.current) return [{ level: 'warn', text: 'Waiting for the first numbers' }]

@@ -1,8 +1,11 @@
 export type Role = 'super' | 'support' | 'ops' | 'billing' | 'readonly'
-export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'mail:retry' | 'support:manage' | 'support:read' | 'diagnostics:read'
+export type Permission = 'users:read' | 'users:manage' | 'users:delete' | 'flags:manage' | 'releases:write' | 'plans:write' | 'licences:write' | 'admins:manage' | 'audit:all' | 'system:read' | 'mail:retry' | 'mail:control' | 'support:manage' | 'support:read' | 'diagnostics:read'
 export type AdminAccount = { id: string; email: string; role: Role; mfaVerified: boolean; suspended: boolean; createdAt: string; lastLoginAt?: string; permissions: Permission[] }
 export type User = { id: string; username?: string; email: string; emailVerified: boolean; ready: boolean; betaAccess: boolean; suspendedAt?: string; suspendedReason?: string; suspendedUntil?: string; suspensionExtensions?: number; createdAt: string; sessionCount: number; deviceCount: number; sessions?: Session[]; devices?: Device[]; licences?: SyncLicence[]; mailbox?: UserMailbox }
-export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string; outboundPausedAt?: string; outboundPausedUntil?: string; outboundPauseExtensions?: number }
+export type UserMailbox = { address: string; outboundEnabled: boolean; outboundPausedReason?: string; outboundPausedAt?: string; outboundPausedUntil?: string; outboundPauseExtensions?: number; sending?: Sending }
+export type SendingLimit = { hour: number; day: number }
+export type Sending = { usual: SendingLimit; limit: SendingLimit; sent: SendingLimit; endsAt?: string }
+export type HeldBackPerson = { accountId: string; username?: string; email?: string; paused: boolean; pausedReason?: string; pausedUntil?: string; limitUntil?: string }
 export type SyncLicence = { id: string; product: string; source: 'manual' | 'billing' | 'refund'; status: 'pending' | 'active' | 'grace_period' | 'expired' | 'revoked'; issuedAt: string; expiresAt?: string; graceEndsAt?: string }
 export type Session = { id: string; label: string; createdAt: string; lastSeenAt: string; expiresAt: string }
 export type Device = { id: string; name: string; connectedAt: string; expiresAt: string }
@@ -71,7 +74,8 @@ export type MailReading = {
   certificateDaysLeft?: number
 }
 export type MailHour = { hour: string; readings: number; queuedPeak?: number; overdueSecondsPeak?: number; mailboxBytes?: number; diskFreeBytesMin?: number }
-export type LiveMailReport = { configured: false } | { configured: true; current: MailReading | null; deletions: { waiting: number; oldestAgeSeconds?: number }; hours: MailHour[] }
+export type OutgoingPause = { startedAt: string; endsAt: string }
+export type LiveMailReport = { outgoingPause?: OutgoingPause | null } & ({ configured: false } | { configured: true; current: MailReading | null; deletions: { waiting: number; oldestAgeSeconds?: number }; hours: MailHour[] })
 
 export type SystemMailConfig = { supportNotifyEmailConfigured: boolean; emailDeliveryConfigured: boolean }
 

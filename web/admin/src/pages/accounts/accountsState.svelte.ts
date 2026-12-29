@@ -1,14 +1,14 @@
 import { writable } from 'svelte/store'
 import { APIError, mutate, request } from '../../lib/api'
-import type { InviteCreation, User } from '../../lib/types'
+import type { InviteCreation, SendingLimit, User } from '../../lib/types'
 import { REASON_WITHHELD, type Measure } from '../../lib/withheld'
 import type { PageState, SessionState } from '../../session/session.svelte'
 import { refundSentence, type RefundAction, type RefundAnswer, type RefundPreview } from './refund'
 
-type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; licenceEnd: string; refundReason: string; refundAction: '' | RefundAction }
+type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; licenceEnd: string; refundReason: string; refundAction: '' | RefundAction; limitHour: number | null; limitDay: number | null; limitDays: number }
 
 function emptyForm(): ConfirmationForm {
-  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', licenceEnd: '', refundReason: '', refundAction: '' }
+  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', licenceEnd: '', refundReason: '', refundAction: '', limitHour: null, limitDay: null, limitDays: 7 }
 }
 
 export class AccountsState implements PageState {
@@ -90,6 +90,11 @@ export class AccountsState implements PageState {
     }
   }
 
+  async show(id: string) {
+    await this.#session.openPage('users')
+    if (this.#session.page === 'users') await this.open(id)
+  }
+
   async #loadUsers(turn = this.#turn) {
     if (!this.#term) {
       this.users = []
@@ -143,6 +148,17 @@ export class AccountsState implements PageState {
 
   restrict(measure: Measure) {
     return this.confirm(measure, 'POST', this.#restriction())
+  }
+
+  askLimit(current: SendingLimit) {
+    this.ask('user-limit-mail')
+    this.form.limitHour = current.hour
+    this.form.limitDay = current.day
+  }
+
+  setLimit(lowered: boolean) {
+    const { limitHour: hour, limitDay: day, limitDays: days } = this.form
+    return this.confirm('mail-limit', 'POST', { hour, day, days, ...(lowered ? this.#restriction() : { reason: 'person_asked' }) })
   }
 
   extend(measure: Measure) {

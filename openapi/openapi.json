@@ -3487,6 +3487,113 @@
         "x-sesame-registration-pattern": "/v1/admin/mail/health"
       }
     },
+    "/v1/admin/mail/outgoing-pause": {
+      "post": {
+        "operationId": "postV1AdminMailOutgoingPause",
+        "summary": "POST admin pause outgoing mail",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminPauseOutgoingMail",
+        "x-sesame-registration-pattern": "/v1/admin/mail/outgoing-pause"
+      },
+      "delete": {
+        "operationId": "deleteV1AdminMailOutgoingPause",
+        "summary": "DELETE admin resume outgoing mail",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminResumeOutgoingMail",
+        "x-sesame-registration-pattern": "/v1/admin/mail/outgoing-pause"
+      }
+    },
+    "/v1/admin/mail/people": {
+      "get": {
+        "operationId": "getV1AdminMailPeople",
+        "summary": "GET admin people held back",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminPeopleHeldBack",
+        "x-sesame-registration-pattern": "/v1/admin/mail/people"
+      }
+    },
     "/v1/admin/overview": {
       "get": {
         "operationId": "getV1AdminOverview",
@@ -5053,6 +5160,100 @@
         "x-sesame-availability": "configured-admin-only",
         "x-sesame-handler": "adminUserAction",
         "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/devices/{deviceID}"
+      }
+    },
+    "/v1/admin/users/{accountID}/mail-limit": {
+      "post": {
+        "operationId": "postV1AdminUsersAccountIDMailLimit",
+        "summary": "POST admin set sending limit",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminSetSendingLimit",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-limit"
+      },
+      "delete": {
+        "operationId": "deleteV1AdminUsersAccountIDMailLimit",
+        "summary": "DELETE admin clear sending limit",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "adminOrigin": [],
+            "adminSession": [],
+            "adminCsrfCookie": [],
+            "adminCsrfHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountID",
+            "in": "path",
+            "required": true,
+            "description": "Opaque account id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "admin-session-csrf",
+        "x-sesame-availability": "configured-admin-only",
+        "x-sesame-handler": "adminClearSendingLimit",
+        "x-sesame-registration-pattern": "/v1/admin/users/{accountID}/mail-limit"
       }
     },
     "/v1/admin/users/{accountID}/mail-outbound": {
@@ -8910,5 +9111,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "project",
-  "x-sesame-operation-count": 222
+  "x-sesame-operation-count": 227
 }

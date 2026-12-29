@@ -34,7 +34,7 @@
     overview: new OverviewState(session),
     support: new SupportState(session),
     users: new AccountsState(session),
-    mail: new MailState(),
+    mail: new MailState(session),
     flags: new FlagsState(session),
     releases: new ReleasesState(session),
     plans: new PlansState(session),
@@ -110,7 +110,7 @@
     {:else if session.page === 'users'}
       <AccountsPage {session} page={pages.users} />
     {:else if session.page === 'mail'}
-      <MailPage live={pages.mail.live} />
+      <MailPage {session} page={pages.mail} onOpenAccount={(id) => pages.users.show(id)} />
     {:else if session.page === 'flags'}
       <FlagsPage {session} page={pages.flags} />
     {:else if session.page === 'plans'}

@@ -171,7 +171,7 @@
         {/each}
         {#each ticks as tick (tick.t)}
           {@const at = kind === 'columns' ? middle(tick.t) : x(tick.t)}
-          {#if at > left - 2}<text class="tick" x={Math.min(width - 20, Math.max(left + 14, at))} y={height - 5} text-anchor="middle">{tick.text}</text>{/if}
+          {#if at > left - 2}<text class="tick" x={Math.min(width - Math.max(20, tick.text.length * 3.250), Math.max(left + 14, at))} y={height - 5} text-anchor="middle">{tick.text}</text>{/if}
         {/each}
         <g clip-path="url(#{id}-clip)">
           {#if kind === 'columns'}

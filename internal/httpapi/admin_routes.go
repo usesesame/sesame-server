@@ -109,6 +109,14 @@ func (a *api) adminUserView(response http.ResponseWriter, request *http.Request)
 		adminReadError(response, err)
 		return
 	}
+	if user.Mailbox != nil && a.config.MailDir != nil {
+		sending, err := a.config.MailDir.Sending(request.Context(), user.ID)
+		if err != nil {
+			adminReadError(response, err)
+			return
+		}
+		user.Mailbox.Sending = &sending
+	}
 	writeJSON(response, http.StatusOK, map[string]any{"user": user})
 }
 
@@ -286,24 +294,37 @@ func (a *api) adminUserAction(action string, enable bool) http.HandlerFunc {
 	}
 }
 
-func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID string, measure adminstore.Measure, input suspendUserRequest) (adminstore.RestrictionNotice, bool) {
-	reason := input.Reason
-	source := strings.TrimSpace(input.Source)
+func checkStatement(response http.ResponseWriter, reason, source, details string) (string, string, bool) {
+	source, details = strings.TrimSpace(source), strings.TrimSpace(details)
 	if !statementSources[source] {
 		writeError(response, http.StatusBadRequest, "invalid_statement_source", "Choose whether this decision came from a notice or from Sesame's own review.")
-		return adminstore.RestrictionNotice{}, false
+		return "", "", false
 	}
-	details := strings.TrimSpace(input.Details)
 	if utf8.RuneCountInString(details) > statementDetailsMax || strings.ContainsRune(details, '\x00') {
 		writeError(response, http.StatusBadRequest, "invalid_statement_details", "Facts for the statement of reasons must be 1,500 characters or fewer.")
-		return adminstore.RestrictionNotice{}, false
+		return "", "", false
 	}
 	if details != "" && containsSecretShapedText(details) {
 		writeError(response, http.StatusBadRequest, "secret_shaped_content", "Remove passwords, codes, keys, tokens, and vault data before sending this statement of reasons.")
+		return "", "", false
+	}
+	switch {
+	case reason == "person_asked":
+		source = "person_asked"
+	case source == "":
+		source = "own_initiative"
+	}
+	return source, details, true
+}
+
+func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http.Request, accountID string, measure adminstore.Measure, input suspendUserRequest) (adminstore.RestrictionNotice, bool) {
+	reason := input.Reason
+	source, details, ok := checkStatement(response, reason, input.Source, input.Details)
+	if !ok {
 		return adminstore.RestrictionNotice{}, false
 	}
 	if reason == adminstore.ReasonWithheld {
-		if source != "" || details != "" {
+		if strings.TrimSpace(input.Source) != "" || details != "" {
 			writeError(response, http.StatusBadRequest, "invalid_statement_details", "A withheld reason takes no source and no facts.")
 			return adminstore.RestrictionNotice{}, false
 		}
@@ -316,12 +337,6 @@ func (a *api) buildRestrictionNotice(response http.ResponseWriter, request *http
 	if input.EndsAt != nil {
 		writeError(response, http.StatusBadRequest, "invalid_restriction_end", "Only a restriction whose reason is withheld takes an end.")
 		return adminstore.RestrictionNotice{}, false
-	}
-	if source == "" {
-		source = "own_initiative"
-	}
-	if reason == "person_asked" {
-		source = "person_asked"
 	}
 	notice := adminstore.RestrictionNotice{
 		Source:     source,

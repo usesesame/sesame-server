@@ -7,8 +7,8 @@ import (
 )
 
 type RecipientLimits struct {
-	Hour int64
-	Day  int64
+	Hour int64 `json:"hour"`
+	Day  int64 `json:"day"`
 }
 
 type SendingLimits struct {

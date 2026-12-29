@@ -57,19 +57,28 @@ func (a *api) adminMailHealth(response http.ResponseWriter, request *http.Reques
 	if _, ok := a.requireAdminPermission(response, request, adminstore.PermissionSystemRead); !ok {
 		return
 	}
-	if !a.config.recordsMailHealth() {
-		writeJSON(response, http.StatusOK, map[string]any{"configured": false})
-		return
-	}
 	ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 	defer cancel()
+	answer := map[string]any{"configured": false}
+	if a.config.MailDir != nil {
+		pause, err := a.config.MailDir.OutgoingPause(ctx)
+		if err != nil {
+			requestLog(request.Context()).Error("Sesame admin could not read the pause on outgoing mail", "error", err)
+			writeError(response, http.StatusServiceUnavailable, "mail_health_unavailable", "Mail health could not be loaded.")
+			return
+		}
+		answer["outgoingPause"] = pause
+	}
+	if !a.config.recordsMailHealth() {
+		writeJSON(response, http.StatusOK, answer)
+		return
+	}
 	report, err := a.config.MailHealth.Report(ctx, time.Now())
 	if err != nil {
 		requestLog(request.Context()).Error("Sesame admin could not read the mail health", "error", err)
 		writeError(response, http.StatusServiceUnavailable, "mail_health_unavailable", "Mail health could not be loaded.")
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{
-		"configured": true, "current": report.Current, "deletions": report.Deletions, "hours": report.Hours,
-	})
+	answer["configured"], answer["current"], answer["deletions"], answer["hours"] = true, report.Current, report.Deletions, report.Hours
+	writeJSON(response, http.StatusOK, answer)
 }

@@ -57,6 +57,7 @@ export class SessionState {
   get canAuditAll() { return this.#is('super', 'readonly') }
   get canSystem() { return this.me?.permissions.includes('system:read') ?? false }
   get canMail() { return this.projectProfile && this.canSystem }
+  get canControlMail() { return this.me?.permissions.includes('mail:control') ?? false }
   get canManageReleases() { return this.projectProfile && (this.me?.permissions.includes('releases:write') ?? false) }
   get canViewReleases() { return this.projectProfile && (this.canManageReleases || this.#is('readonly')) }
   get canOwnerRelease() { return this.projectProfile && this.canEditFlags }
