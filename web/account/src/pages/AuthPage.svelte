@@ -8,6 +8,7 @@
   import { parseSafeOAuthNext } from '../lib/oauth-next'
   import { conditionalPasskeysAvailable, passkeysSupported, signInWithPasskey } from '../lib/passkey'
   import PasswordField from '../lib/PasswordField.svelte'
+  import BrandMark from '../lib/BrandMark.svelte'
   import { siteOrigin } from '../lib/runtime-config'
   import Notice from '../lib/Notice.svelte'
   import Icon from '../lib/Icon.svelte'
@@ -280,7 +281,7 @@
 <section class="auth-page">
   <div class="auth-column">
     {#if isRegistering && !registrationLoading && !registrationError && !registrationAllowed}
-      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <BrandMark kind="auth-mark" />
       <h1>Invite only for now</h1>
       <div class="auth-form registration-closed">
         <p>Open your invitation link, or ask for one.</p>
@@ -288,13 +289,13 @@
         <a class="button button-soft" href="/login">Back to sign in</a>
       </div>
     {:else if step === 'code' && created}
-      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <BrandMark kind="auth-mark" />
       <h1>Save your recovery code</h1>
       <div class="auth-form">
         <RecoveryCodeStep code={created.recoveryCode} username={created.account.username ?? ''} onDone={afterCode} />
       </div>
     {:else if step === 'email' && created}
-      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <BrandMark kind="auth-mark" />
       <h1>{deliveryStopped ? 'Your account is ready' : 'Confirm your recovery email'}</h1>
       <div class="auth-form">
         {#if deliveryStopped}
@@ -315,7 +316,7 @@
         {/if}
       </div>
     {:else}
-      <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+      <BrandMark kind="auth-mark" />
       <h1>{isRegistering ? 'Create your account' : 'Sign in'}</h1>
       <p class="auth-lede">Not your vault's master password.</p>
       <form class="auth-form" on:submit|preventDefault={submit} novalidate={isRegistering} aria-busy={registrationLoading || submitting}>

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: 'https://api.test.invalid' }))
 
+import { ABUSE_KINDS } from '../src/lib/abuse'
 import ReportAbusePage from '../src/pages/ReportAbusePage.svelte'
 
 const fetchMock = vi.fn()
@@ -21,10 +22,16 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function choose(kind: string) {
+  const label = ABUSE_KINDS.find((option) => option.value === kind)!.label
+  await fireEvent.click(screen.getByRole('button', { name: 'What happened' }))
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: label }))
+}
+
 async function fill(kind = 'phishing') {
   await fireEvent.input(screen.getByLabelText('Your email'), { target: { value: 'reporter@example.invalid' } })
   await fireEvent.input(screen.getByLabelText('Address you are reporting'), { target: { value: 'sender@mail.example.invalid' } })
-  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: kind } })
+  await choose(kind)
   await fireEvent.input(screen.getByLabelText('Details'), { target: { value: 'It asked for my bank login on a fake page.' } })
   await fireEvent.click(screen.getByLabelText(/I confirm in good faith/))
 }
@@ -36,9 +43,9 @@ test('sends a report with a proof of work and shows the reference', async () => 
     return jsonResponse({ reference: 'ticket-fixture' }, 202)
   })
   render(ReportAbusePage)
-  await fireEvent.input(screen.getByLabelText('Your name'), { target: { value: 'Alex Rivera' } })
+  await fireEvent.input(screen.getByLabelText(/^Your name/), { target: { value: 'Alex Rivera' } })
   await fill()
-  await fireEvent.input(screen.getByLabelText('Message headers'), { target: { value: 'Received: from mail.example.invalid' } })
+  await fireEvent.input(screen.getByLabelText(/^Message headers/), { target: { value: 'Received: from mail.example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send report' }))
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Report ticket-fixture received' })).toBeTruthy())
   const [, challengeInit] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/auth/work-challenge'))!
@@ -57,7 +64,7 @@ test('sends a report with a proof of work and shows the reference', async () => 
 test('announces the warning against pasting images for child abuse reports', async () => {
   render(ReportAbusePage)
   expect(screen.queryByText(/Don't paste or attach images/)).toBeNull()
-  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'child_abuse' } })
+  await choose('child_abuse')
   const note = screen.getByText(/Don't paste or attach images/)
   expect(note.closest('[aria-live="polite"]')).not.toBeNull()
 })
@@ -146,7 +153,7 @@ test('allows an anonymous child abuse report without an email and resets the bon
   const bonaFideField = screen.getByLabelText(/I confirm in good faith/) as HTMLInputElement
   expect(emailField.required).toBe(true)
   expect(bonaFideField.required).toBe(true)
-  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'child_abuse' } })
+  await choose('child_abuse')
   expect(emailField.required).toBe(false)
   expect(screen.getByText(/Optional for child sexual abuse reports/)).toBeTruthy()
   await fireEvent.input(screen.getByLabelText('Address you are reporting'), { target: { value: 'sender@mail.example.invalid' } })
@@ -154,7 +161,7 @@ test('allows an anonymous child abuse report without an email and resets the bon
   await fireEvent.click(bonaFideField)
   await fireEvent.click(screen.getByRole('button', { name: 'Send report' }))
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Report ticket-anon received' })).toBeTruthy())
-  expect(screen.getByText(/submitted this report without an email address/)).toBeTruthy()
+  expect(screen.getByText(/You gave no email address/)).toBeTruthy()
   const [, init] = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/v1/abuse/reports'))!
   const body = JSON.parse(String(init.body))
   expect(body.email).toBeUndefined()
@@ -173,7 +180,7 @@ test('tells someone in danger to call 112 before sending an urgent report', asyn
   const emailField = screen.getByLabelText('Your email') as HTMLInputElement
   expect(screen.queryByText(/112/)).toBeNull()
   expect(emailField.required).toBe(true)
-  await fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'danger' } })
+  await choose('danger')
   const notice = screen.getByText(/Call 112 first/)
   expect(notice.closest('[aria-live="polite"]')).not.toBeNull()
   expect(notice.compareDocumentPosition(screen.getByLabelText('Details')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

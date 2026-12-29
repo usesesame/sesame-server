@@ -2,11 +2,14 @@
   import { onMount, tick } from 'svelte'
   import { getNotificationPreferences, type Account } from '../lib/auth'
   import { siteOrigin } from '../lib/runtime-config'
-  import SupportChoice from '../lib/SupportChoice.svelte'
-  import { browserLabel, browserOptions, desktopVersions } from '../lib/support-details'
+  import { sentenceCase, when } from '../lib/when'
+  import Choice from '../lib/Choice.svelte'
+  import { SAFE_TO_SEND, browserLabel, browserOptions, desktopVersions } from '../lib/support-details'
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
+  import Toast from '../lib/Toast.svelte'
   import Icon from '../lib/Icon.svelte'
+  import { fold, grow, rise } from '../lib/motion'
   import {
     findSecretShapedText,
     getSupportMetadata,
@@ -47,6 +50,7 @@
   let ticketsLoading = false
   let ticketLoading = false
   let portalError = ''
+  let actionError = ''
   const replies = new Map<string, string>()
   let reply = ''
   let versions: string[] = []
@@ -67,10 +71,15 @@
   let dismissedHelp: string[] = []
 
   $: updating = lifecycleWorking || replySending
+  $: sentDetails = selectedTicket ? [
+    selectedTicket.appVersion && `Sesame ${selectedTicket.appVersion}`,
+    selectedTicket.diagnosticCode && `Diagnostic code ${selectedTicket.diagnosticCode}`,
+    selectedTicket.browserIntegration && `Browser autofill: ${browserLabel(selectedTicket.browserIntegration)}`,
+    selectedTicket.requestId && `Request ID ${selectedTicket.requestId}`,
+  ].filter(Boolean) : []
   $: hasDraft = Boolean(category !== 'general' || subject.trim() || message.trim() || appVersion || browserIntegration || diagnosticCode || requestId)
   $: browserChoices = browserIntegration && !browserOptions.some(option => option.value === browserIntegration)
     ? [...browserOptions, { value: browserIntegration, label: browserLabel(browserIntegration) }] : browserOptions
-  $: guidance = CATEGORY_GUIDANCE[category]
   $: help = matchHelp(HELP_ENTRIES, category, `${subject} ${message}`).filter((entry) => !dismissedHelp.includes(entry.id))
   $: related = relatedOpenTickets(tickets, category)
   $: if (draftReady) saveSupportDraft({ category, subject, message })
@@ -200,7 +209,7 @@
   const statusLabels: Record<SupportTicketStatus, string> = {
     open: 'Open',
     in_progress: 'In review',
-    waiting: 'Reply sent',
+    waiting: 'Waiting',
     closed: 'Closed',
   }
   const statusKinds: Record<SupportTicketStatus, 'ok' | 'warn' | 'idle'> = {
@@ -210,10 +219,8 @@
     closed: 'idle',
   }
 
-  const shortDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' })
-
   function formatDate(value: string) {
-    return new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+    return sentenceCase(when(value, { withTime: true }))
   }
 
   async function loadTickets(refreshThread = true) {
@@ -225,15 +232,12 @@
     try {
       const list = await getSupportTickets()
       if (request !== ticketListRequest) return
-      const first = ticketsLoaded || selectedTicket ? null : list.find(ticket => ticket.unreadCount > 0) ?? list[0]
       tickets = list
       ticketsLoaded = true
       if (formOpen || ticketSelection !== selectionAtStart || ticketLoading) return
       if (!tickets.length) {
         selectedTicket = null
         formOpen = true
-      } else if (first) {
-        void selectTicket(first.id)
       } else if (selectedTicket && !tickets.some(ticket => ticket.id === selectedTicket?.id)) {
         selectedTicket = null
       } else if (refreshThread && selectedTicket) {
@@ -241,7 +245,7 @@
       }
     } catch (reason) {
       if (request !== ticketListRequest) return
-      if (!ticketsLoaded && !selectedTicket && ticketSelection === selectionAtStart) formOpen = true
+      if (!tickets.length && !selectedTicket && ticketSelection === selectionAtStart) formOpen = true
       portalError = reason instanceof Error ? reason.message : 'Your support requests could not be loaded.'
     } finally {
       if (request === ticketListRequest) ticketsLoading = false
@@ -257,6 +261,7 @@
       const ticket = await getSupportTicket(id)
       if (selection !== ticketSelection) return false
       selectedTicket = ticket
+      if (!tickets.some(item => item.id === ticket.id)) tickets = [ticket, ...tickets]
       formOpen = false
       receipt = ''
       reply = replies.get(ticket.id) ?? ''
@@ -269,8 +274,28 @@
     }
   }
 
+  function enterView() {
+    if (account && !window.history.state?.supportView) window.history.pushState({ supportView: true }, '')
+  }
+
+  function returnToList() {
+    if (window.history.state?.supportView) window.history.back()
+    else void showList()
+  }
+
+  function historyMoved(event: PopStateEvent) {
+    if (event.state?.supportView || window.location.hash === '#top' || (!formOpen && !selectedTicket)) return
+    if (sending || updating) window.history.pushState({ supportView: true }, '')
+    else if (tickets.length) void showList()
+  }
+
+  export function openList() {
+    if ((formOpen || selectedTicket) && !sending && !updating) returnToList()
+  }
+
   async function openTicket(id: string) {
     if (!(await selectTicket(id))) return
+    enterView()
     await tick()
     document.getElementById('support-thread-title')?.focus()
   }
@@ -312,22 +337,23 @@
   }
 
   async function openForm() {
-    ++ticketSelection
-    ticketLoading = false
+    if (draftReady && !formOpen && !selectedTicket) enterView()
+    dropLateReads()
+    selectedTicket = null
     receipt = ''
     formOpen = true
     await tick()
     document.getElementById('new-request')?.focus()
   }
 
-  async function backToRequest() {
-    if (!selectedTicket || sending) return
-    ++ticketSelection
-    ticketLoading = false
-    formOpen = false
-    reply = replies.get(selectedTicket.id) ?? ''
+  async function showList() {
+    dropLateReads()
+    selectedTicket = null
+    receipt = ''
+    formOpen = tickets.length === 0
+    if (!ticketsLoaded) void loadTickets()
     await tick()
-    document.getElementById('support-thread-title')?.focus()
+    document.getElementById(formOpen ? 'new-request' : 'support-requests-heading')?.focus()
   }
 
   function helpHref(link: { path: string; site?: boolean }) {
@@ -341,10 +367,16 @@
     else replies.delete(selectedTicket.id)
   }
 
+  function dropLateReads() {
+    ++ticketSelection
+    ticketLoading = false
+  }
+
   async function sendReply() {
     if (!selectedTicket || replySending || lifecycleWorking) return
-    portalError = ''
-    if (replySecretSignal) { portalError = `Remove ${replySecretSignal} before sending.`; return }
+    actionError = ''
+    if (replySecretSignal) { actionError = `Remove ${replySecretSignal} before sending.`; return }
+    dropLateReads()
     replySending = true
     try {
       const updated = await replyToSupportTicket(selectedTicket.id, reply.trim())
@@ -352,7 +384,7 @@
       updateReply('')
       await loadTickets(false)
     } catch (reason) {
-      portalError = reason instanceof Error ? reason.message : 'Your reply could not be sent.'
+      actionError = reason instanceof Error ? reason.message : 'Your reply could not be sent.'
     } finally {
       replySending = false
     }
@@ -360,8 +392,9 @@
 
   async function changeTicketLifecycle(action: 'close' | 'reopen') {
     if (!selectedTicket || lifecycleWorking || replySending) return
+    dropLateReads()
     lifecycleWorking = true
-    portalError = ''
+    actionError = ''
     try {
       const updated = action === 'close'
         ? await closeSupportTicket(selectedTicket.id)
@@ -369,210 +402,176 @@
       selectedTicket = updated
       await loadTickets(false)
     } catch (reason) {
-      portalError = reason instanceof Error ? reason.message : 'That request could not be updated.'
+      actionError = reason instanceof Error ? reason.message : 'That request could not be updated.'
     } finally {
       lifecycleWorking = false
     }
   }
 </script>
 
-<div class="page support-page" class:has-requests={tickets.length > 0}>
+<svelte:window on:popstate={historyMoved} />
+<svelte:document on:visibilitychange={() => { if (!document.hidden && ticketsLoaded && !formOpen && !updating && !ticketLoading) void loadTickets() }} />
+
+{#snippet back()}
+  <button class="button button-text button-sm support-back" type="button" on:click={returnToList} disabled={sending || updating}><Icon name="chevron" />All requests</button>
+{/snippet}
+
+<div class="page support-page">
   <PageHeader title="Support" />
 
-  {#if account}
-    <section class="group request-tools" aria-labelledby="support-requests-heading">
-      <div class="group-head">
-        <h2 class="section-title" id="support-requests-heading" tabindex="-1">Your requests</h2>
-        <div class="button-row button-row-end">
-          <button class="button button-text button-sm" type="button" on:click={() => loadTickets()} disabled={ticketsLoading || sending || updating}>{ticketsLoading ? 'Refreshing…' : 'Refresh'}</button>
-          {#if showForm && selectedTicket && !tickets.some(item => item.id === selectedTicket?.id)}
-            <button type="button" class="button button-secondary button-sm" disabled={sending} on:click={backToRequest}>Back to request</button>
-          {/if}
-          {#if !showForm}<button class="button button-secondary button-sm" type="button" on:click={openForm} disabled={updating}>{hasDraft ? 'Continue draft' : 'New request'}</button>{/if}
-        </div>
-      </div>
-      {#if portalError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{portalError}</p>{/if}
-    </section>
-  {:else}
-    <Notice title="Want a request history?">
-      <p class="notice-body"><a href="/login">Sign in</a> before sending. Guest requests still enter the same staff queue, but a reference number alone never grants access to their contents.</p>
+  {#if !account}
+    <Notice title="Sign in to keep your requests in one place.">
+      <a slot="action" class="button button-secondary button-sm" href="/login">Sign in</a>
     </Notice>
   {/if}
+  {#if portalError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{portalError}<button class="button button-text button-sm" type="button" on:click={() => loadTickets()} disabled={ticketsLoading}>Try again</button></p>{/if}
 
-  <div class="support-workspace" class:with-history={tickets.length > 0}>
-    {#if account}
-      {#if ticketsLoading && tickets.length === 0 && !showForm && !selectedTicket}
-        <p class="rows-empty" role="status">Loading your requests…</p>
-      {:else if tickets.length === 0 && ticketsLoaded && !selectedTicket && !receipt}
-        <p class="visually-hidden">No requests yet.</p>
-      {:else if tickets.length > 0}
-        <div class="support-ticket-list" role="group" aria-label="Your support requests">
-          {#each tickets as ticket (ticket.id)}
-            <button
-              type="button"
-              aria-current={!showForm && selectedTicket?.id === ticket.id ? 'true' : undefined}
-              disabled={sending || updating}
-              on:click={() => openTicket(ticket.id)}
-            >
-              <span class="ticket-main">
-                <strong>{ticket.subject}</strong>
-                <small>{supportCategoryLabel(ticket.category)}</small>
-              </span>
-              <span class="ticket-end">
-                <time datetime={ticket.updatedAt} title={formatDate(ticket.updatedAt)}>{shortDate.format(new Date(ticket.updatedAt))}</time>
-                <span class={`status status-${statusKinds[ticket.status]}`}>{statusLabels[ticket.status]}</span>
-                {#if ticket.unreadCount > 0}
-                  <span class="tag tag-warn ticket-unread" aria-label={`${ticket.unreadCount} unread support ${ticket.unreadCount === 1 ? 'reply' : 'replies'}`}>{ticket.unreadCount}</span>
-                {/if}
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    {/if}
-    {#if showForm}
-      <div class="support-intake">
+  {#if showForm}
+    <section class="group" aria-labelledby="new-request" in:rise>
+      {#if tickets.length > 0}<div class="group-head">{@render back()}</div>{/if}
+      <div class="support-card">
+        <h2 class="support-title" id="new-request" tabindex="-1">{receipt ? 'Request sent' : 'New request'}</h2>
         {#if receipt}
           <div class="support-receipt" role="status">
-            <h2 class="support-title" id="new-request" tabindex="-1">Request {receipt}</h2>
-            <p class="group-note">{account ? 'Your request was sent. Follow replies here.' : 'Keep this reference for any follow-up.'}</p>
+            <p class="row-meta">Request {receipt}. {account ? 'Replies appear here.' : 'Keep this reference for any follow-up.'}</p>
             <div class="button-row">
-              {#if account}
-                <button class="button" type="button" disabled={ticketLoading} on:click={() => openTicket(receipt)}>View request</button>
-              {/if}
+              {#if account}<button class="button" type="button" disabled={ticketLoading} on:click={() => openTicket(receipt)}>View request</button>{/if}
               <button class="button button-secondary" type="button" on:click={openForm}>Send another request</button>
             </div>
           </div>
         {:else}
-          <h2 class="support-title" id="new-request" tabindex="-1">New request</h2>
-          {#if resumedDraft}<p class="group-note" role="status">We kept your unfinished request. Check the topic and message before sending.</p>{/if}
-          <p class="support-response-expectation">We aim to reply within 3 business days.</p>
+          {#if resumedDraft}<p class="row-meta" role="status">We kept your unfinished request. Check the topic and message before sending.</p>{/if}
           {#if related.length > 0}
-            <Notice title="Open request on this topic" role="status" label="Existing request">
-              <p class="notice-body">{related[0].subject}</p>
-              <button slot="action" class="button button-secondary button-sm" type="button" disabled={sending || ticketLoading} on:click={() => openTicket(related[0].id)}>Open request</button>
-            </Notice>
+            <div transition:fold>
+              <Notice title="Open request on this topic" role="status" label="Existing request">
+                <p class="notice-body">{related[0].subject}</p>
+                <button slot="action" class="button button-secondary button-sm" type="button" disabled={sending || ticketLoading} on:click={() => openTicket(related[0].id)}>Open request</button>
+              </Notice>
+            </div>
           {/if}
-          <form on:submit|preventDefault={submit}>
-            <fieldset class="support-form" disabled={sending}>
-              {#if !account}<label>Email<input type="email" bind:value={email} autocomplete="email" required maxlength="254" /></label>{/if}
-              <SupportChoice label="Topic" options={SUPPORT_CATEGORIES} bind:value={category} />
-              <label>Short title<input type="text" bind:value={subject} required minlength="3" maxlength="120" /></label>
-              <label>Message<textarea bind:value={message} required minlength="20" maxlength="4000" rows="5" placeholder={guidance.placeholder} aria-describedby="support-safety" aria-invalid={secretSignal ? 'true' : undefined}></textarea></label>
-              <p id="support-safety" class={secretSignal ? 'inline-notice inline-danger' : 'field-hint'}>{#if secretSignal}<Icon name="error" size={15} />{/if}{secretSignal ? `This looks like ${secretSignal}. Remove it before sending.` : 'Leave out passwords, sign-in codes and recovery keys.'}</p>
-              <details class="support-info">
-                <summary><Icon name="chevron" />What to include</summary>
-                <aside class="support-guide" aria-label="What to include">
-                  <div><h3>Helpful</h3><ul>{#each guidance.include as item (item)}<li>{item}</li>{/each}</ul></div>
-                  <div><h3>Never send</h3><ul><li>Passwords or codes</li><li>Vault or export files</li><li>Recovery kits or keys</li></ul></div>
-                </aside>
-              </details>
-              {#if help.length > 0}
-                <section class="support-help" aria-label="Answers that may help">
-                  <h3>Suggested answers</h3>
-                  {#each help as entry (entry.id)}
-                    <article>
-                      <h4>{entry.title}</h4>
-                      <p>{entry.answer}</p>
-                      <div class="button-row">
-                        {#if entry.link}<a class="button button-text button-sm button-flush" href={helpHref(entry.link)}>{entry.link.label}</a>{/if}
-                        <button class="button button-text button-sm" type="button" on:click={() => (dismissedHelp = [...dismissedHelp, entry.id])}>Not what I need</button>
-                      </div>
-                    </article>
-                  {/each}
-                </section>
-              {/if}
-              <details class="support-advanced" bind:open={detailsOpen} on:toggle={loadVersions}>
-                <summary><Icon name="chevron" />Technical details <span>Optional</span></summary>
-                <div class="support-advanced-fields">
-                  <div class="version-field">
-                    <label>App version<input type="text" bind:value={appVersion} maxlength="40" placeholder="Version number" /></label>
-                    {#if versions?.length}
-                      <div class="version-options" role="group" aria-label="Released desktop versions">
-                        {#each versions as version (version)}
-                          <button type="button" aria-pressed={version === appVersion} on:click={() => appVersion = version}>{version}</button>
-                        {/each}
-                      </div>
-                    {/if}
-                  </div>
-                  <label>Diagnostic code<input type="text" bind:value={diagnosticCode} on:invalid={(event) => invalidDetail(event, 'Diagnostic code')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="UI-7F2A" /></label>
-                  {#if category === 'browser_helper' || browserPrefilled || browserIntegration}
-                    <SupportChoice label="Browser autofill setup" options={browserChoices} bind:value={browserIntegration} />
+        <form on:submit|preventDefault={submit}>
+          <fieldset class="support-form" disabled={sending}>
+            {#if !account}<label>Email<input type="email" bind:value={email} autocomplete="email" required maxlength="254" /></label>{/if}
+            <Choice label="Topic" options={SUPPORT_CATEGORIES} bind:value={category} />
+            <label>Short title<input type="text" bind:value={subject} required minlength="3" maxlength="120" /></label>
+            <label>Message<textarea bind:value={message} required minlength="20" maxlength="4000" rows="5" placeholder={CATEGORY_GUIDANCE[category].placeholder} aria-describedby="support-safety" aria-invalid={secretSignal ? 'true' : undefined}></textarea></label>
+            <p id="support-safety" class={secretSignal ? 'inline-notice inline-danger' : 'field-hint'}>{#if secretSignal}<Icon name="error" size={15} />{/if}{secretSignal ? `This looks like ${secretSignal}. Remove it before sending.` : SAFE_TO_SEND}</p>
+            {#if help.length > 0}
+              <section class="support-help" aria-label="Answers that may help" transition:fold>
+                <h3>Suggested answers</h3>
+                {#each help as entry (entry.id)}
+                  <article transition:fold>
+                    <h4>{entry.title}</h4>
+                    <p>{entry.answer}</p>
+                    <div class="button-row">
+                      {#if entry.link}<a class="button button-text button-sm button-flush" href={helpHref(entry.link)}>{entry.link.label}</a>{/if}
+                      <button class="button button-text button-sm" type="button" on:click={() => (dismissedHelp = [...dismissedHelp, entry.id])}>Not what I need</button>
+                    </div>
+                  </article>
+                {/each}
+              </section>
+            {/if}
+            <details class="support-advanced" bind:open={detailsOpen} on:toggle={loadVersions}>
+              <summary><Icon name="chevron" />Technical details <span>Optional</span></summary>
+              <div class="support-advanced-fields">
+                <div class="version-field">
+                  <label>App version<input type="text" bind:value={appVersion} maxlength="40" placeholder="Version number" /></label>
+                  {#if versions?.length}
+                    <div class="version-options" role="group" aria-label="Released desktop versions">
+                      {#each versions as version (version)}
+                        <button type="button" aria-pressed={version === appVersion} on:click={() => appVersion = version}>{version}</button>
+                      {/each}
+                    </div>
                   {/if}
-                  <label>Request ID<input type="text" bind:value={requestId} on:invalid={(event) => invalidDetail(event, 'Request ID')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="req-1234" /></label>
                 </div>
-                {#if detailError}<p class="inline-notice inline-danger" role="alert">{detailError}</p>{/if}
-              </details>
-              <p class="support-email-note">{emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account/notifications">Change your reply email setting</a>.{/if}</p>
-              {#if error}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{error}</p>{/if}
-              <div class="button-row"><button class="button" type="submit" disabled={sending || ticketLoading || !!secretSignal}>{sending ? 'Sending…' : 'Send request'}</button></div>
-            </fieldset>
+                <label>Diagnostic code<input type="text" bind:value={diagnosticCode} on:invalid={(event) => invalidDetail(event, 'Diagnostic code')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="UI-7F2A" /></label>
+                {#if category === 'browser_helper' || browserPrefilled || browserIntegration}
+                  <Choice label="Browser autofill setup" options={browserChoices} bind:value={browserIntegration} />
+                {/if}
+                <label>Request ID<input type="text" bind:value={requestId} on:invalid={(event) => invalidDetail(event, 'Request ID')} on:input={() => detailError = ''} maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="req-1234" /></label>
+              </div>
+              {#if detailError}<p class="inline-notice inline-danger" role="alert">{detailError}</p>{/if}
+            </details>
+            <p class="support-email-note">We aim to reply within 3 business days. {emailNotice}{#if showEmailSettingsLink}&nbsp;<a href="/account">Change your reply email setting</a>.{/if}</p>
+            {#if error}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{error}</p>{/if}
+            <div class="button-row"><button class="button" type="submit" disabled={sending || ticketLoading || !!secretSignal}>{sending ? 'Sending…' : 'Send request'}</button></div>
+          </fieldset>
+        </form>
+        {/if}
+      </div>
+    </section>
+  {:else if selectedTicket}
+    <section class="group" aria-labelledby="support-thread-title" in:rise>
+      <div class="group-head">
+        {@render back()}
+        {#if selectedTicket.canClose}<button class="button button-text button-sm" type="button" disabled={updating} on:click={() => changeTicketLifecycle('close')}>{lifecycleWorking ? 'Closing…' : 'Close request'}</button>
+        {:else if selectedTicket.canReopen}<button class="button button-secondary button-sm" type="button" disabled={updating} on:click={() => changeTicketLifecycle('reopen')}>{lifecycleWorking ? 'Reopening…' : 'Reopen request'}</button>{/if}
+      </div>
+      <div class="support-card support-thread" aria-live="polite" {@attach grow}>
+        <header class="support-thread-head">
+          <div>
+            <h3 use:acknowledge={selectedTicket} id="support-thread-title" tabindex="-1">{selectedTicket.subject}</h3>
+            <p class="row-meta row-facts"><span>{supportCategoryLabel(selectedTicket.category)}</span><span>Opened {when(selectedTicket.createdAt)}</span><span>Request {selectedTicket.id}</span></p>
+          </div>
+          <span class={`status status-${statusKinds[selectedTicket.status]}`}>{statusLabels[selectedTicket.status]}</span>
+        </header>
+        <div class="support-messages">
+          {#each selectedTicket.messages as item, index (item.id)}
+            <article class:staff={item.authorRole === 'staff'}>
+              <div><strong>{item.authorRole === 'staff' ? 'Sesame support' : 'You'}</strong><time datetime={item.createdAt}>{formatDate(item.createdAt)}</time></div>
+              <p>{item.body}</p>
+              {#if index === 0 && sentDetails.length > 0}<small class="row-facts">{#each sentDetails as detail (detail)}<span>{detail}</span>{/each}</small>{/if}
+            </article>
+          {/each}
+        </div>
+        {#if selectedTicket.status === 'closed'}
+          <p class="support-closed-note">{selectedTicket.autoClosed ? 'This request closed by itself after a period without messages.' : 'This request is closed.'} {selectedTicket.canReopen ? 'You can reopen it within 30 days of closing.' : 'Start a new request if you still need help.'}</p>
+        {:else}
+          <form class="support-reply" on:submit|preventDefault={sendReply}>
+            <label>Reply<textarea value={reply} on:input={event => updateReply(event.currentTarget.value)} disabled={updating} required minlength="2" maxlength="4000" rows="3" aria-describedby="support-reply-safety" aria-invalid={replySecretSignal ? 'true' : undefined}></textarea></label>
+            <div class="support-send">
+              <p id="support-reply-safety" class={replySecretSignal ? 'inline-notice inline-danger' : 'field-hint'}>{#if replySecretSignal}<Icon name="error" size={15} />{/if}{replySecretSignal ? `This looks like ${replySecretSignal}. Remove it before sending.` : SAFE_TO_SEND}</p>
+              <button class="button" type="submit" disabled={updating || reply.trim().length < 2 || !!replySecretSignal}>{replySending ? 'Sending…' : 'Send reply'}</button>
+            </div>
           </form>
         {/if}
       </div>
-    {:else if selectedTicket || tickets.length > 0}
-      <div class="support-thread" aria-live="polite">
-        {#if ticketLoading}
-          <p class="rows-empty">Loading request…</p>
-        {:else if selectedTicket}
-          <header class="support-thread-head">
-            <div>
-              <h3 use:acknowledge={selectedTicket} id="support-thread-title" tabindex="-1">{selectedTicket.subject}</h3>
-              <p class="row-meta row-facts">
-                <span>{supportCategoryLabel(selectedTicket.category)}</span>
-                <span>Opened {formatDate(selectedTicket.createdAt)}</span>
-              </p>
-            </div>
-            <span class={`status status-${statusKinds[selectedTicket.status]}`}>{statusLabels[selectedTicket.status]}</span>
-          </header>
-          <details class="support-info">
-            <summary><Icon name="chevron" />Request details</summary>
-            <p class="row-meta">Request {selectedTicket.id}</p>
-            <div class="row-meta row-facts support-ticket-meta">
-              {#if selectedTicket.appVersion}<span>Sesame <span class="version">{selectedTicket.appVersion}</span></span>{/if}
-              {#if selectedTicket.diagnosticCode}<span>Diagnostic code {selectedTicket.diagnosticCode}</span>{/if}
-              {#if selectedTicket.browserIntegration}<span>Browser autofill: {browserLabel(selectedTicket.browserIntegration)}</span>{/if}
-              {#if selectedTicket.requestId}<span>Request ID {selectedTicket.requestId}</span>{/if}
-            </div>
-          </details>
-          <div class="support-messages">
-            {#each selectedTicket.messages as item (item.id)}
-              <article class:staff={item.authorRole === 'staff'}>
-                <div><strong>{item.authorRole === 'staff' ? 'Sesame support' : 'You'}</strong><time datetime={item.createdAt}>{formatDate(item.createdAt)}</time></div>
-                <p>{item.body}</p>
-              </article>
-            {/each}
-          </div>
-          {#if selectedTicket.status === 'closed'}
-            <p class="support-closed-note">{selectedTicket.autoClosed ? 'This request closed automatically after a period of inactivity.' : 'This request is closed.'} {selectedTicket.canReopen ? 'You can reopen it within 30 days of closing.' : 'Start a new request if you still need help.'}</p>
-          {:else}
-            <form class="support-reply" on:submit|preventDefault={sendReply}>
-              <label>Add a follow-up<textarea value={reply} on:input={event => updateReply(event.currentTarget.value)} disabled={updating} required minlength="2" maxlength="4000" rows="4" aria-describedby="support-reply-safety" aria-invalid={replySecretSignal ? 'true' : undefined}></textarea></label>
-              <p id="support-reply-safety" class={replySecretSignal ? 'inline-notice inline-danger' : 'field-hint'}>{#if replySecretSignal}<Icon name="error" size={15} />{/if}{replySecretSignal ? `This looks like ${replySecretSignal}. Remove it before sending.` : 'Do not include credentials, codes, vault exports, or screenshots.'}</p>
-              <div class="button-row"><button class="button button-sm" type="submit" disabled={updating || reply.trim().length < 2 || !!replySecretSignal}>{replySending ? 'Sending…' : 'Send follow-up'}</button></div>
-            </form>
-          {/if}
-          <div class="support-lifecycle-actions">
-            {#if selectedTicket.canClose}<button class="button button-text button-sm button-flush" type="button" disabled={updating} on:click={() => changeTicketLifecycle('close')}>{lifecycleWorking ? 'Updating...' : 'Close request'}</button>
-            {:else if selectedTicket.canReopen}<button class="button button-secondary button-sm" type="button" disabled={updating} on:click={() => changeTicketLifecycle('reopen')}>{lifecycleWorking ? 'Updating...' : 'Reopen request'}</button>{/if}
-          </div>
-        {:else}
-          <p class="rows-empty">Choose a request to read its conversation.</p>
-        {/if}
+    </section>
+  {:else if tickets.length > 0}
+    <section class="group" aria-labelledby="support-requests-heading" in:rise>
+      <div class="group-head">
+        <h2 class="section-title" id="support-requests-heading" tabindex="-1">Your requests</h2>
+        <button class="button button-secondary button-sm" type="button" on:click={openForm}>{hasDraft ? 'Continue draft' : 'New request'}</button>
       </div>
-    {/if}
-  </div>
+      <ul class="rows support-tickets">
+        {#each tickets as ticket (ticket.id)}
+          <li>
+            <button type="button" disabled={ticketLoading} on:click={() => openTicket(ticket.id)}>
+              <span class="row-text">
+                <span class="row-name"><strong>{ticket.subject}</strong></span>
+                <span class="row-meta row-facts"><span>{supportCategoryLabel(ticket.category)}</span><time datetime={ticket.updatedAt} title={formatDate(ticket.updatedAt)}>Updated {when(ticket.updatedAt)}</time></span>
+              </span>
+              <span class={`status status-${ticket.unreadCount > 0 ? 'new' : statusKinds[ticket.status]}`}>{ticket.unreadCount > 0 ? 'New reply' : statusLabels[ticket.status]}</span>
+              <Icon name="chevron" />
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {:else if ticketsLoading}
+    <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your requests</p></div>
+  {/if}
 
-  <section class="group support-faq" aria-labelledby="faq-title">
-    <h2 class="section-title" id="faq-title">Common questions</h2>
-    <div class="faq-block">
-      <details><summary>Can I download Sesame now?</summary><p>Yes. Sesame is a free download for Windows and Linux.</p></details>
-      <details><summary>Can support unlock my vault?</summary><p>No. Use your recovery kit, PIN, or Windows Hello. Without an unlock method, the vault cannot be recovered.</p></details>
-      <details><summary>What can I import?</summary><p>Bitwarden, 1Password, major browsers, other password managers and authenticator apps. The import screen lists every format.</p></details>
-      <details><summary>Does Sync work yet?</summary><p>Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the <a href={`${siteOrigin}/roadmap#sync`}>roadmap</a> has the details.</p></details>
-      <details><summary>Is there a mobile app or browser extension?</summary><p>The Android app is in closed testing. The <a href={`${siteOrigin}/support#pair-browser`}>browser pairing guide</a> lists which extension and desktop versions work together.</p></details>
-      <details><summary>Where is my vault stored?</summary><p>On your computer.</p></details>
-      <details><summary>Has Sesame been independently reviewed?</summary><p>Not yet. The <a href={`${siteOrigin}/security`}>security page</a> shows what that means for the current release.</p></details>
-    </div>
-  </section>
+  {#if !selectedTicket}
+    <section class="group" aria-labelledby="faq-title">
+      <h2 class="section-title" id="faq-title">Common questions</h2>
+      <div class="faq-block">
+        <details><summary>Can support unlock my vault?</summary><p>No. Use your recovery kit, PIN, or Windows Hello. Without an unlock method, the vault cannot be recovered.</p></details>
+        <details><summary>Does Sync work yet?</summary><p>Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the <a href={`${siteOrigin}/roadmap#sync`}>roadmap</a> has the details.</p></details>
+        <details><summary>Is there a mobile app or browser extension?</summary><p>The Android app is in closed testing. The <a href={`${siteOrigin}/support#pair-browser`}>browser pairing guide</a> lists which extension and desktop versions work together.</p></details>
+        <details><summary>Has Sesame been independently reviewed?</summary><p>Not yet. The <a href={`${siteOrigin}/security`}>security page</a> shows what that means for the current release.</p></details>
+      </div>
+    </section>
+  {/if}
 </div>
+<Toast bind:error={actionError} />

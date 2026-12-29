@@ -58,6 +58,7 @@ vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.
 
 import AccountPage from '../src/pages/AccountPage.svelte'
 import { ApiError } from '../src/lib/api'
+import { when } from '../src/lib/when'
 
 const account: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 const authenticated = { state: 'authenticated', account } as const
@@ -94,6 +95,9 @@ function mockCapabilities() {
 beforeEach(() => {
   auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: true })
   auth.listNotices.mockResolvedValue([])
+  auth.getAccountActivity.mockResolvedValue([])
+  auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: false, productAnnouncements: false })
+  auth.listSessions.mockResolvedValue([])
   auth.checkUsername.mockResolvedValue(true)
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
@@ -112,43 +116,82 @@ afterEach(() => {
   window.history.replaceState({}, '', '/account')
 })
 
+const loadedOverview = () => screen.findByRole('heading', { name: 'Connect your desktop' })
+
 test('loads and saves the optional notification preferences', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: true, supportReplies: false, productAnnouncements: false })
   auth.updateNotificationPreferences.mockResolvedValue(undefined)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
   const betaReleases = await screen.findByRole('checkbox', { name: 'New beta releases' }) as HTMLInputElement
   await vi.waitFor(() => expect(betaReleases.checked).toBe(true))
   expect((screen.getByRole('checkbox', { name: 'Support replies' }) as HTMLInputElement).checked).toBe(false)
   expect((screen.getByRole('checkbox', { name: 'Product announcements' }) as HTMLInputElement).checked).toBe(false)
   await fireEvent.click(screen.getByRole('checkbox', { name: 'Support replies' }))
-  await fireEvent.click(screen.getByRole('button', { name: 'Save preferences' }))
-  expect(await screen.findByText('Notification preferences updated.')).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText('Saved.')).toBeTruthy()
   expect(auth.updateNotificationPreferences).toHaveBeenCalledWith({ betaReleases: true, supportReplies: true, productAnnouncements: false })
+})
+
+test.each(['preferences', 'verification'])('a refused %s change is shown at the bottom and leaves the open form alone', async (kind) => {
+  const person = kind === 'verification' ? { ...account, ready: false } : named
+  mockAccess(bootstrap({ account: person }))
+  auth.getNotificationPreferences.mockResolvedValue({ betaReleases: true, supportReplies: true, productAnnouncements: false })
+  auth.updateNotificationPreferences.mockRejectedValue(new Error('Try later.'))
+  auth.requestEmailVerification.mockRejectedValue(new Error('Try later.'))
+  auth.reauthenticate.mockRejectedValue(new Error('That password is not right.'))
+  render(AccountPage, { account: person, authState: { state: 'authenticated', account: person }, onSignedOut: vi.fn(), tab: 'overview' })
+  await fireEvent.click(await screen.findByRole('button', { name: kind === 'verification' ? 'Change email' : 'Add' }))
+  const form = document.querySelector('form.row-form') as HTMLFormElement
+  await fireEvent.input(form.querySelector('input[type="email"]')!, { target: { value: 'new@example.invalid' } })
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.submit(form)
+  expect((await within(form).findByRole('alert')).textContent).toBe('That password is not right.')
+  await fireEvent.click(await screen.findByRole('button', { name: kind === 'verification' ? /verification/i : 'Save' }))
+  expect((await screen.findByText('Try later.')).closest('form')).toBeNull()
+  expect(within(form).getByRole('alert').textContent).toBe('That password is not right.')
+})
+
+test('a slow first look at the activity cannot replace the one after a change', async () => {
+  mockAccess()
+  let finish!: (value: never[]) => void
+  auth.getAccountActivity.mockReturnValueOnce(new Promise((resolve) => { finish = resolve })).mockResolvedValue([{ id: 'a', type: 'fictional_change', label: '', createdAt: '2026-11-01T10:00:00Z', expiresAt: '2099-01-01T00:00:00Z' }])
+  auth.changePassword.mockResolvedValue(undefined)
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Change password' }))
+  await fireEvent.input(screen.getByLabelText('Current password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.input(screen.getByLabelText('New password'), { target: { value: 'fictional-new-password' } })
+  await fireEvent.input(screen.getByLabelText('Confirm new password'), { target: { value: 'fictional-new-password' } })
+  await fireEvent.submit(document.getElementById('password-form')!)
+  expect(await screen.findByText('Fictional change')).toBeTruthy()
+  finish([])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.getByText('Fictional change')).toBeTruthy()
+  expect(screen.queryByText('Nothing yet.')).toBeNull()
 })
 
 test('shows a preference loading failure', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockRejectedValue(new Error('The account service is temporarily unavailable.'))
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
   expect((await screen.findByRole('alert')).textContent).toContain('The account service is temporarily unavailable.')
 })
 
 test('has no downloads tab because every release is public', async () => {
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  await screen.findByText('Beta access')
+  await loadedOverview()
   expect(screen.queryByText('Downloads')).toBeNull()
 })
 
-test('summarises access on the overview and leaves signing out to the sidebar', async () => {
+test('the overview leaves access, licences and signing out to other places', async () => {
   mockAccess(bootstrap({
     access: { betaAccess: true, emailVerified: true, downloadsAllowed: true, licences: [{ id: 'licence-test', product: 'Sesame Pro', status: 'active', issuedAt: '2026-08-01T00:00:00Z' }] },
     notificationCounts: { security: 0, support: 3, product: 0 },
   }))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  expect(await screen.findByText('3 unread')).toBeTruthy()
-  expect(screen.getByText('Granted')).toBeTruthy()
+  await loadedOverview()
+  for (const gone of ['3 unread', 'Beta access', 'Granted', 'Licences', 'Up to date']) expect(screen.queryByText(gone)).toBeNull()
   expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
 })
@@ -177,7 +220,7 @@ test('asks an account without credentials to set a password and then hides the p
 test('does not ask for a password when the account already has credentials', async () => {
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  expect(await screen.findByText('Beta access')).toBeTruthy()
+  expect(await loadedOverview()).toBeTruthy()
   expect(screen.queryByText('Set a password')).toBeNull()
 })
 
@@ -186,8 +229,8 @@ test('a new account is told to verify its email first and can send the link agai
   mockAccess(bootstrap({ account: unverified, access: { betaAccess: true, emailVerified: false, downloadsAllowed: true, licences: [] } }))
   auth.requestEmailVerification.mockResolvedValue(undefined)
   render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn() })
-  expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeTruthy()
-  expect(screen.getByText(/tester@example.invalid/, { selector: 'p' })).toBeTruthy()
+  const step = (await screen.findByRole('heading', { name: 'Verify your email' })).closest('section') as HTMLElement
+  expect(within(step).getByText(/tester@example.invalid/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }))
   expect(auth.requestEmailVerification).toHaveBeenCalledOnce()
 })
@@ -231,7 +274,7 @@ test('the Desktops page explains why linking waits and shows the delivery state'
   auth.getDesktopLink.mockResolvedValue(null)
   render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'devices' })
   expect(await screen.findByText(/Sending the link to tester@example.invalid did not work/)).toBeTruthy()
-  expect(screen.getByText('Verify your account email before connecting a desktop.')).toBeTruthy()
+  expect(screen.getByText('Verify your email before connecting a device.')).toBeTruthy()
   expect(screen.queryByRole('link', { name: 'Download Sesame' })).toBeNull()
 })
 
@@ -243,17 +286,14 @@ test('a verified account with no desktop is pointed at connecting one, and the b
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), onSelectTab })
   expect(await screen.findByRole('heading', { name: 'Connect your desktop' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
-  expect(screen.getByText('None connected')).toBeTruthy()
-  expect(screen.queryByRole('link', { name: 'Desktop releases' })).toBeNull()
-  await fireEvent.click(screen.getByRole('button', { name: 'Create a link code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Get a code' }))
   expect(onSelectTab).toHaveBeenCalledWith('devices')
 })
 
-test('an account that already has a desktop shows no next step and counts it', async () => {
-  mockAccess(bootstrap({ security: { activeSessions: 2, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
+test('an account that already has a desktop shows no next step', async () => {
+  mockAccess(bootstrap({ mail: { url: 'https://mail.example.invalid/', hasMailbox: true }, security: { activeSessions: 2, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  expect(await screen.findByText('2 connected')).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Desktop releases' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
+  await screen.findByText('Mailbox ready')
   expect(screen.queryByRole('heading', { name: 'Connect your desktop' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Verify your email' })).toBeNull()
 })
@@ -263,7 +303,6 @@ test('an account without beta access is told how to ask, not shown the connect s
   render(AccountPage, { account: { ...account, betaAccess: false }, authState: { state: 'authenticated', account: { ...account, betaAccess: false } }, onSignedOut: vi.fn() })
   expect(await screen.findByRole('heading', { name: 'Ask for beta access' })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Ask for access' }).getAttribute('href')).toBe('/support?category=account#new-request')
-  expect(screen.getByText('Not granted')).toBeTruthy()
 })
 
 test('no step is shown before the account details have loaded', () => {
@@ -291,28 +330,28 @@ async function openDesktops() {
 
 test('removing a desktop asks first, names it and the consequence, and sends nothing on the first click', async () => {
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
-  expect(row.textContent).toContain('Remove Studio desktop? Its vault stays on that computer.')
-  expect(within(row).getByRole('button', { name: 'Remove desktop' })).toBeTruthy()
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  expect(row.textContent).toContain('Remove Studio desktop? Its vault stays on it.')
+  expect(within(row).getByRole('button', { name: 'Remove device' })).toBeTruthy()
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeDesktopDevice).not.toHaveBeenCalled()
 })
 
 test('cancelling the desktop confirmation puts the row back without a request', async () => {
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
   await fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }))
-  expect(within(row).getByRole('button', { name: 'Remove' })).toBeTruthy()
-  expect(within(row).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
+  expect(within(row).getByRole('button', { name: 'Remove Studio desktop' })).toBeTruthy()
+  expect(within(row).queryByRole('button', { name: 'Remove device' })).toBeNull()
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeDesktopDevice).not.toHaveBeenCalled()
 })
 
 test('confirming without the password explains it on the row and moves focus to the password field', async () => {
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove desktop' }))
-  expect(within(row).getByRole('alert').textContent).toBe('Enter your account password, then remove the desktop again.')
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove device' }))
+  expect(within(row).getByRole('alert').textContent).toBe('Enter your account password, then remove the device again.')
   expect(document.activeElement).toBe(within(row).getByLabelText('Account password'))
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeDesktopDevice).not.toHaveBeenCalled()
@@ -322,9 +361,9 @@ test('confirming with the password checks it and then removes the desktop', asyn
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.revokeDesktopDevice.mockResolvedValue(undefined)
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
   await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove desktop' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove device' }))
   await vi.waitFor(() => expect(screen.queryByText('Studio desktop')).toBeNull())
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
   expect(auth.revokeDesktopDevice).toHaveBeenCalledWith('device-studio')
@@ -333,9 +372,9 @@ test('confirming with the password checks it and then removes the desktop', asyn
 test('a wrong password is reported on the desktop row that was confirmed', async () => {
   auth.reauthenticate.mockRejectedValue(new Error('That password is not correct.'))
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
   await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-wrong-password' } })
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove desktop' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove device' }))
   expect((await within(row).findByRole('alert')).textContent).toBe('That password is not correct.')
   expect(auth.revokeDesktopDevice).not.toHaveBeenCalled()
 })
@@ -348,19 +387,19 @@ const sessions: AccountSession[] = [
 async function openSessions() {
   mockAccess()
   auth.listSessions.mockResolvedValue(sessions)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'sessions' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   await screen.findByText('Safari on macOS')
 }
 
 test('revoking another session asks first and sends nothing until it is confirmed', async () => {
   await openSessions()
   const row = screen.getByText('Safari on macOS').closest('li') as HTMLElement
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
-  expect(row.textContent).toContain('Revoke Safari on macOS? That browser is signed out.')
+  await fireEvent.click(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ }))
+  expect(row.textContent).toContain('Sign out Safari on macOS?')
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeSession).not.toHaveBeenCalled()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke session' }))
-  expect(within(row).getByRole('alert').textContent).toBe('Enter your account password, then revoke the session again.')
+  await fireEvent.click(within(row).getByRole('button', { name: 'Sign out' }))
+  expect(within(row).getByRole('alert').textContent).toBe('Enter your account password, then sign it out again.')
   expect(document.activeElement).toBe(within(row).getByLabelText('Account password'))
   expect(auth.revokeSession).not.toHaveBeenCalled()
 })
@@ -372,11 +411,11 @@ test('revoking the current session says this browser is signed out, and confirmi
   auth.revokeSession.mockResolvedValue(undefined)
   await openSessions()
   const row = screen.getByText('Firefox on Linux').closest('li') as HTMLElement
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
-  expect(row.textContent).toContain('Revoke this session? This browser is signed out.')
+  await fireEvent.click(within(row).getByRole('button', { name: 'Sign out this browser' }))
+  expect(row.textContent).toContain('Sign out this browser?')
   await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   expect(auth.revokeSession).not.toHaveBeenCalled()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke session' }))
+  await fireEvent.click(within(row).getByRole('button', { name: 'Sign out' }))
   await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
   expect(auth.revokeSession).toHaveBeenCalledWith('session-here')
@@ -385,9 +424,9 @@ test('revoking the current session says this browser is signed out, and confirmi
 test('cancelling a session confirmation keeps the session', async () => {
   await openSessions()
   const row = screen.getByText('Safari on macOS').closest('li') as HTMLElement
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
+  await fireEvent.click(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ }))
   await fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }))
-  expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  expect(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ })).toBeTruthy()
   expect(auth.revokeSession).not.toHaveBeenCalled()
 })
 
@@ -416,32 +455,37 @@ test('a confirmed passkey removal checks the password first', async () => {
   auth.reauthenticate.mockResolvedValue(undefined)
   passkey.deletePasskey.mockResolvedValue(undefined)
   const row = await openPasskeys()
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
   const passkeyForm = screen.getByRole('button', { name: 'Add passkey' }).closest('form') as HTMLElement
   await fireEvent.input(within(passkeyForm).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
   await fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }))
   expect(passkey.deletePasskey).not.toHaveBeenCalled()
   await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+  const field = within(row).getByLabelText('Account password') as HTMLInputElement
+  expect(field.value).toBe('')
+  await fireEvent.input(field, { target: { value: 'fictional-account-password' } })
   await fireEvent.click(within(row).getByRole('button', { name: 'Remove passkey' }))
   await vi.waitFor(() => expect(screen.queryByText('Work laptop')).toBeNull())
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
   expect(passkey.deletePasskey).toHaveBeenCalledWith('passkey-laptop')
 })
 
-test('Security holds sign-in, and the optional emails live on their own Notifications page', async () => {
+test('Security holds sign-in, and the email address and optional emails live on Overview', async () => {
   mockAccess()
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: true, productAnnouncements: false })
   const security = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   expect(screen.queryByText('Recent confirmation required')).toBeNull()
   expect(screen.getByRole('heading', { level: 2, name: 'Sign-in' })).toBeTruthy()
-  for (const name of ['Email address', 'Password']) expect(screen.getByRole('heading', { level: 3, name })).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 3, name: 'Password' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'Email address' })).toBeNull()
   expect(screen.queryByRole('group', { name: 'Optional email notifications' })).toBeNull()
   expect(auth.getNotificationPreferences).not.toHaveBeenCalled()
   security.unmount()
 
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'notifications' })
-  expect(screen.getByRole('heading', { level: 1, name: 'Notifications' })).toBeTruthy()
-  expect(screen.getByRole('heading', { level: 2, name: 'Email' })).toBeTruthy()
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  expect(screen.getByRole('heading', { level: 3, name: 'Email address' })).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 2, name: 'Emails from us' })).toBeTruthy()
   const group = screen.getByRole('group', { name: 'Optional email notifications' })
   expect(within(group).getAllByRole('checkbox')).toHaveLength(3)
   expect(within(group).queryByRole('button')).toBeNull()
@@ -452,8 +496,8 @@ test('Security holds sign-in, and the optional emails live on their own Notifica
 test('delete account opens the typed confirmation and keeps the password and DELETE gate', async () => {
   mockAccess()
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
-  await screen.findByText('Beta access')
-  expect(screen.getByText('Removes the account and its synced vault. Vaults on your devices stay.')).toBeTruthy()
+  await loadedOverview()
+  expect(screen.getByText('Your synced vault goes with it. Vaults on your devices stay.')).toBeTruthy()
   const open = screen.getByRole('button', { name: 'Delete account' })
   expect(open.className).toContain('button-danger-text')
   await fireEvent.click(open)
@@ -483,7 +527,7 @@ test('delete account says when the mail and its backups go, only with a mailbox'
 async function openPasskeyDelete(onSignedOut = vi.fn()) {
   mockAccess(passkeyOnlyBootstrap())
   render(AccountPage, { account, authState: authenticated, onSignedOut })
-  await screen.findByText('Beta access')
+  await loadedOverview()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
   await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
   const submit = screen.getByRole('button', { name: 'Delete permanently' }) as HTMLButtonElement
@@ -518,9 +562,9 @@ test('activity rows read as sentences with the time beside them', async () => {
     { id: 'event-2', type: 'desktop_revoked', label: 'Sesame desktop', createdAt: '2026-11-13T18:05:00Z', expiresAt: '2027-11-13T18:05:00Z' },
     { id: 'event-3', type: 'something_new', label: 'Sesame account', createdAt: '2026-11-12T08:00:00Z', expiresAt: '2027-11-12T08:00:00Z' },
   ])
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'activity' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   expect(await screen.findByText('Signed in with a passkey')).toBeTruthy()
-  expect(screen.getByText('Removed a desktop')).toBeTruthy()
+  expect(screen.getByText('Removed a device')).toBeTruthy()
   expect(screen.getByText('Something new')).toBeTruthy()
   expect(screen.queryByText('desktop revoked')).toBeNull()
   const time = (screen.getByText('Signed in with a passkey').closest('li') as HTMLElement).querySelector('time')
@@ -534,13 +578,13 @@ test('page headers hold only the title, and the account email is not repeated on
   auth.listDesktopDevices.mockResolvedValue([])
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   auth.getAccountActivity.mockResolvedValue([])
-  for (const [tab, title] of [['overview', 'Overview'], ['security', 'Security'], ['sessions', 'Sessions'], ['devices', 'Desktops'], ['notifications', 'Notifications'], ['activity', 'Activity']] as const) {
+  for (const [tab, title] of [['overview', 'Overview'], ['security', 'Security'], ['devices', 'Devices']] as const) {
     const view = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab })
     const header = screen.getByRole('heading', { level: 1, name: title }).closest('.page-header') as HTMLElement
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(header.textContent?.trim()).toBe(title)
     const occurrences = (document.body.textContent?.match(/tester@example\.invalid/g) ?? []).length
-    expect(occurrences).toBe(tab === 'security' ? 1 : 0)
+    expect(occurrences).toBe(tab === 'overview' ? 1 : 0)
     view.unmount()
   }
 })
@@ -550,14 +594,14 @@ test('the email form opens from its row and still confirms the password before a
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: false, productAnnouncements: false })
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.requestEmailChange.mockResolvedValue(undefined)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
   const open = screen.getByRole('button', { name: 'Change email' })
   expect(open.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByLabelText('New email')).toBeNull()
   await fireEvent.click(open)
   expect(open.getAttribute('aria-expanded')).toBe('true')
   await fireEvent.input(screen.getByLabelText('New email'), { target: { value: 'new@example.invalid' } })
-  const form = screen.getByRole('button', { name: 'Send confirmation to new email' }).closest('form') as HTMLElement
+  const form = screen.getByRole('button', { name: 'Send link' }).closest('form') as HTMLElement
   await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   await fireEvent.submit(form)
   await vi.waitFor(() => expect(auth.requestEmailChange).toHaveBeenCalledWith('new@example.invalid'))
@@ -573,7 +617,7 @@ test('the password form opens from its row and keeps the length and match checks
   await fireEvent.input(screen.getByLabelText('Current password'), { target: { value: 'fictional-old-password' } })
   await fireEvent.input(screen.getByLabelText('New password'), { target: { value: 'fictional-new-password' } })
   await fireEvent.input(screen.getByLabelText('Confirm new password'), { target: { value: 'fictional-other-password' } })
-  await fireEvent.submit(screen.getByRole('button', { name: 'Update password and revoke other sessions' }).closest('form') as HTMLElement)
+  await fireEvent.submit(screen.getByRole('button', { name: 'Save password' }).closest('form') as HTMLElement)
   expect((await screen.findByRole('alert')).textContent).toBe('The new passwords do not match.')
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.changePassword).not.toHaveBeenCalled()
@@ -586,11 +630,11 @@ test('a desktop code shows its characters in groups with the time left', async (
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.createDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Get a code' })).toBeTruthy()
   await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
-  await screen.findByText('Desktop code')
-  expect(screen.getByText(/Settings, then Account/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Get a code' }))
+  await screen.findByText(/The code works once/)
+  expect(screen.getByText(/Settings in Sesame, then Account/)).toBeTruthy()
   const groups = [...document.querySelectorAll('.code-group')].map((node) => node.textContent)
   expect(groups).toEqual(['K7QF', '2M9X', 'TR4B', 'H8WN'])
   expect(screen.getByText('SESAME-K7QF2M9XTR4BH8WN')).toBeTruthy()
@@ -598,38 +642,41 @@ test('a desktop code shows its characters in groups with the time left', async (
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
 })
 
-test('the Desktops page has no separate password notice, and the password sits beside Create desktop code', async () => {
+test('the Desktops page has no separate password notice, and the password sits beside Get a code', async () => {
   const row = await openDesktops()
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect a device' }))
   expect(screen.queryByText('Account password required')).toBeNull()
   expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
-  expect(screen.getByText(/Settings, then Account/)).toBeTruthy()
-  const create = screen.getByRole('button', { name: 'Create desktop code' })
+  const create = screen.getByRole('button', { name: 'Get a code' })
   expect(within(create.parentElement as HTMLElement).getByLabelText('Account password')).toBeTruthy()
   expect(screen.getAllByLabelText('Account password')).toHaveLength(1)
   expect(within(row).queryByLabelText('Account password')).toBeNull()
 })
 
-test('the desktop confirm row and the connect block share one password value and send one check before the removal', async () => {
+test('a password typed to connect a device never answers for removing one', async () => {
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.revokeDesktopDevice.mockResolvedValue(undefined)
   const row = await openDesktops()
-  const connectField = within(screen.getByRole('button', { name: 'Create desktop code' }).parentElement as HTMLElement).getByLabelText('Account password') as HTMLInputElement
-  await fireEvent.input(connectField, { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
-  expect((within(row).getByLabelText('Account password') as HTMLInputElement).value).toBe('fictional-account-password')
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove desktop' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect a device' }))
+  const connect = screen.getByLabelText('Account password') as HTMLInputElement
+  await fireEvent.input(connect, { target: { value: 'fictional-connect-password' } })
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  const remove = within(row).getByLabelText('Account password') as HTMLInputElement
+  expect(remove.value).toBe('')
+  await fireEvent.input(remove, { target: { value: 'fictional-account-password' } })
+  expect(connect.value).toBe('fictional-connect-password')
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove device' }))
   await vi.waitFor(() => expect(auth.revokeDesktopDevice).toHaveBeenCalledWith('device-studio'))
-  expect(auth.reauthenticate).toHaveBeenCalledOnce()
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith('fictional-account-password')
   expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.revokeDesktopDevice.mock.invocationCallOrder[0])
-  await vi.waitFor(() => expect(connectField.value).toBe(''))
 })
 
 test('renaming a desktop asks for the password in the same row and checks it before the rename', async () => {
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.renameDesktopDevice.mockResolvedValue(undefined)
   const row = await openDesktops()
-  await fireEvent.click(within(row).getByRole('button', { name: 'Rename' }))
-  await fireEvent.input(within(row).getByLabelText('Desktop name'), { target: { value: 'Studio tower' } })
+  await fireEvent.click(within(row).getByRole('button', { name: 'Rename Studio desktop' }))
+  await fireEvent.input(within(row).getByLabelText('Device name'), { target: { value: 'Studio tower' } })
   await fireEvent.click(within(row).getByRole('button', { name: 'Save name' }))
   expect((await within(row).findByRole('alert')).textContent).toBe('Enter your website account password to continue.')
   expect(auth.renameDesktopDevice).not.toHaveBeenCalled()
@@ -639,14 +686,15 @@ test('renaming a desktop asks for the password in the same row and checks it bef
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
 })
 
-test('an empty Desktops page says so inside the list card', async () => {
+test('a Devices page without devices goes straight to connecting one', async () => {
   mockAccess()
   auth.listDesktopDevices.mockResolvedValue([])
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  const empty = await screen.findByText('No desktops yet.')
-  expect(empty.className).toContain('rows-empty')
-  expect(screen.queryByRole('heading', { name: 'No desktops yet' })).toBeNull()
+  expect(await screen.findByRole('heading', { level: 2, name: 'Connect a device' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Download Sesame' }).getAttribute('href')).toBe('https://website.test.invalid/releases')
+  expect(screen.queryByRole('heading', { name: 'Connected' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
 })
 
 
@@ -654,7 +702,7 @@ test('Sessions shows a password field only where a revoke needs it', async () =>
   await openSessions()
   const row = screen.getByText('Safari on macOS').closest('li') as HTMLElement
   expect(screen.queryAllByLabelText('Account password')).toHaveLength(0)
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
+  await fireEvent.click(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ }))
   expect(screen.getAllByLabelText('Account password')).toHaveLength(1)
   expect(within(row).getByLabelText('Account password')).toBeTruthy()
 })
@@ -673,22 +721,24 @@ test('a password typed for one session does not skip the confirmation for revoki
   auth.revokeAllSessions.mockResolvedValue(undefined)
   await openSessions()
   const row = screen.getByText('Safari on macOS').closest('li') as HTMLElement
-  await fireEvent.click(within(row).getByRole('button', { name: 'Revoke' }))
+  await fireEvent.click(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ }))
   await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(screen.getByRole('button', { name: 'Revoke every session' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeAllSessions).not.toHaveBeenCalled()
   expect(assign).not.toHaveBeenCalled()
-  expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy()
-  const confirm = screen.getByRole('group', { name: 'Revoke every session?' })
-  expect(confirm.textContent).toContain('Every browser is signed out, this one included.')
-  expect(screen.getAllByRole('button', { name: 'Revoke every session' })).toHaveLength(1)
+  expect(within(row).getByRole('button', { name: /^Sign out Safari on macOS/ })).toBeTruthy()
+  const confirm = screen.getByRole('group', { name: 'Sign out everywhere?' }).closest('li') as HTMLElement
+  expect(confirm.textContent).toContain('This browser too, and your devices are disconnected.')
+  expect(screen.getAllByRole('button', { name: 'Sign out everywhere' })).toHaveLength(1)
   await fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
-  expect(screen.queryByRole('group', { name: 'Revoke every session?' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'Sign out everywhere?' })).toBeNull()
   expect(auth.revokeAllSessions).not.toHaveBeenCalled()
-  await fireEvent.click(screen.getByRole('button', { name: 'Revoke every session' }))
-  const reopened = screen.getByRole('group', { name: 'Revoke every session?' })
-  await fireEvent.click(within(reopened).getByRole('button', { name: 'Revoke every session' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
+  const reopened = screen.getByRole('group', { name: 'Sign out everywhere?' })
+  expect((within(reopened).getByLabelText('Account password') as HTMLInputElement).value).toBe('')
+  await fireEvent.input(within(reopened).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(reopened).getByRole('button', { name: 'Sign out everywhere' }))
   await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
   expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-account-password')
   expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.revokeAllSessions.mock.invocationCallOrder[0])
@@ -696,10 +746,10 @@ test('a password typed for one session does not skip the confirmation for revoki
 
 test('confirming every session without the password explains it and sends nothing', async () => {
   await openSessions()
-  await fireEvent.click(screen.getByRole('button', { name: 'Revoke every session' }))
-  const confirm = screen.getByRole('group', { name: 'Revoke every session?' })
-  await fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke every session' }))
-  expect(within(confirm).getByRole('alert').textContent).toBe('Enter your account password, then revoke every session again.')
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
+  const confirm = screen.getByRole('group', { name: 'Sign out everywhere?' }).closest('li') as HTMLElement
+  await fireEvent.click(within(confirm).getByRole('button', { name: 'Sign out everywhere' }))
+  expect(within(confirm).getByRole('alert').textContent).toBe('Enter your account password, then sign out everywhere again.')
   expect(document.activeElement).toBe(within(confirm).getByLabelText('Account password'))
   expect(auth.reauthenticate).not.toHaveBeenCalled()
   expect(auth.revokeAllSessions).not.toHaveBeenCalled()
@@ -727,24 +777,24 @@ test('another desktop row cannot be opened while a removal is in flight, and the
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.revokeDesktopDevice.mockReturnValue(removal.promise)
   const { first, second } = await openTwoDesktops()
-  await fireEvent.click(within(first).getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(within(first).getByRole('button', { name: 'Remove Studio desktop' }))
   await fireEvent.input(within(first).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(within(first).getByRole('button', { name: 'Remove desktop' }))
+  await fireEvent.click(within(first).getByRole('button', { name: 'Remove device' }))
   await vi.waitFor(() => expect(auth.revokeDesktopDevice).toHaveBeenCalledWith('device-studio'))
-  const otherRemove = within(second).getByRole('button', { name: 'Remove' }) as HTMLButtonElement
-  const otherRename = within(second).getByRole('button', { name: 'Rename' }) as HTMLButtonElement
-  expect(otherRemove.disabled).toBe(true)
-  expect(otherRename.disabled).toBe(true)
-  expect((screen.getByRole('button', { name: 'Create desktop code' }) as HTMLButtonElement).disabled).toBe(true)
-  await fireEvent.click(otherRemove)
-  await fireEvent.click(otherRename)
-  expect(within(second).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
-  expect(within(second).queryByLabelText('Desktop name')).toBeNull()
+  const otherRemove = within(second).getByRole('button', { name: 'Remove Travel laptop' }) as HTMLButtonElement
+  const otherRename = within(second).getByRole('button', { name: 'Rename Travel laptop' }) as HTMLButtonElement
+  expect(otherRemove.matches(':disabled')).toBe(true)
+  expect(otherRename.matches(':disabled')).toBe(true)
+  expect((screen.getByRole('button', { name: 'Connect a device' }) as HTMLButtonElement).matches(':disabled')).toBe(true)
+  otherRemove.click()
+  otherRename.click()
+  expect(within(second).queryByRole('button', { name: 'Remove device' })).toBeNull()
+  expect(within(second).queryByLabelText('Device name')).toBeNull()
   removal.resolve()
   await vi.waitFor(() => expect(screen.queryByText('Studio desktop')).toBeNull())
-  expect(within(second).getByRole('button', { name: 'Remove' })).toBeTruthy()
-  await vi.waitFor(() => expect((within(second).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false))
-  expect(within(second).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
+  expect(within(second).getByRole('button', { name: 'Remove Travel laptop' })).toBeTruthy()
+  await vi.waitFor(() => expect((within(second).getByRole('button', { name: 'Remove Travel laptop' }) as HTMLButtonElement).matches(':disabled')).toBe(false))
+  expect(within(second).queryByRole('button', { name: 'Remove device' })).toBeNull()
   expect(auth.revokeDesktopDevice).toHaveBeenCalledOnce()
 })
 
@@ -753,15 +803,15 @@ test('a failed desktop removal is reported on its own row and leaves the other r
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.revokeDesktopDevice.mockReturnValue(removal.promise)
   const { first, second } = await openTwoDesktops()
-  await fireEvent.click(within(first).getByRole('button', { name: 'Remove' }))
+  await fireEvent.click(within(first).getByRole('button', { name: 'Remove Studio desktop' }))
   await fireEvent.input(within(first).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(within(first).getByRole('button', { name: 'Remove desktop' }))
+  await fireEvent.click(within(first).getByRole('button', { name: 'Remove device' }))
   await vi.waitFor(() => expect(auth.revokeDesktopDevice).toHaveBeenCalled())
-  await fireEvent.click(within(second).getByRole('button', { name: 'Remove' }))
+  within(second).getByRole('button', { name: 'Remove Travel laptop' }).click()
   removal.reject(new Error('That desktop could not be reached.'))
   expect((await within(first).findByRole('alert')).textContent).toBe('That desktop could not be reached.')
   expect(within(second).queryByRole('alert')).toBeNull()
-  expect(within(second).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
+  expect(within(second).queryByRole('button', { name: 'Remove device' })).toBeNull()
   expect((within(first).getByLabelText('Account password') as HTMLInputElement).value).toBe('fictional-account-password')
 })
 
@@ -770,19 +820,19 @@ test('another desktop row cannot be opened while a rename is in flight', async (
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.renameDesktopDevice.mockReturnValue(rename.promise)
   const { first, second } = await openTwoDesktops()
-  await fireEvent.click(within(first).getByRole('button', { name: 'Rename' }))
-  await fireEvent.input(within(first).getByLabelText('Desktop name'), { target: { value: 'Studio tower' } })
+  await fireEvent.click(within(first).getByRole('button', { name: 'Rename Studio desktop' }))
+  await fireEvent.input(within(first).getByLabelText('Device name'), { target: { value: 'Studio tower' } })
   await fireEvent.input(within(first).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
   await fireEvent.click(within(first).getByRole('button', { name: 'Save name' }))
   await vi.waitFor(() => expect(auth.renameDesktopDevice).toHaveBeenCalledWith('device-studio', 'Studio tower'))
-  expect((within(second).getByRole('button', { name: 'Rename' }) as HTMLButtonElement).disabled).toBe(true)
-  expect((within(second).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true)
-  await fireEvent.click(within(second).getByRole('button', { name: 'Remove' }))
-  expect(within(second).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
+  expect((within(second).getByRole('button', { name: 'Rename Travel laptop' }) as HTMLButtonElement).matches(':disabled')).toBe(true)
+  expect((within(second).getByRole('button', { name: 'Remove Travel laptop' }) as HTMLButtonElement).matches(':disabled')).toBe(true)
+  within(second).getByRole('button', { name: 'Remove Travel laptop' }).click()
+  expect(within(second).queryByRole('button', { name: 'Remove device' })).toBeNull()
   rename.resolve()
   expect(await screen.findByText('Studio tower')).toBeTruthy()
-  expect(within(second).queryByLabelText('Desktop name')).toBeNull()
-  expect(within(second).queryByRole('button', { name: 'Remove desktop' })).toBeNull()
+  expect(within(second).queryByLabelText('Device name')).toBeNull()
+  expect(within(second).queryByRole('button', { name: 'Remove device' })).toBeNull()
 })
 
 test('another session row cannot be opened while a revocation is in flight', async () => {
@@ -792,20 +842,20 @@ test('another session row cannot be opened while a revocation is in flight', asy
   await openSessions()
   const other = screen.getByText('Safari on macOS').closest('li') as HTMLElement
   const here = screen.getByText('Firefox on Linux').closest('li') as HTMLElement
-  await fireEvent.click(within(other).getByRole('button', { name: 'Revoke' }))
+  await fireEvent.click(within(other).getByRole('button', { name: /^Sign out Safari on macOS/ }))
   await fireEvent.input(within(other).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
-  await fireEvent.click(within(other).getByRole('button', { name: 'Revoke session' }))
+  await fireEvent.click(within(other).getByRole('button', { name: 'Sign out' }))
   await vi.waitFor(() => expect(auth.revokeSession).toHaveBeenCalledWith('session-other'))
-  expect((within(here).getByRole('button', { name: 'Revoke' }) as HTMLButtonElement).disabled).toBe(true)
-  expect((screen.getByRole('button', { name: 'Revoke every session' }) as HTMLButtonElement).disabled).toBe(true)
-  await fireEvent.click(within(here).getByRole('button', { name: 'Revoke' }))
-  await fireEvent.click(screen.getByRole('button', { name: 'Revoke every session' }))
-  expect(within(here).queryByRole('button', { name: 'Revoke session' })).toBeNull()
-  expect(screen.queryByRole('group', { name: 'Revoke every session?' })).toBeNull()
+  expect((within(here).getByRole('button', { name: 'Sign out this browser' }) as HTMLButtonElement).matches(':disabled')).toBe(true)
+  expect((screen.getByRole('button', { name: 'Sign out everywhere' }) as HTMLButtonElement).matches(':disabled')).toBe(true)
+  within(here).getByRole('button', { name: 'Sign out this browser' }).click()
+  screen.getByRole('button', { name: 'Sign out everywhere' }).click()
+  expect(within(here).queryByRole('button', { name: 'Sign out' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'Sign out everywhere?' })).toBeNull()
   revocation.reject(new Error('That session could not be revoked right now.'))
   expect((await within(other).findByRole('alert')).textContent).toBe('That session could not be revoked right now.')
   expect(within(here).queryByRole('alert')).toBeNull()
-  expect(within(here).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  expect(within(here).getByRole('button', { name: 'Sign out this browser' })).toBeTruthy()
   expect(auth.revokeSession).toHaveBeenCalledOnce()
   expect(auth.revokeAllSessions).not.toHaveBeenCalled()
 })
@@ -815,22 +865,22 @@ const syncedVault: SyncVaultStatus = { available: true, hasVault: true, approved
 async function openSyncedVault(status: SyncVaultStatus = syncedVault) {
   auth.getSyncVault.mockResolvedValue(status)
   await openDesktops()
-  return (await screen.findByText('Encrypted copy kept by Sesame')).closest('.list-row') as HTMLElement
+  return (await screen.findByText('Synced vault', { selector: 'strong' })).closest('.list-row') as HTMLElement
 }
 
 test('removing a desktop says it stays in the synced vault only when the account has one', async () => {
-  const syncNote = 'The desktop also stays in your synced vault until you remove it from Sync on another device.'
+  const syncNote = 'It also stays in your synced vault until you remove it in Sync on another device.'
   await openSyncedVault()
   const row = screen.getByText('Studio desktop').closest('li') as HTMLElement
-  await fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
-  expect(row.textContent).toContain('Its vault stays on that computer. ' + syncNote)
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  expect(row.textContent).toContain('Its vault stays on it. ' + syncNote)
   cleanup()
 
   auth.getSyncVault.mockResolvedValue({ available: true, hasVault: false, approvedDevices: 0 })
   const plain = await openDesktops()
   await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalled())
-  await fireEvent.click(within(plain).getByRole('button', { name: 'Remove' }))
-  expect(plain.textContent).toContain('Its vault stays on that computer.')
+  await fireEvent.click(within(plain).getByRole('button', { name: 'Remove Studio desktop' }))
+  expect(plain.textContent).toContain('Its vault stays on it.')
   expect(plain.textContent).not.toContain(syncNote)
 })
 
@@ -856,11 +906,11 @@ test('the Desktops page shows the synced vault only when the server has one for 
 test('the synced vault row states its devices and last change and has one delete action', async () => {
   const row = await openSyncedVault()
   expect(screen.getByRole('heading', { level: 2, name: 'Synced vault' })).toBeTruthy()
-  expect(row.textContent).toContain('2 approved devices')
-  expect(row.textContent).toContain('changed')
-  expect(within(row).getAllByRole('button').map((button) => button.textContent)).toEqual(['Delete synced vault'])
+  expect(row.textContent).toContain('Encrypted copy for 2 devices')
+  expect(row.textContent).toContain('Changed')
+  expect(within(row).getAllByRole('button').map((button) => button.textContent)).toEqual(['Delete'])
   expect(within(row).getByRole('button', { name: 'Delete synced vault' }).className).toContain('button-danger-text')
-  expect(screen.getAllByLabelText('Account password')).toHaveLength(1)
+  expect(screen.queryByLabelText('Account password')).toBeNull()
 })
 
 test('deleting the synced vault asks first, says what stays, and sends nothing on the first click', async () => {
@@ -922,7 +972,7 @@ async function openDesktopsWith(data: AccountBootstrap) {
   auth.listDesktopDevices.mockResolvedValue([desktop])
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  await screen.findByText('Encrypted copy kept by Sesame')
+  await screen.findByText('Synced vault', { selector: 'strong' })
 }
 
 test('the synced vault section links to the plan page when billing is on and the account has no plan', async () => {
@@ -959,16 +1009,16 @@ test('with billing off the Desktops and Overview pages make no billing request a
   cleanup()
   mockAccess(billingBootstrap(false))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await screen.findByText('Beta access')).toBeTruthy()
+  expect(await loadedOverview()).toBeTruthy()
   expect(screen.queryByText(/Sync plan|sales open/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
 })
 
-test('with billing on the Overview lists licences without a billing request', async () => {
+test('with billing on the Overview makes no billing request either', async () => {
   mockAccess(billingBootstrap(true))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await screen.findByText('Beta access')).toBeTruthy()
-  expect(screen.getByText('None yet')).toBeTruthy()
+  expect(await loadedOverview()).toBeTruthy()
+  expect(screen.queryByText(/active|Payment due|No plan/i)).toBeNull()
   expect(screen.queryByText(/sales open/)).toBeNull()
   expect(billing.getBillingState).not.toHaveBeenCalled()
 })
@@ -982,11 +1032,11 @@ test('an account with only a passkey confirms an email change with the passkey a
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: false, productAnnouncements: false })
   passkey.confirmWithPasskey.mockResolvedValue(undefined)
   auth.requestEmailChange.mockResolvedValue(undefined)
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
   await vi.waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
   await fireEvent.click(screen.getByRole('button', { name: 'Change email' }))
   await fireEvent.input(screen.getByLabelText('New email'), { target: { value: 'new@example.invalid' } })
-  const form = screen.getByRole('button', { name: 'Send confirmation to new email' }).closest('form') as HTMLElement
+  const form = screen.getByRole('button', { name: 'Send link' }).closest('form') as HTMLElement
   await vi.waitFor(() => expect(within(form).queryByLabelText('Account password')).toBeNull())
   await fireEvent.submit(form)
   await vi.waitFor(() => expect(auth.requestEmailChange).toHaveBeenCalledWith('new@example.invalid'))
@@ -1002,10 +1052,10 @@ test('an account with only a passkey makes a desktop code after the passkey chec
   passkey.confirmWithPasskey.mockResolvedValue(undefined)
   auth.createDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Get a code' })).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
-  await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
-  await screen.findByText('Desktop code')
+  await fireEvent.click(screen.getByRole('button', { name: 'Get a code' }))
+  await screen.findByText(/The code works once/)
   expect(passkey.confirmWithPasskey).toHaveBeenCalledTimes(1)
   expect(auth.reauthenticate).not.toHaveBeenCalled()
 })
@@ -1016,9 +1066,9 @@ test('a cancelled passkey check makes no desktop code and says why', async () =>
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   passkey.confirmWithPasskey.mockRejectedValue(new Error('The passkey check was cancelled.'))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  expect(await screen.findByText('No desktops yet.')).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Get a code' })).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByLabelText('Account password')).toBeNull())
-  await fireEvent.click(screen.getByRole('button', { name: 'Create desktop code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Get a code' }))
   expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
   expect(auth.createDesktopLink).not.toHaveBeenCalled()
 })
@@ -1062,16 +1112,26 @@ test('an account with only a passkey can create, renew and cancel a desktop code
   auth.createDesktopLink.mockResolvedValue({ state: 'pending', linkId: 'link-test', code: 'SESAME-K7QF2M9XTR4BH8WN', expiresAt: new Date(Date.now() + 600_000).toISOString() })
   auth.cancelDesktopLink.mockResolvedValue(undefined)
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
-  const create = await screen.findByRole('button', { name: 'Create desktop code' }) as HTMLButtonElement
+  const create = await screen.findByRole('button', { name: 'Get a code' }) as HTMLButtonElement
   expect(screen.queryByLabelText('Account password')).toBeNull()
   expect(create.disabled).toBe(false)
   await fireEvent.click(create)
-  await screen.findByText('Desktop code')
+  await screen.findByText(/The code works once/)
   expect(passkey.confirmWithPasskey).toHaveBeenCalledOnce()
-  expect((screen.getByRole('button', { name: 'Regenerate' }) as HTMLButtonElement).disabled).toBe(false)
-  const cancel = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
-  expect(cancel.disabled).toBe(false)
+  await vi.waitFor(() => expect((screen.getByRole('button', { name: 'New code' }) as HTMLButtonElement).matches(':disabled')).toBe(false))
+  const cancel = screen.getByRole('button', { name: 'Cancel code' }) as HTMLButtonElement
+  expect(cancel.matches(':disabled')).toBe(false)
+  passkey.confirmWithPasskey.mockRejectedValueOnce(new Error('The passkey check was cancelled.'))
   await fireEvent.click(cancel)
+  expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
+  expect(auth.cancelDesktopLink).not.toHaveBeenCalled()
+  const check = deferred()
+  passkey.confirmWithPasskey.mockReturnValueOnce(check.promise)
+  await vi.waitFor(() => expect(cancel.matches(':disabled')).toBe(false))
+  await fireEvent.click(cancel)
+  await vi.waitFor(() => expect(passkey.confirmWithPasskey).toHaveBeenCalledTimes(3))
+  expect(auth.cancelDesktopLink).not.toHaveBeenCalled()
+  check.resolve()
   await vi.waitFor(() => expect(auth.cancelDesktopLink).toHaveBeenCalledOnce())
   expect(auth.reauthenticate).not.toHaveBeenCalled()
 })
@@ -1084,6 +1144,8 @@ test('an account with no credentials adds its first passkey without a passkey ch
   passkey.registerPasskey.mockResolvedValue(undefined)
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   await screen.findByText('No passkeys yet.')
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
+  expect(document.activeElement).toBe(screen.getByLabelText('Name'))
   await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
   await vi.waitFor(() => expect(passkey.registerPasskey).toHaveBeenCalledOnce())
   expect(passkey.confirmWithPasskey).not.toHaveBeenCalled()
@@ -1198,8 +1260,8 @@ test('a username account with no email has no verify step and can link a desktop
   expect(screen.queryByText('Not verified')).toBeNull()
   cleanup()
   render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'devices' })
-  expect(await screen.findByRole('button', { name: 'Create desktop code' })).toBeTruthy()
-  expect(screen.queryByText('Verify your account email before connecting a desktop.')).toBeNull()
+  expect(await screen.findByRole('button', { name: 'Get a code' })).toBeTruthy()
+  expect(screen.queryByText('Verify your email before connecting a device.')).toBeNull()
 })
 
 test('a username account adds a recovery email after a confirmation and confirms it with the emailed code', async () => {
@@ -1209,7 +1271,7 @@ test('a username account adds a recovery email after a confirmation and confirms
   const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
   auth.confirmRecoveryEmail.mockResolvedValue(withEmail)
   const onAccountChanged = vi.fn()
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), onAccountChanged, tab: 'security' })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), onAccountChanged, tab: 'overview' })
   expect(await screen.findByText('ada')).toBeTruthy()
   expect(screen.queryByText('Email address')).toBeNull()
   expect(await screen.findByText('None')).toBeTruthy()
@@ -1231,7 +1293,7 @@ test('a username account adds a recovery email after a confirmation and confirms
 test('a refused confirmation sends no recovery email code', async () => {
   mockAccess(bootstrap({ account: named }))
   auth.reauthenticate.mockRejectedValue(new Error('The password is incorrect.'))
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'overview' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
   const form = document.getElementById('recovery-email-form') as HTMLFormElement
   await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
@@ -1247,7 +1309,7 @@ test('a username account removes its recovery email after a confirmation', async
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.removeRecoveryEmail.mockResolvedValue(named)
   const onAccountChanged = vi.fn()
-  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged, tab: 'security' })
+  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged, tab: 'overview' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
   const form = document.getElementById('recovery-email-form') as HTMLFormElement
   await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
@@ -1264,7 +1326,7 @@ for (const removal of ['removed', 'refused'] as const) {
     auth.requestRecoveryEmail.mockResolvedValue(undefined)
     if (removal === 'removed') auth.removeRecoveryEmail.mockResolvedValue(named)
     else auth.removeRecoveryEmail.mockRejectedValue(new Error('Recovery email is temporarily unavailable.'))
-    render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged: vi.fn(), tab: 'security' })
+    render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), onAccountChanged: vi.fn(), tab: 'overview' })
     await fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     let form = document.getElementById('recovery-email-form') as HTMLFormElement
     await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'grace@example.invalid' } })
@@ -1292,7 +1354,7 @@ test('a new recovery code needs a confirmation and is shown once', async () => {
   auth.reauthenticate.mockResolvedValue(undefined)
   auth.replaceRecoveryCode.mockResolvedValue(namedCode)
   render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
-  expect(await screen.findByText('Saved. A new code ends the old one.')).toBeTruthy()
+  expect(await screen.findByText('Set')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'New code' }))
   const form = document.getElementById('recovery-code-form') as HTMLFormElement
   await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
@@ -1307,9 +1369,10 @@ test('a new recovery code needs a confirmation and is shown once', async () => {
 test('a username account without a confirmed email is told where email preferences go', async () => {
   mockAccess(bootstrap({ account: named }))
   auth.getNotificationPreferences.mockResolvedValue({ betaReleases: false, supportReplies: true, productAnnouncements: false })
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'notifications' })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'overview' })
   expect(await screen.findByText(/These go to your recovery email\./)).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Add one in Security' }).getAttribute('href')).toBe('/account/security')
+  expect((await screen.findByRole('button', { name: 'Add' })).getAttribute('aria-controls')).toBe('recovery-email-form')
+  expect(screen.getByText(/Add one above\./)).toBeTruthy()
   expect(screen.queryByText('Sign-in and security emails are always sent.')).toBeNull()
 })
 
@@ -1319,7 +1382,7 @@ test('notices list the subject and date, and open to their body as plain text', 
   auth.listNotices.mockResolvedValue([
     { id: 'n-1', kind: 'statement-of-reasons', subject: 'Mail paused', body: 'Facts: <img src=x onerror=alert(1)> sent 400 messages.', createdAt: '2026-12-13T10:00:00Z' },
   ])
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'notifications' })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'overview' })
   expect(await screen.findByText('Mail paused')).toBeTruthy()
   const body = screen.getByText('Facts: <img src=x onerror=alert(1)> sent 400 messages.')
   expect(body.querySelector('img')).toBeNull()
@@ -1329,9 +1392,10 @@ test('notices list the subject and date, and open to their body as plain text', 
 test('security keeps recovery codes available without offering an email it cannot send', async () => {
   mockAccess(bootstrap({ account: named }))
   auth.getRegistrationStatus.mockResolvedValue({ emailDeliveryAvailable: false })
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  const page = render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'overview' })
   expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+  await page.rerender({ tab: 'security' })
   expect(screen.getByText('Recovery code')).toBeTruthy()
 })
 
@@ -1339,7 +1403,7 @@ test('an interrupted delivery check preserves a saved address and removal withou
   const withEmail = { ...named, email: 'ada@example.invalid', emailVerified: true }
   mockAccess(bootstrap({ account: withEmail }))
   auth.getRegistrationStatus.mockRejectedValue(new Error('offline'))
-  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account: withEmail, authState: { state: 'authenticated', account: withEmail }, onSignedOut: vi.fn(), tab: 'overview' })
   await screen.findByText('Email recovery is unavailable. Keep your recovery code.')
   const row = screen.getByText('Recovery email').closest('.settings-row') as HTMLElement
   expect(within(row).getByText(withEmail.email)).toBeTruthy()
@@ -1347,10 +1411,10 @@ test('an interrupted delivery check preserves a saved address and removal withou
   expect(within(row).getByRole('button', { name: 'Remove' })).toBeTruthy()
 })
 
-test('security stops requesting a password if delivery stops while adding an address', async () => {
+test('Overview stops requesting a password if delivery stops while adding an address', async () => {
   mockAccess(bootstrap({ account: named }))
   auth.requestRecoveryEmail.mockRejectedValue(new ApiError('Email is not configured.', { status: 503, code: 'email_unavailable' }))
-  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'overview' })
   await fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
   const form = document.getElementById('recovery-email-form') as HTMLFormElement
   await fireEvent.input(within(form).getByLabelText('Recovery email'), { target: { value: 'ada@example.invalid' } })
@@ -1358,34 +1422,34 @@ test('security stops requesting a password if delivery stops while adding an add
   await fireEvent.click(within(form).getByRole('button', { name: 'Send code' }))
   expect(await screen.findByText('Email recovery is unavailable. Keep your recovery code.')).toBeTruthy()
   expect(document.getElementById('recovery-email-form')).toBeNull()
+  expect(screen.queryByText(/Add one above/)).toBeNull()
 })
 
 test('details that failed to load are never shown as empty, and trying again fills them in', async () => {
   auth.getAccountBootstrap.mockRejectedValueOnce(new Error('offline'))
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  const details = await screen.findByRole('region', { name: 'Account' })
+  const details = await screen.findByRole('region', { name: 'Your details' })
   expect((await within(details).findByRole('alert')).textContent).toContain('Your account details could not be loaded.')
-  for (const claim of ['None connected', 'Not granted', 'None yet', 'Up to date']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
+  for (const claim of ['None connected', 'Not active', 'No mailbox yet']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
   expect(document.querySelector('.next-step')).toBeNull()
 
-  auth.getAccountBootstrap.mockResolvedValue(bootstrap({ security: { activeSessions: 1, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
+  auth.getAccountBootstrap.mockResolvedValue(bootstrap({ mail: { url: 'https://mail.example.invalid/', hasMailbox: true }, security: { activeSessions: 1, connectedDesktops: 2, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
   await fireEvent.click(within(details).getByRole('button', { name: 'Try again' }))
-  expect(await within(details).findByText('2 connected', { exact: false })).toBeTruthy()
+  expect(await within(details).findByText('Mailbox ready')).toBeTruthy()
   expect(within(details).queryByRole('alert')).toBeNull()
-  await vi.waitFor(() => expect(document.activeElement).toBe(within(details).getByRole('heading', { name: 'Account' })))
+  await vi.waitFor(() => expect(document.activeElement).toBe(within(details).getByRole('heading', { name: 'Your details' })))
 })
 
 test('details that are still loading are never shown as empty', async () => {
   let finish: (value: ReturnType<typeof bootstrap>) => void = () => {}
   auth.getAccountBootstrap.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  const details = await screen.findByRole('region', { name: 'Account' })
-  expect(within(details).getByRole('status').textContent).toContain('Loading your details')
-  for (const claim of ['None connected', 'Not granted', 'None yet', 'Up to date']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
+  render(AccountPage, { account: named, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  const details = await screen.findByRole('region', { name: 'Your details' })
+  expect(document.querySelector('.next-step')).toBeNull()
+  for (const claim of ['None connected', 'Not active', 'No mailbox yet']) expect(within(details).queryByText(claim, { exact: false })).toBeNull()
 
-  finish(bootstrap())
-  expect(await within(details).findByText('None connected', { exact: false })).toBeTruthy()
-  expect(within(details).queryByRole('status')).toBeNull()
+  finish(bootstrap({ mail: { url: 'https://mail.example.invalid/', hasMailbox: false } }))
+  expect(await within(details).findByText('No mailbox yet')).toBeTruthy()
 })
 
 test('an unverified email can still be verified when the details failed to load', async () => {
@@ -1393,4 +1457,449 @@ test('an unverified email can still be verified when the details failed to load'
   const unverified = { ...account, ready: false }
   render(AccountPage, { account: unverified, authState: { state: 'authenticated', account: unverified }, onSignedOut: vi.fn(), tab: 'overview' })
   expect(await screen.findByRole('button', { name: 'Send verification email' })).toBeTruthy()
+})
+
+async function openDevices(devices: Partial<DesktopDevice>[], latestDesktopVersion = '0.9.1') {
+  mockAccess()
+  capabilities.capabilities.mockResolvedValue({ features: { desktopLinking: true }, latestDesktopVersion })
+  auth.listDesktopDevices.mockResolvedValue(devices)
+  auth.getDesktopLink.mockResolvedValue({ state: 'connected' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await screen.findByRole('heading', { level: 2, name: 'Connected' })
+  return screen.getAllByRole('listitem')
+}
+
+const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString()
+
+test('a device row shows what it is, when it was last active and only the facts that need attention', async () => {
+  const [computer, phone, silent] = await openDevices([
+    { deviceId: 'a', deviceName: 'Studio PC', platform: 'windows', appVersion: '0.9.0', connectedAt: inDays(-90), lastSeenAt: inDays(0), expiresAt: inDays(6) },
+    { deviceId: 'b', deviceName: 'River', platform: 'android', appVersion: '0.3.0', connectedAt: inDays(-90), lastSeenAt: inDays(-1), expiresAt: inDays(60) },
+    { deviceId: 'c', deviceName: 'Android phone', connectedAt: inDays(-1), lastSeenAt: inDays(-1), expiresAt: inDays(60) },
+  ])
+  await vi.waitFor(() => expect(within(computer).getByRole('link', { name: 'Update to 0.9.1' }).getAttribute('href')).toBe('https://website.test.invalid/releases'))
+  expect(computer.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('computer')
+  expect(computer.textContent).toMatch(/Windows\s0\.9\.0/)
+  expect(computer.textContent).toContain('Last active today at')
+  expect(computer.textContent).toContain('to keep it connected.')
+  expect(phone.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('phone')
+  expect(phone.textContent).toContain('Last active yesterday at')
+  expect(phone.textContent).not.toMatch(/Update to|keep it connected|expires/)
+  expect(silent.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('phone')
+  expect(silent.textContent).toContain('Connected yesterday at')
+  expect(silent.textContent).not.toContain('Last active')
+})
+
+test('with devices in the list the connect form stays closed until it is asked for, and an old link says nothing', async () => {
+  await openDevices([{ deviceId: 'a', deviceName: 'Studio PC', connectedAt: inDays(-9), lastSeenAt: inDays(-9), expiresAt: inDays(60) }])
+  expect(screen.queryByText('Device connected.')).toBeNull()
+  expect(screen.queryByLabelText('Account password')).toBeNull()
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect a device' }))
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Account password')))
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByLabelText('Account password')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Connect a device' })).toBeTruthy()
+})
+
+test('devices that could not be loaded are never shown as none, and can be tried again', async () => {
+  mockAccess()
+  auth.listDesktopDevices.mockRejectedValueOnce(new Error('Your devices could not be loaded.'))
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  const problem = await screen.findByRole('alert')
+  expect(problem.textContent).toContain('Your devices could not be loaded.')
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  await fireEvent.click(within(problem).getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('Studio desktop')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('Security lists the signed-in browsers under the passkeys and loads them again on each visit', async () => {
+  mockAccess()
+  auth.listSessions.mockResolvedValue(sessions)
+  const view = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  const list = (await screen.findByRole('heading', { level: 2, name: 'Signed-in browsers' })).closest('section') as HTMLElement
+  await within(list).findByText('Firefox on Linux')
+  expect(within(list).getAllByText('This browser')).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
+  await view.rerender({ tab: 'overview' })
+  await view.rerender({ tab: 'security' })
+  await vi.waitFor(() => expect(auth.listSessions).toHaveBeenCalledTimes(2))
+})
+
+const pendingLink = (linkId: string, code?: string) => ({ state: 'pending' as const, linkId, ...(code ? { code } : {}), expiresAt: new Date(Date.now() + 600_000).toISOString() })
+
+async function openCode() {
+  mockAccess()
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  auth.getDesktopLink.mockResolvedValue(pendingLink('link-now', 'SESAME-K7QF2M9XTR4BH8WN'))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await screen.findByText('SESAME-K7QF2M9XTR4BH8WN')
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+}
+
+async function pressReady(name: string) {
+  const button = screen.getByRole('button', { name }) as HTMLButtonElement
+  expect(button.disabled).toBe(false)
+  await fireEvent.click(button)
+}
+
+async function fillNewPassword() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+  await fireEvent.input(screen.getByLabelText('Current password'), { target: { value: 'fictional-old-password' } })
+  for (const label of ['New password', 'Confirm new password']) await fireEvent.input(screen.getByLabelText(label), { target: { value: 'fictional-new-password' } })
+  await fireEvent.submit(screen.getByRole('button', { name: 'Save password' }).closest('form') as HTMLElement)
+}
+
+test('a password change says what it ends before it is sent, checks the password first and drops the old browsers', async () => {
+  passkey.passkeysSupported.mockReturnValue(false)
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.changePassword.mockResolvedValue(undefined)
+  await openSessions()
+  await fireEvent.click(screen.getByRole('button', { name: /^Sign out Safari on macOS/ }))
+  const title = screen.getByRole('heading', { level: 3, name: 'Password' })
+  expect(title.closest('.settings-row')?.textContent).toContain('Changing it signs out other browsers and disconnects your devices.')
+  await fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
+  await fireEvent.input(screen.getByLabelText('Current password'), { target: { value: 'fictional-old-password' } })
+  for (const label of ['New password', 'Confirm new password']) await fireEvent.input(screen.getByLabelText(label), { target: { value: 'fictional-new-password' } })
+  auth.listSessions.mockRejectedValueOnce(new Error('Your signed-in browsers could not be loaded.'))
+  await fireEvent.submit(screen.getByRole('button', { name: 'Save password' }).closest('form') as HTMLElement)
+  expect(await screen.findByText('Password changed. Other browsers are signed out and your devices are disconnected.')).toBeTruthy()
+  expect(auth.reauthenticate).toHaveBeenCalledWith('fictional-old-password')
+  expect(auth.changePassword).toHaveBeenCalledWith('fictional-old-password', 'fictional-new-password')
+  expect(auth.reauthenticate.mock.invocationCallOrder[0]).toBeLessThan(auth.changePassword.mock.invocationCallOrder[0])
+  const problem = await screen.findByRole('alert')
+  expect(screen.queryByText('Safari on macOS')).toBeNull()
+  expect(screen.queryByText('Sign out Safari on macOS?')).toBeNull()
+  auth.listSessions.mockResolvedValue([sessions[0]])
+  await fireEvent.click(within(problem).getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('Firefox on Linux')).toBeTruthy()
+})
+
+test('two browsers with one name are told apart by when they were used, also in the question', async () => {
+  mockAccess()
+  auth.listSessions.mockResolvedValue([sessions[0], { ...sessions[1], id: 'morning', lastSeenAt: '2026-11-10T07:15:00' }, { ...sessions[1], id: 'evening', lastSeenAt: '2026-11-10T19:45:00' }, { ...sessions[1], id: 'phone', label: 'Safari on iPhone' }])
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  const buttons = await screen.findAllByRole('button', { name: /^Sign out Safari on macOS/ })
+  expect(new Set(buttons.map((button) => button.getAttribute('aria-label'))).size).toBe(2)
+  const row = buttons[1].closest('li') as HTMLElement
+  expect(row.querySelector('svg')?.innerHTML).toBe(screen.getByText('Firefox on Linux').closest('li')?.querySelector('svg')?.innerHTML)
+  expect(row.querySelector('svg')?.innerHTML).not.toBe(screen.getByText('Safari on iPhone').closest('li')?.querySelector('svg')?.innerHTML)
+  const used = when('2026-11-10T19:45:00', { withTime: true })
+  expect(row.textContent).toContain(`Last used ${used}`)
+  await fireEvent.click(buttons[1])
+  expect(row.textContent).toContain(`Sign out Safari on macOS?`)
+  expect(row.textContent).toContain(`Last used ${used}`)
+})
+
+test('a deletion that is being sent can no longer be cancelled, and a refused one can', async () => {
+  const check = deferred()
+  mockAccess()
+  auth.reauthenticate.mockReturnValue(check.promise)
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+  const form = screen.getByRole('button', { name: 'Delete permanently' }).closest('form') as HTMLElement
+  const cancel = within(form).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.input(within(form).getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
+  expect(cancel.matches(':disabled')).toBe(false)
+  await fireEvent.submit(form)
+  expect(cancel.matches(':disabled')).toBe(true)
+  check.reject(new Error('The password is incorrect.'))
+  await screen.findByText('The password is incorrect.')
+  expect(auth.deleteAccount).not.toHaveBeenCalled()
+  expect(cancel.matches(':disabled')).toBe(false)
+})
+
+test('Delete permanently is a danger button', async () => {
+  mockAccess()
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+  expect(screen.getByRole('button', { name: 'Delete permanently' }).className).toBe('button button-danger')
+})
+
+test('removing a device mentions Sync when its state could not be checked', async () => {
+  auth.getSyncVault.mockRejectedValue(new Error('offline'))
+  const row = await openDesktops()
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  expect(row.textContent).toContain('If you use Sync, it also stays in your synced vault until you remove it in Sync on another device.')
+})
+
+test('New code checks the password beside it and shows the replacement', async () => {
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.createDesktopLink.mockResolvedValue(pendingLink('link-next', 'SESAME-B3CD5EFG6HJK7MNP'))
+  await openCode()
+  await pressReady('New code')
+  expect(await screen.findByText('SESAME-B3CD5EFG6HJK7MNP')).toBeTruthy()
+  expect(screen.queryByText('SESAME-K7QF2M9XTR4BH8WN')).toBeNull()
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith('fictional-account-password')
+  expect(auth.createDesktopLink).toHaveBeenCalledOnce()
+})
+
+test('a code that another page replaced is no longer shown', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    mockAccess()
+    auth.listDesktopDevices.mockResolvedValue([desktop])
+    auth.getDesktopLink.mockResolvedValueOnce(pendingLink('link-a', 'SESAME-K7QF2M9XTR4BH8WN')).mockResolvedValue(pendingLink('link-b'))
+    render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+    await screen.findByText('SESAME-K7QF2M9XTR4BH8WN')
+    await vi.advanceTimersByTimeAsync(5000)
+    await vi.waitFor(() => expect(screen.queryByText('SESAME-K7QF2M9XTR4BH8WN')).toBeNull())
+  } finally { vi.useRealTimers() }
+})
+
+test('an answer about an older code neither closes the connect form nor loads the devices again', async () => {
+  const early = deferred<{ state: 'connected'; linkId: string }>()
+  mockAccess()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  auth.getDesktopLink.mockReturnValueOnce(early.promise)
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Connect a device' }))
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account' } })
+  early.resolve({ state: 'connected', linkId: 'link-old' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect((screen.getByLabelText('Account password') as HTMLInputElement).value).toBe('fictional-account')
+  expect(screen.queryByText('Device connected.')).toBeNull()
+  expect(auth.listDesktopDevices).toHaveBeenCalledOnce()
+})
+
+test('a list of devices asked for before a removal is asked for again', async () => {
+  const early = deferred<DesktopDevice[]>()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.revokeDesktopDevice.mockResolvedValue(undefined)
+  mockAccess()
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.listDesktopDevices.mockResolvedValueOnce([desktop, secondDesktop]).mockReturnValueOnce(early.promise).mockResolvedValue([secondDesktop])
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await screen.findByText('Studio desktop')
+  await page.rerender({ tab: 'security' })
+  await page.rerender({ tab: 'devices' })
+  const row = screen.getByText('Studio desktop').closest('li') as HTMLElement
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove Studio desktop' }))
+  await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(row).getByRole('button', { name: 'Remove device' }))
+  await vi.waitFor(() => expect(screen.queryByText('Studio desktop')).toBeNull())
+  early.resolve([desktop, secondDesktop])
+  await vi.waitFor(() => expect(auth.listDesktopDevices).toHaveBeenCalledTimes(3))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(screen.queryByText('Studio desktop')).toBeNull()
+  expect(screen.getByText('Travel laptop')).toBeTruthy()
+})
+
+test('browsers and devices asked for before a password change are asked for again after it', async () => {
+  const browsers = deferred<AccountSession[]>()
+  const details = deferred<AccountBootstrap>()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.changePassword.mockResolvedValue(undefined)
+  mockCapabilities()
+  auth.getAccountBootstrap.mockReturnValueOnce(details.promise).mockResolvedValue(bootstrap())
+  auth.listSessions.mockReturnValueOnce(browsers.promise).mockResolvedValue([sessions[0]])
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await fillNewPassword()
+  await screen.findByText('Password changed. Other browsers are signed out and your devices are disconnected.')
+  browsers.resolve(sessions)
+  details.resolve(bootstrap({ security: { activeSessions: 2, connectedDesktops: 3, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
+  expect(await screen.findByText('Firefox on Linux')).toBeTruthy()
+  expect(screen.queryByText('Safari on macOS')).toBeNull()
+  await page.rerender({ tab: 'overview' })
+  expect(await loadedOverview()).toBeTruthy()
+})
+
+test('a status asked for before a code was cancelled does not bring the code back', async () => {
+  const early = deferred<unknown>()
+  await openCode()
+  auth.cancelDesktopLink.mockResolvedValue(undefined)
+  auth.reauthenticate.mockResolvedValue(undefined)
+  const asked = auth.getDesktopLink.mock.calls.length
+  auth.getDesktopLink.mockReturnValueOnce(early.promise).mockResolvedValue({ state: 'none' })
+  await vi.waitFor(() => expect(auth.getDesktopLink.mock.calls.length).toBe(asked + 1), { timeout: 7000 })
+  await pressReady('Cancel code')
+  await vi.waitFor(() => expect(screen.queryByText('SESAME-K7QF2M9XTR4BH8WN')).toBeNull())
+  early.resolve(pendingLink('link-now', 'SESAME-K7QF2M9XTR4BH8WN'))
+  await vi.waitFor(() => expect(auth.getDesktopLink.mock.calls.length).toBe(asked + 2))
+  expect(screen.queryByText('SESAME-K7QF2M9XTR4BH8WN')).toBeNull()
+}, 10_000)
+
+test('leaving Security while the old password is checked still sends the new one, and a refusal is shown where the person is', async () => {
+  const check = deferred()
+  auth.reauthenticate.mockReturnValueOnce(check.promise)
+  auth.changePassword.mockRejectedValue(new Error('That password was used before.'))
+  mockAccess()
+  auth.listSessions.mockResolvedValue(sessions)
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await fillNewPassword()
+  await page.rerender({ tab: 'overview' })
+  expect(auth.changePassword).not.toHaveBeenCalled()
+  check.resolve()
+  expect((await screen.findByRole('alert')).textContent).toContain('That password was used before.')
+  expect(auth.changePassword).toHaveBeenCalledExactlyOnceWith('fictional-old-password', 'fictional-new-password')
+})
+
+test('a refused form keeps what was typed and gives the focus back', async () => {
+  const check = deferred()
+  auth.reauthenticate.mockReturnValue(check.promise)
+  const row = await openDesktops()
+  await fireEvent.click(within(row).getByRole('button', { name: 'Rename Studio desktop' }))
+  const name = within(row).getByLabelText('Device name') as HTMLInputElement
+  await fireEvent.input(name, { target: { value: 'Studio tower' } })
+  await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-wrong-password' } })
+  const save = within(row).getByRole('button', { name: 'Save name' })
+  save.focus()
+  await fireEvent.click(save)
+  save.blur()
+  check.reject(new Error('The password is incorrect.'))
+  expect((await within(row).findByRole('alert')).textContent).toBe('The password is incorrect.')
+  expect(name.value).toBe('Studio tower')
+  await vi.waitFor(() => expect(document.activeElement).toBe(save))
+  expect(auth.renameDesktopDevice).not.toHaveBeenCalled()
+})
+
+test('devices from before a password change are gone at once, and leaving forgets a password typed to connect one', async () => {
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.changePassword.mockResolvedValue(undefined)
+  mockAccess()
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Connect a device' }))
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await page.rerender({ tab: 'security' })
+  await page.rerender({ tab: 'devices' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Connect a device' }))
+  expect((screen.getByLabelText('Account password') as HTMLInputElement).value).toBe('')
+  await page.rerender({ tab: 'security' })
+  await fillNewPassword()
+  await screen.findByText('Password changed. Other browsers are signed out and your devices are disconnected.')
+  auth.listDesktopDevices.mockReturnValue(new Promise(() => {}))
+  await page.rerender({ tab: 'devices' })
+  expect(screen.getByText('Loading your devices')).toBeTruthy()
+  expect(screen.queryByText('Studio desktop')).toBeNull()
+})
+
+test('a passkey is added under its name only after the password was accepted', async () => {
+  const check = deferred()
+  auth.reauthenticate.mockReturnValue(check.promise)
+  passkey.registerPasskey.mockResolvedValue(undefined)
+  await openPasskeys()
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
+  await fireEvent.input(screen.getByLabelText('Name'), { target: { value: ' Travel key ' } })
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith('fictional-account-password')
+  expect(passkey.registerPasskey).not.toHaveBeenCalled()
+  check.resolve()
+  await vi.waitFor(() => expect(passkey.registerPasskey).toHaveBeenCalledExactlyOnceWith('Travel key'))
+})
+
+test('a refused password adds no passkey and cancels no code', async () => {
+  auth.reauthenticate.mockRejectedValue(new Error('The password is incorrect.'))
+  await openPasskeys()
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-wrong-password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
+  await screen.findByText('The password is incorrect.')
+  expect(passkey.registerPasskey).not.toHaveBeenCalled()
+  cleanup()
+  await openCode()
+  await pressReady('Cancel code')
+  await screen.findByText('The password is incorrect.')
+  expect(auth.cancelDesktopLink).not.toHaveBeenCalled()
+  expect(screen.getByText('SESAME-K7QF2M9XTR4BH8WN')).toBeTruthy()
+})
+
+test('a deletion sends the password that was submitted, after it was checked', async () => {
+  const check = deferred()
+  auth.reauthenticate.mockReturnValue(check.promise)
+  auth.deleteAccount.mockRejectedValue(new Error('Try again later.'))
+  mockAccess()
+  auth.getAccountActivity.mockResolvedValue([])
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn() })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+  const form = screen.getByRole('button', { name: 'Delete permanently' }).closest('form') as HTMLElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.input(screen.getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  await page.rerender({ tab: 'security' })
+  expect(auth.deleteAccount).not.toHaveBeenCalled()
+  check.resolve()
+  await vi.waitFor(() => expect(auth.deleteAccount).toHaveBeenCalledExactlyOnceWith('fictional-account-password'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Try again later.')
+})
+
+test('a synced vault that could not be read again after an interrupted account deletion is not offered', async () => {
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.deleteAccount.mockRejectedValue(new Error('Your synced vault may already be deleted. Try again.'))
+  mockAccess()
+  auth.listDesktopDevices.mockResolvedValue([desktop])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.getSyncVault.mockResolvedValueOnce(syncedVault).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(syncedVault)
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await screen.findByRole('button', { name: 'Delete synced vault' })
+  await page.rerender({ tab: 'overview' })
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete account' }))
+  const form = screen.getByRole('button', { name: 'Delete permanently' }).closest('form') as HTMLElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.input(screen.getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  await screen.findByText('Your synced vault may already be deleted. Try again.')
+  await page.rerender({ tab: 'devices' })
+  await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalledTimes(2))
+  await screen.findByText('Studio desktop')
+  expect(screen.queryByRole('button', { name: 'Delete synced vault' })).toBeNull()
+  expect(screen.queryByText(/Encrypted copy for/)).toBeNull()
+  await page.rerender({ tab: 'overview' })
+  await page.rerender({ tab: 'devices' })
+  expect(await screen.findByRole('button', { name: 'Delete synced vault' })).toBeTruthy()
+})
+
+test('a vault deletion that was sent keeps its question and its error when the vault cannot be read again', async () => {
+  const again = deferred<SyncVaultStatus>()
+  const removal = deferred()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.deleteSyncVault.mockReturnValue(removal.promise)
+  mockAccess()
+  auth.listDesktopDevices.mockRejectedValueOnce(new Error('Your devices could not be loaded.')).mockResolvedValue([desktop])
+  auth.getDesktopLink.mockResolvedValue({ state: 'none' })
+  auth.getSyncVault.mockResolvedValueOnce(syncedVault).mockReturnValueOnce(again.promise).mockRejectedValue(new Error('offline'))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'devices' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete synced vault' }))
+  const row = screen.getByText('Delete the synced vault?').closest('.list-row') as HTMLElement
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await fireEvent.input(within(row).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.click(within(row).getByRole('button', { name: 'Delete synced vault' }))
+  await vi.waitFor(() => expect(auth.deleteSyncVault).toHaveBeenCalledOnce())
+  again.reject(new Error('offline'))
+  removal.reject(new Error('The synced vault could not be deleted right now.'))
+  expect((await within(row).findByRole('alert')).textContent).toBe('The synced vault could not be deleted right now.')
+})
+
+test('devices counted before a password change are counted again, also when the features answer last', async () => {
+  const features = deferred<unknown>()
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.changePassword.mockResolvedValue(undefined)
+  auth.listSessions.mockResolvedValue([sessions[0]])
+  mockAccess(bootstrap({ security: { activeSessions: 1, connectedDesktops: 4, recentAuthenticationAt: '2026-08-31T10:00:00Z', credentialSetupRequired: false } }))
+  const answer = await capabilities.capabilities()
+  capabilities.capabilities.mockReturnValueOnce(features.promise)
+  const page = render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await fillNewPassword()
+  await screen.findByText('Password changed. Other browsers are signed out and your devices are disconnected.')
+  auth.getAccountBootstrap.mockResolvedValue(bootstrap())
+  features.resolve(answer)
+  await page.rerender({ tab: 'overview' })
+  expect(await loadedOverview()).toBeTruthy()
+})
+
+test('without the account details the recovery code has no state, and a new one still warns about an earlier one', async () => {
+  mockCapabilities()
+  auth.getAccountBootstrap.mockRejectedValue(new Error('offline'))
+  render(AccountPage, { account: named, authState: { state: 'authenticated', account: named }, onSignedOut: vi.fn(), tab: 'security' })
+  await vi.waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const row = screen.getByRole('heading', { name: 'Recovery code' }).closest('.settings-row') as HTMLElement
+  expect(row.textContent).not.toMatch(/Set|Not set/)
+  await fireEvent.click(within(row).getByRole('button', { name: 'New code' }))
+  expect(row.textContent).toContain('Any earlier code stops working.')
 })

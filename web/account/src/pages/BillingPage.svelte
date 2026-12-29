@@ -17,7 +17,7 @@
   } from '../lib/billing'
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
-  import Icon from '../lib/Icon.svelte'
+  import Toast from '../lib/Toast.svelte'
   import WithdrawPurchase from '../lib/WithdrawPurchase.svelte'
 
   export let account: Account | null
@@ -38,7 +38,7 @@
   let verifyRequired = false
   let confirming = returning
   let slow = false
-  let confirmed = false
+  let notice = ''
   let attempt = 0
   let timer: number | undefined
 
@@ -68,7 +68,7 @@
     if (state.state === 'active' || state.state === 'payment_due' || state.refusedAt) {
       confirming = false
       slow = false
-      confirmed = state.state === 'active' && !state.refusedAt
+      if (state.state === 'active' && !state.refusedAt) notice = 'Your Sesame Sync plan is active.'
       loadError = ''
       window.history.replaceState(window.history.state, '', '/account/billing')
       return
@@ -175,8 +175,6 @@
   {:else if account && available === true}
     <PageHeader title="Sync plan" />
 
-    {#if confirmed}<Notice kind="ok" title="Your Sesame Sync plan is active." role="status" />{/if}
-
     {#if confirming}
       <section class="group" aria-labelledby="billing-confirming-title">
         <h2 class="section-title" id="billing-confirming-title">Your payment</h2>
@@ -185,7 +183,7 @@
     {:else if slow}
       <section class="group" aria-labelledby="billing-slow-title">
         <h2 class="section-title" id="billing-slow-title">Your payment</h2>
-        <p class="group-note" role="status">Stripe has not confirmed a payment yet. If you paid, you do not need to pay again, and your plan will show here once Stripe confirms it. Reload this page in a minute to check.</p>
+        <p class="group-note" role="status">Stripe has not confirmed a payment yet. If you paid, do not pay again. Check here again in a minute.</p>
         <div class="button-row"><button class="button button-secondary" type="button" on:click={() => window.location.reload()}>Reload page</button></div>
       </section>
     {:else if loadError && !plan}
@@ -214,9 +212,8 @@
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
           <div class="button-row"><button class="button" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
-          <p class="field-hint">This opens Stripe, where you can change the plan or the card, cancel, and read invoices.</p>
+          <p class="field-hint">Change, cancel or see invoices in Stripe.</p>
         {/if}
-        {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'payment_due'}
@@ -228,30 +225,27 @@
         {:else}
           <div class="button-row"><button class="button" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Update payment method'}</button></div>
         {/if}
-        {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else if plan.state === 'incomplete'}
       <section class="group" aria-labelledby="billing-incomplete-title">
         <h2 class="section-title" id="billing-incomplete-title">Payment not finished</h2>
-        <p class="group-note">Stripe has a payment for this plan that is not finished. Finish it on the Stripe page you opened. If you leave it, Stripe drops the unfinished payment after about a day, and you can then start again here.</p>
+        <p class="group-note">Finish it on the Stripe page you opened. If you leave it, Stripe drops it after about a day and you can start again here.</p>
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
           <div class="button-row"><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
         {/if}
-        {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
       </section>
     {:else if plan.state === 'paused'}
       <section class="group" aria-labelledby="billing-paused-title">
         <h2 class="section-title" id="billing-paused-title">Your plan is paused</h2>
-        <p class="group-note">Sync does not upload changes while the plan is paused, and your devices can still download the synced vault. To resume the plan, ask support. You can also cancel it in Stripe and then start Sync again here.</p>
+        <p class="group-note">Sync does not upload changes while the plan is paused, and your devices can still download the synced vault. To resume, ask support, or cancel it in Stripe and start again here.</p>
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
           <div class="button-row"><a class="button" href={newRequestPath('billing')}>Ask support</a><button class="button button-secondary" type="button" on:click={manage} disabled={busy}>{busy ? 'Opening Stripe…' : 'Manage plan and invoices'}</button></div>
         {/if}
-        {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {:else}
@@ -279,7 +273,6 @@
           <p class="group-note">Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.</p>
           <div class="button-row"><button class="button" type="button" on:click={checkout} disabled={busy}>{busy ? 'Opening Stripe…' : plan.state === 'ended' ? 'Start Sync again' : 'Continue to payment'}</button></div>
         {/if}
-        {#if actionError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{actionError}</p>{/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>
     {/if}
@@ -287,3 +280,4 @@
     <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your plan</p></div>
   {/if}
 </div>
+<Toast bind:notice bind:error={actionError} />

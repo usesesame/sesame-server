@@ -158,16 +158,18 @@ test('says before and after a reset that it removes every passkey', async () => 
   window.history.replaceState({}, '', `/reset-password#token=${'t'.repeat(40)}`)
   auth.confirmPasswordRecovery.mockResolvedValue(account)
   render(AccountFlowPage, { mode: 'reset-password', onAuthenticated: vi.fn() })
-  expect(screen.getByText(/your passkeys are removed/)).toBeTruthy()
+  expect(screen.getByText(/Other browsers get signed out, your devices are disconnected and your passkeys are removed\./)).toBeTruthy()
   await fillPasswords('fictional-reset-password', 'fictional-reset-password')
+  expect(auth.confirmPasswordRecovery).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
-  expect(await screen.findByText('Other browsers were signed out and your passkeys were removed.')).toBeTruthy()
+  expect(await screen.findByText('Other browsers were signed out, your devices were disconnected and your passkeys were removed.')).toBeTruthy()
+  expect(auth.confirmPasswordRecovery).toHaveBeenCalledExactlyOnceWith('t'.repeat(40), 'fictional-reset-password')
 })
 
 test('says before an email change that it removes every passkey', () => {
   window.history.replaceState({}, '', `/confirm-email-change#token=${'t'.repeat(40)}`)
   render(AccountFlowPage, { mode: 'confirm-email-change', onAuthenticated: vi.fn() })
-  expect(screen.getByText(/Your passkeys are removed/)).toBeTruthy()
+  expect(screen.getByText(/Other browsers get signed out and your passkeys are removed/)).toBeTruthy()
 })
 
 test('a forgotten password is reset by username or by email, and the code route is offered', async () => {

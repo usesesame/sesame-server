@@ -78,13 +78,12 @@ test('an answer that is not what the person needs can be dismissed and stays dis
   expect(screen.queryByText('Reset your account password')).toBeNull()
 })
 
-test('the chosen topic changes what to include and what the message box asks', async () => {
+test('the chosen topic changes what the message box asks', async () => {
   render(SupportPage, { account: null })
   await fireEvent.click(screen.getByLabelText('Topic'))
   await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sesame Sync' }))
-  expect(await screen.findByText('What the Sync panel says on each device')).toBeTruthy()
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).placeholder).toBe('Which devices?')
-  expect(screen.getAllByText('Never send').length).toBeGreaterThan(0)
+  expect(screen.getByText('Leave out passwords, codes, recovery keys, vault files and screenshots.')).toBeTruthy()
 })
 
 test('an open request on the same topic is pointed out and opens in one click', async () => {

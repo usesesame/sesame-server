@@ -60,7 +60,7 @@ test('the navigation shows Sync plan when the server says billing is on', async 
   const nav = await navigation()
   const link = await nav.findByRole('link', { name: 'Sync plan' })
   expect(link.getAttribute('href')).toBe('/account/billing')
-  expect(nav.getAllByRole('link').map((item) => item.textContent?.trim())).toEqual(['Overview', 'Security', 'Sessions', 'Desktops', 'Sync plan', 'Notifications', 'Activity', 'Support'])
+  expect(nav.getAllByRole('link').map((item) => item.textContent?.trim())).toEqual(['Overview', 'Security', 'Devices', 'Sync plan', 'Support'])
 })
 
 test('with billing off or unknown the navigation has no Sync plan entry and the Overview makes no billing request', async () => {
@@ -70,7 +70,7 @@ test('with billing off or unknown the navigation has no Sync plan entry and the 
     render(App, { initialPath: '/account' })
     const nav = await navigation()
     await vi.waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
-    await screen.findByText('Not granted')
+    await screen.findByRole('heading', { name: 'Ask for beta access' })
     expect(nav.queryByRole('link', { name: 'Sync plan' })).toBeNull()
     expect(requested.filter((path) => path.startsWith('/v1/account/billing') || path === '/v1/plans')).toEqual([])
     cleanup()

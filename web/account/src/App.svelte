@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import AccountPage from './pages/AccountPage.svelte'
+  import BrandMark from './lib/BrandMark.svelte'
   import AccountFlowPage from './pages/AccountFlowPage.svelte'
   import BillingPage from './pages/BillingPage.svelte'
   import AuthPage from './pages/AuthPage.svelte'
@@ -15,9 +16,11 @@
   import Notice from './lib/Notice.svelte'
   import PageHeader from './lib/PageHeader.svelte'
   import { loadAuthState, getAccountBootstrap, signOut, type Account, type AuthState } from './lib/auth'
-  import { accountPath, accountTabFromPath, accountTabLabel, normalizePath, type AccountTab } from './lib/account-routes'
+  import { accountPath, accountTabFromPath, accountTabLabel, currentAddress, normalizePath, type AccountTab } from './lib/account-routes'
   import { parseSafeOAuthNext } from './lib/oidc'
   import { siteOrigin } from './lib/runtime-config'
+  import { arrive } from './lib/motion'
+  import { scrollSheetByKey } from './lib/sheet-keys'
   import { safeMailLink, type MailLink } from './lib/mail-link'
 
   const FLOW_PAGES = ['forgot-password', 'reset-password', 'verify-email', 'confirm-email-change'] as const
@@ -57,6 +60,9 @@
   let billingCheckFailed = false
   let sessionExpired = false
   let accountTab: AccountTab = initialTab ?? 'overview'
+  let changing = ''
+  let main: HTMLElement | undefined
+  let supportPage: SupportPage | undefined
   let signingOut = false
   let signOutError = ''
   const siteHost = new URL(siteOrigin).host
@@ -67,12 +73,13 @@
   $: if (page === 'account' && typeof document !== 'undefined') document.title = accountTab === 'billing' && billingAvailable === false ? 'Page not found, Sesame account' : `${accountTabLabel(accountTab)}, Sesame account`
 
   onMount(() => {
-    if (page === 'account' && initialHash === '#security' && accountTabFromPath(route) === 'overview') {
-      window.history.replaceState(window.history.state, '', accountPath('security'))
-    }
+    const address = page === 'account' ? currentAddress(route, initialHash) : null
+    if (page === 'account') window.history.scrollRestoration = 'manual'
+    if (address) window.history.replaceState(window.history.state, '', address)
     const popstate = () => {
       const next = accountTabFromPath(window.location.pathname, window.location.hash)
-      if (page === 'account' && next) accountTab = next
+      if (page !== 'account' || !next) return
+      void goToTab(next)
     }
     window.addEventListener('popstate', popstate)
     if (needsSessionCheck) {
@@ -108,17 +115,28 @@
     return () => window.removeEventListener('popstate', popstate)
   })
 
-  async function goToTab(next: AccountTab, focusTitle = true) {
-    const path = accountPath(next)
+  function holdLinks(event: MouseEvent) {
+    if (changing && event.target instanceof Element && event.target.closest('a')) event.preventDefault()
+  }
+
+  async function goToTab(wanted: AccountTab, focusTitle = true) {
+    const path = accountPath(changing ? accountTab : wanted)
     if (normalizePath(window.location.pathname) !== path) window.history.pushState(window.history.state, '', path)
-    accountTab = next
+    if (changing) return
+    accountTab = wanted
     await tick()
     document.documentElement.scrollTop = 0
+    if (main) main.scrollTop = 0
     if (focusTitle) document.getElementById('page-title')?.focus()
   }
 
   function navigate(event: MouseEvent, path: string, fromMenu: boolean) {
-    if (page !== 'account' || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (page === 'support' && path === '/support' && supportPage) {
+      event.preventDefault()
+      supportPage.openList()
+    }
+    if (page !== 'account') return
     const next = accountTabFromPath(path)
     if (!next) return
     event.preventDefault()
@@ -141,6 +159,8 @@
   }
 </script>
 
+<svelte:window on:keydown={(event) => scrollSheetByKey(event, main)} on:click|capture={holdLinks} />
+
 <a class="skip-link" href="#top">Skip to content</a>
 
 <div class={shell ? 'layout portal' : focusedPage ? 'layout public focused' : 'layout public'}>
@@ -152,6 +172,7 @@
       billingAvailable={billingAvailable === true}
       {signingOut}
       {signOutError}
+      signOutHeld={Boolean(changing)}
       {mail}
       onNavigate={navigate}
       onSignOut={leave}
@@ -159,7 +180,7 @@
   {:else}
     <header class="public-bar">
       <a class="public-brand" href="/account">
-        <img class="brand-mark" src="/favicon.svg" alt="" />
+        <BrandMark />
         <span class="brand-words"><strong>Sesame</strong><span class="brand-portal">Account</span></span>
       </a>
       <div class="public-actions">
@@ -177,7 +198,7 @@
     </header>
   {/if}
 
-  <main id="top" class={shell ? 'portal-main' : 'public-main'} tabindex="-1">
+  <main id="top" class={shell ? 'portal-main' : 'public-main'} tabindex="-1" bind:this={main} {@attach shell && arrive(currentDestination)}>
     {#if page === 'account' && accountTab === 'billing'}
       <BillingPage {account} {authState} available={billingAvailable} checkFailed={billingCheckFailed} />
     {:else if page === 'account'}
@@ -185,6 +206,7 @@
         {account}
         {authState}
         tab={accountTab}
+        bind:busy={changing}
         onSelectTab={(next) => void goToTab(next)}
         onAccountChanged={(nextAccount) => {
           account = nextAccount
@@ -236,7 +258,7 @@
         </Notice>
       {:else}
         {#key account?.id}
-          <SupportPage {account} onUnreadChange={(count) => { supportUnread = count; supportCountUpdated = true }} />
+          <SupportPage bind:this={supportPage} {account} onUnreadChange={(count) => { supportUnread = count; supportCountUpdated = true }} />
         {/key}
       {/if}
     {:else if page === 'support-request'}

@@ -1,7 +1,7 @@
 import { newRequestPath } from './support'
 import type { VerificationEmail } from './auth'
 
-export type AccountTab = 'overview' | 'security' | 'sessions' | 'devices' | 'billing' | 'notifications' | 'activity'
+export type AccountTab = 'overview' | 'security' | 'devices' | 'billing'
 
 export interface NextStepInput {
   email: string
@@ -53,8 +53,8 @@ export function nextStep(input: NextStepInput): NextStep | null {
   return {
     id: 'connect-desktop',
     title: 'Connect your desktop',
-    body: 'Use a one-time code to link the desktop app to your account. Linking does not upload your vault.',
-    action: { kind: 'tab', tab: 'devices', label: 'Create a link code' },
+    body: 'Link the app with a one-time code. This does not upload your vault.',
+    action: { kind: 'tab', tab: 'devices', label: 'Get a code' },
     secondary: { label: 'Download Sesame', path: '/releases' },
   }
 }
@@ -83,6 +83,6 @@ export function verificationEmailSentence(email: string, delivery: VerificationE
     case 'none':
       return `No link has been sent to ${email} yet. Send one to verify your email.`
     default:
-      return `Open the link we sent to ${email} to unlock linking a desktop. It may take a few minutes to arrive.`
+      return `Open the link we sent to ${email}. It can take a few minutes to arrive.`
   }
 }

@@ -2,6 +2,7 @@
   import { emailDeliveryAvailable } from '../lib/email-delivery'
   import { onMount, tick } from 'svelte'
   import PasswordField from '../lib/PasswordField.svelte'
+  import BrandMark from '../lib/BrandMark.svelte'
   import Icon from '../lib/Icon.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
   import StatementNotice from '../lib/StatementNotice.svelte'
@@ -66,7 +67,7 @@
 
 <section class="auth-page account-flow-page">
   <div class="auth-column">
-    <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+    <BrandMark kind="auth-mark" />
     {#if replacement}
       <h1>Your new recovery code</h1>
       <p class="auth-lede">Your old code no longer works.</p>
@@ -75,7 +76,7 @@
       </div>
     {:else}
       <h1>Use your recovery code</h1>
-      <p class="auth-lede">Other browsers get signed out and your passkeys are removed.</p>
+      <p class="auth-lede">Other browsers get signed out, your devices are disconnected and your passkeys are removed.</p>
       <div class="auth-form">
       <form class="account-form" on:submit|preventDefault={submit} novalidate>
         <div class="field">
