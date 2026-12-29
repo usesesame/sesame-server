@@ -4,7 +4,14 @@ export function menuItemsIn(container: HTMLElement | undefined | null): HTMLElem
   ]
 }
 
+function repeatsActivation(event: KeyboardEvent) {
+  if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return false
+  event.preventDefault()
+  return true
+}
+
 export function handleMenuTriggerKeydown(event: KeyboardEvent, open: (index: number) => void): void {
+  if (repeatsActivation(event)) return
   if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
     open(0)
@@ -21,6 +28,7 @@ export function handleMenuItemKeydown(
   container: HTMLElement | undefined | null,
   close: (returnFocus: boolean) => void,
 ): void {
+  if (repeatsActivation(event)) return
   const items = menuItemsIn(container)
   if (items.length === 0) return
   const current = Math.max(0, items.indexOf(event.currentTarget as HTMLElement))

@@ -53,17 +53,15 @@ export class FlagsState implements PageState {
     }
   }
 
-  async set(flag: Flag, select: HTMLSelectElement) {
-    const value = select.value
-    select.disabled = true
+  async set(flag: Flag, value: string) {
+    this.#session.confirmBusy = true
     try {
       await this.#save(flag, value)
       this.#session.showNotice('Feature flag updated live.')
     } catch (reason) {
-      select.value = flag.value
       this.#session.showError(reason)
     } finally {
-      select.disabled = !this.#session.canEditFlags
+      this.#session.confirmBusy = false
     }
   }
 

@@ -172,7 +172,7 @@ test('suspends with a reason from the list after the inline confirmation and uns
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
-  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
+  const reason = screen.getByLabelText('Reason') as HTMLButtonElement
   expect(reason.textContent).toContain('Choose a reason')
   expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
@@ -470,7 +470,7 @@ test('warns a user with a reason from the list after the inline confirmation', a
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Warn' }))
   expect(api.mutate).not.toHaveBeenCalled()
-  const reason = screen.getByLabelText('Reason, shown in the warning') as HTMLSelectElement
+  const reason = screen.getByLabelText('Reason, shown in the warning') as HTMLButtonElement
   expect(await choicesOf(reason)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
   const confirm = screen.getByRole('button', { name: 'Send warning' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
@@ -497,7 +497,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(await screen.findByText('tester@mail.example.invalid')).toBeTruthy()
   expect(screen.getByText('Sending')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
+  const reason = screen.getByLabelText('Reason') as HTMLButtonElement
   expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'person_asked'])
   await pick(reason, 'abuse')
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
@@ -522,20 +522,20 @@ test('lets staff set statement of reasons source and facts', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
-  const reason = screen.getByLabelText('Reason') as HTMLSelectElement
+  const reason = screen.getByLabelText('Reason') as HTMLButtonElement
   await pick(reason, 'abuse')
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
   await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  const suspendReason = screen.getByLabelText('Reason') as HTMLSelectElement
+  const suspendReason = screen.getByLabelText('Reason') as HTMLButtonElement
   await pick(suspendReason, 'abuse')
-  expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
+  expect((screen.getByLabelText('How this was found') as HTMLButtonElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLSelectElement
+  const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLButtonElement
   await pick(pauseReasonAgain, 'abuse')
-  expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
+  expect((screen.getByLabelText('How this was found') as HTMLButtonElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
@@ -692,7 +692,7 @@ test('support staff create a one-time invite link and choose how long it lasts',
   await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   expect(screen.queryByLabelText('One-time sign-up link')).toBeNull()
   expect(screen.queryByText('Unused links on Mail test')).toBeNull()
-  await fireEvent.change(screen.getByLabelText('Invite link lasts'), { target: { value: '168' } })
+  await pick(screen.getByLabelText('Invite link lasts'), '168')
   await fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/invites', 'POST', { expiresInHours: 168 })
   const link = await screen.findByLabelText('One-time sign-up link') as HTMLInputElement

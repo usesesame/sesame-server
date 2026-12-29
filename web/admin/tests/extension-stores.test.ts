@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import ExtensionStoresWorkspace from '../src/lib/releases/ExtensionStoresWorkspace.svelte'
 import type { ExtensionPublication } from '../src/lib/types'
+import { pick } from './choices'
 
 function publication(overrides: Partial<ExtensionPublication> = {}): ExtensionPublication {
   return {
@@ -86,7 +87,7 @@ test('links the Chrome Web Store listing and says what the website shows', () =>
   expect(link.href).toBe(listing)
   expect(link.target).toBe('_blank')
   expect(screen.getByText('The website links to the store listing.')).toBeTruthy()
-  expect((screen.getByRole('combobox', { name: 'Show the Chrome extension on the website' }) as HTMLSelectElement).value).toBe('true')
+  expect((screen.getByRole('button', { name: 'Show the Chrome extension on the website' }) as HTMLButtonElement).value).toBe('true')
 })
 
 test('turns the website listing on through the visibility switch', async () => {
@@ -96,9 +97,9 @@ test('turns the website listing on through the visibility switch', async () => {
     chrome: { listingUrl: listing, visible: false, public: [] },
   })
   expect(screen.getByText('The website does not mention the extension.')).toBeTruthy()
-  const select = screen.getByRole('combobox', { name: 'Show the Chrome extension on the website' })
-  await fireEvent.change(select, { target: { value: 'true' } })
-  expect(onSetVisible).toHaveBeenCalledWith(true, select)
+  const select = screen.getByRole('button', { name: 'Show the Chrome extension on the website' })
+  await pick(select, 'true')
+  expect(onSetVisible).toHaveBeenCalledWith(true)
 })
 
 test('explains a missing store id and locks the switch without permission', () => {
@@ -109,5 +110,5 @@ test('explains a missing store id and locks the switch without permission', () =
   expect(screen.queryByRole('link')).toBeNull()
   expect(screen.getByText(/Set SESAME_CHROME_EXTENSION_ID on the server/)).toBeTruthy()
   expect(screen.getByText('It stays hidden until the server has the Chrome extension id.')).toBeTruthy()
-  expect((screen.getByRole('combobox', { name: 'Show the Chrome extension on the website' }) as HTMLSelectElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Show the Chrome extension on the website' }) as HTMLButtonElement).disabled).toBe(true)
 })

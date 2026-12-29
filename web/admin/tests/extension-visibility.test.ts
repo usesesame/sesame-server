@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, ChromeListingState } from '../src/lib/types'
 import App from '../src/App.svelte'
+import { pick } from './choices'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
@@ -44,9 +45,9 @@ function mockApi(states: (ChromeListingState | 'fail')[]) {
 async function turnOn() {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Releases' }))
-  const select = await screen.findByRole('combobox', { name: 'Show the Chrome extension on the website' })
-  await fireEvent.change(select, { target: { value: 'true' } })
-  return select as HTMLSelectElement
+  const select = await screen.findByRole('button', { name: 'Show the Chrome extension on the website' })
+  await pick(select, 'true')
+  return () => screen.getByRole<HTMLButtonElement>('button', { name: 'Show the Chrome extension on the website' }).value
 }
 
 afterEach(() => {
@@ -76,9 +77,9 @@ test('does not claim the listing is public when the server has no store id', asy
 
 test('keeps a failed refresh visible and leaves the switch on after the change saved', async () => {
   const patches = mockApi([{ listingUrl: listing, visible: false, public: [] }, 'fail'])
-  const select = await turnOn()
+  const value = await turnOn()
   expect(await screen.findByText('The admin store is unavailable.')).toBeTruthy()
   expect(screen.queryByText(/The website now links|The switch is on/)).toBeNull()
-  expect(select.value).toBe('true')
+  expect(value()).toBe('true')
   expect(patches).toHaveLength(1)
 })

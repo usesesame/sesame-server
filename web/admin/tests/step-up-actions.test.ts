@@ -128,7 +128,7 @@ test('cancelling the confirmation leaves Mail test registration as it was, witho
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   await settled()
   expect(server.sent('GET', '/v1/admin/flags')).toHaveLength(1)
-  expect((screen.getByLabelText('Mail test registration setting') as HTMLSelectElement).value).toBe('invite')
+  expect((screen.getByLabelText('Mail test registration setting') as HTMLButtonElement).value).toBe('invite')
   expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
   expect(screen.queryByText(/could not confirm/)).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()

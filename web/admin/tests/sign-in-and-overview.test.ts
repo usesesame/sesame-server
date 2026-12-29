@@ -15,6 +15,7 @@ vi.mock('../src/lib/api', () => {
 
 import App from '../src/App.svelte'
 import { APIError } from '../src/lib/api'
+import {  } from './choices'
 
 const admin: AdminAccount = {
   id: 'ops',
@@ -99,7 +100,7 @@ test('lists what needs attention and opens the queue with that filter', async ()
   await fireEvent.click(screen.getByRole('button', { name: '1 urgent ticket' }))
   expect(await screen.findByRole('heading', { name: 'Support' })).toBeTruthy()
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=not_closed&priority=urgent')
-  expect((screen.getByLabelText('Filter by priority') as HTMLSelectElement).value).toBe('urgent')
+  expect((screen.getByLabelText('Filter by priority') as HTMLButtonElement).value).toBe('urgent')
 })
 
 test('opens the unassigned queue from the overview', async () => {
@@ -145,7 +146,7 @@ test('each line under Needs you opens the queue without closed tickets', async (
     await fireEvent.click(await screen.findByRole('button', { name }))
     expect(await screen.findByRole('heading', { name: 'Support' })).toBeTruthy()
     expect(api.request).toHaveBeenCalledWith(path)
-    expect((screen.getByLabelText('Filter by status') as HTMLSelectElement).value).toBe('not_closed')
+    expect((screen.getByLabelText('Filter by status') as HTMLButtonElement).value).toBe('not_closed')
     view.unmount()
   }
 })
@@ -162,8 +163,8 @@ test('opens only overdue tickets and clears the previous priority', async () => 
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
   await fireEvent.click(await screen.findByRole('button', { name: '4 overdue tickets' }))
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=overdue')
-  expect((screen.getByLabelText('Filter by status') as HTMLSelectElement).value).toBe('overdue')
-  expect((screen.getByLabelText('Filter by priority') as HTMLSelectElement).value).toBe('')
+  expect((screen.getByLabelText('Filter by status') as HTMLButtonElement).value).toBe('overdue')
+  expect((screen.getByLabelText('Filter by priority') as HTMLButtonElement).value).toBe('')
 })
 
 test('discards a delayed overview error after sign out', async () => {

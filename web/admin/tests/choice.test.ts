@@ -1,3 +1,4 @@
+import { readFileSync, readdirSync } from 'node:fs'
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -72,4 +73,48 @@ test('works from the keyboard and reads back the choice', async () => {
   expect(document.activeElement).toBe(trigger())
   await rerender({ value: 'phishing' })
   expect(screen.getByRole('button', { name: 'What happened', description: 'Phishing' })).toBeTruthy()
+})
+
+test('choosing what is already chosen changes nothing', async () => {
+  const onPick = vi.fn()
+  render(Choice, { label: 'What happened', options, value: 'spam', onPick })
+  await fireEvent.click(trigger())
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Spam' }))
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(onPick).not.toHaveBeenCalled()
+})
+
+test('a hidden label still names the field and shows its value', () => {
+  render(Choice, { label: 'What happened', hideLabel: true, options, value: 'spam', onPick: vi.fn() })
+  expect(screen.queryByText('What happened')).toBeNull()
+  expect(trigger().textContent?.trim()).toBe('Spam')
+})
+
+test('no page uses a native dropdown', () => {
+  const files = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.svelte'))
+  expect(files.length).toBeGreaterThan(40)
+  expect(files.filter((name) => /<select[\s>]/.test(readFileSync(`src/${name}`, 'utf8')))).toEqual([])
+})
+
+test('the second half of a double click does not press what was under the menu', async () => {
+  const pressed = vi.fn()
+  document.body.addEventListener('click', pressed)
+  render(Choice, { label: 'What happened', options, value: '', onPick: vi.fn() })
+  await fireEvent.click(trigger())
+  await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Spam' }))
+  pressed.mockClear()
+  await fireEvent.click(document.body, { detail: 2 })
+  expect(pressed).not.toHaveBeenCalled()
+  await fireEvent.click(document.body, { detail: 1 })
+  expect(pressed).toHaveBeenCalledOnce()
+  document.body.removeEventListener('click', pressed)
+})
+
+test.each(['Enter', ' '])('holding %j opens the menu and chooses nothing', async (key) => {
+  const onPick = vi.fn()
+  render(Choice, { label: 'What happened', options, value: '', onPick })
+  await fireEvent.keyDown(trigger(), { key })
+  const item = screen.getByRole('menuitemradio', { name: 'Spam' })
+  expect(await fireEvent.keyDown(item, { key, repeat: true })).toBe(false)
+  expect(onPick).not.toHaveBeenCalled()
 })

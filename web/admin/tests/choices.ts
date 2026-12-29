@@ -1,12 +1,13 @@
 import { fireEvent, screen, within } from '@testing-library/svelte'
 
-const opened = (field: HTMLElement) => within(field.parentElement!).getAllByRole<HTMLButtonElement>('menuitemradio')
+const opened = (field: HTMLElement) => within(field.parentElement!).getAllByRole<HTMLButtonElement>('menuitemradio', { hidden: true })
+
+type Finder = Pick<typeof screen, 'getByText' | 'findByText'>
+
+export const showing = (text: string, area: Finder = screen) => area.getByText(text, { selector: '.choice-trigger > span' }).closest('button')!
+export const findShowing = async (text: string) => (await screen.findByText(text, { selector: '.choice-trigger > span' })).closest('button')!
 
 export async function pick(field: HTMLElement, value: string) {
-  if (field instanceof HTMLSelectElement) {
-    await fireEvent.change(field, { target: { value } })
-    return
-  }
   await fireEvent.click(field)
   const choice = opened(field).find((item) => item.value === value)
   if (!choice) throw new Error(`There is no choice ${value}`)
