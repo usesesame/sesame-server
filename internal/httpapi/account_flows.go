@@ -1060,27 +1060,27 @@ func validOpaqueID(value string) bool {
 
 func browserLabel(request *http.Request) string {
 	agent := strings.ToLower(request.UserAgent())
-	browser := "Browser"
-	switch {
-	case strings.Contains(agent, "edg/"):
-		browser = "Edge"
-	case strings.Contains(agent, "firefox/"):
-		browser = "Firefox"
-	case strings.Contains(agent, "chrome/"):
-		browser = "Chrome"
-	case strings.Contains(agent, "safari/"):
-		browser = "Safari"
+	browser := firstAgentMatch(agent, "Browser", [][2]string{
+		{"edg/", "Edge"}, {"edga/", "Edge"}, {"edgios/", "Edge"}, {"opr/", "Opera"},
+		{"firefox/", "Firefox"}, {"fxios/", "Firefox"}, {"chrome/", "Chrome"}, {"crios/", "Chrome"}, {"safari/", "Safari"},
+	})
+	system := firstAgentMatch(agent, "", [][2]string{
+		{"iphone", "iPhone"}, {"ipad", "iPad"}, {"android", "Android"}, {"windows", "Windows"},
+		{"mac os", "macOS"}, {"cros", "ChromeOS"}, {"linux", "Linux"},
+	})
+	if system == "" {
+		return browser
 	}
-	if strings.Contains(agent, "windows") {
-		return browser + " on Windows"
+	return browser + " on " + system
+}
+
+func firstAgentMatch(agent, fallback string, names [][2]string) string {
+	for _, name := range names {
+		if strings.Contains(agent, name[0]) {
+			return name[1]
+		}
 	}
-	if strings.Contains(agent, "mac os") {
-		return browser + " on macOS"
-	}
-	if strings.Contains(agent, "linux") {
-		return browser + " on Linux"
-	}
-	return browser
+	return fallback
 }
 
 type bootstrapMailState struct {

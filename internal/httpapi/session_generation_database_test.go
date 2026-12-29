@@ -55,11 +55,11 @@ func (s *signInRaceStore) FindByID(ctx context.Context, accountID string) (accou
 	return user, hash, err
 }
 
-func (s *signInRaceStore) CreateSession(ctx context.Context, accountID string, generation int64, tokenHash []byte, expiresAt time.Time) error {
+func (s *signInRaceStore) CreateSession(ctx context.Context, accountID string, generation int64, tokenHash []byte, expiresAt time.Time, label string) error {
 	if s.insertErr != nil {
 		return s.insertErr
 	}
-	return s.PostgresStore.CreateSession(ctx, accountID, generation, tokenHash, expiresAt)
+	return s.PostgresStore.CreateSession(ctx, accountID, generation, tokenHash, expiresAt, label)
 }
 
 type signInRaceEnv struct {
