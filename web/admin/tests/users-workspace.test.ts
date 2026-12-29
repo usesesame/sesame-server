@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount, User } from '../src/lib/types'
+import { choicesOf, pick } from './choices'
 
 const api = vi.hoisted(() => ({ request: vi.fn(), mutate: vi.fn() }))
 
@@ -13,6 +14,8 @@ vi.mock('../src/lib/api', () => {
 
 import App from '../src/App.svelte'
 import { APIError } from '../src/lib/api'
+
+const guarded = expect.objectContaining({ active: expect.any(Function), signal: expect.any(AbortSignal) })
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -56,6 +59,12 @@ async function findUser(term = 'tester@example.invalid') {
 }
 
 const lookupPath = '/v1/admin/users?query=tester%40example.invalid'
+
+async function enabled(name: string) {
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name })
+  await waitFor(() => expect(button.disabled).toBe(false))
+  return button
+}
 
 function lookups() {
   return api.request.mock.calls.filter(([path]) => String(path).startsWith('/v1/admin/users?'))
@@ -138,12 +147,11 @@ test('grants and revokes beta access', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Grant beta' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
-  expect(lookups()).toEqual([[lookupPath], [lookupPath]])
-  expect(await screen.findByRole('button', { name: 'Revoke beta' })).toBeTruthy()
-  await fireEvent.click(await screen.findByRole('button', { name: 'Revoke beta' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined)
+  expect(lookups()).toEqual([[lookupPath]])
+  await fireEvent.click(await enabled('Revoke beta'))
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined, guarded)
 })
 
 test('suspends with a reason from the list after the inline confirmation and unsuspends', async () => {
@@ -165,17 +173,17 @@ test('suspends with a reason from the list after the inline confirmation and uns
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText(/Suspend tester@example\.invalid\? Every website session ends now, and the account stays suspended until someone unsuspends it\. A statement of reasons email with redress options will be sent to the account email\./)).toBeTruthy()
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(reason.tagName).toBe('SELECT')
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
+  expect(reason.textContent).toContain('Choose a reason')
+  expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'payment_fraud', 'person_asked'])
   const confirm = screen.getByRole('button', { name: 'Suspend account' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
-  await fireEvent.change(reason, { target: { value: 'payment_fraud' } })
+  await pick(reason, 'payment_fraud')
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
   expect(promptMock).not.toHaveBeenCalled()
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' })
-  await fireEvent.click(await screen.findByRole('button', { name: 'Unsuspend' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' }, guarded)
+  await fireEvent.click(await enabled('Unsuspend'))
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 
 test('deletes an account only after the inline confirmation', async () => {
@@ -194,7 +202,7 @@ test('deletes an account only after the inline confirmation', async () => {
   expect(screen.getByText('Delete tester@example.invalid permanently? This removes the account and cannot be undone.')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
   expect(confirmMock).not.toHaveBeenCalled()
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE', undefined, guarded)
   expect(await screen.findByText('User account deleted.')).toBeTruthy()
   expect(lookups()).toEqual([[lookupPath]])
   expect(screen.getByText('No account has that username, email address or id.')).toBeTruthy()
@@ -223,7 +231,7 @@ test('cancelling a suspension sends nothing', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(screen.getByLabelText('Reason'), 'abuse')
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByLabelText('Reason')).toBeNull()
   expect(api.mutate).not.toHaveBeenCalled()
@@ -246,7 +254,7 @@ test('revokes all website sessions only after the inline confirmation', async ()
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke sessions' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke all sessions' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sessions', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sessions', 'DELETE', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke all sessions' })).toBeNull())
 })
@@ -269,7 +277,7 @@ test('revokes a connected device only after the inline confirmation', async () =
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke device' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/devices/device-test', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/devices/device-test', 'DELETE', undefined, guarded)
 })
 
 test('readonly staff read users without edit controls', async () => {
@@ -301,7 +309,7 @@ test('locks every user action while an unsuspend request is in flight', async ()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
   for (const name of ['Unsuspend', 'Grant beta', 'Revoke sessions', 'Delete account', 'Delete permanently']) {
     expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
   }
@@ -361,7 +369,7 @@ test('a late answer for an earlier lookup never replaces the account a staged de
   expect(screen.queryByRole('heading', { level: 2, name: 'first@example.invalid' })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE', undefined, guarded)
 })
 
 test('a late answer for an earlier account click never replaces the account opened after it', async () => {
@@ -391,7 +399,7 @@ test('a late answer for an earlier account click never replaces the account open
   await new Promise((done) => setTimeout(done, 0))
   expect(screen.getByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE', undefined, guarded)
 })
 
 test('says no account matched only after a lookup answers with none', async () => {
@@ -463,12 +471,12 @@ test('warns a user with a reason from the list after the inline confirmation', a
   await fireEvent.click(await screen.findByRole('button', { name: 'Warn' }))
   expect(api.mutate).not.toHaveBeenCalled()
   const reason = screen.getByLabelText('Reason, shown in the warning') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
+  expect(await choicesOf(reason)).toEqual(['spam', 'phishing', 'malware', 'harassment', 'terms'])
   const confirm = screen.getByRole('button', { name: 'Send warning' }) as HTMLButtonElement
   expect(confirm.disabled).toBe(true)
-  await fireEvent.change(reason, { target: { value: 'phishing' } })
+  await pick(reason, 'phishing')
   await fireEvent.click(confirm)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' }, guarded)
   expect(screen.queryByRole('button', { name: 'Pause outgoing mail' })).toBeNull()
 })
 
@@ -490,10 +498,10 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(screen.getByText('Sending')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['abuse', 'account_takeover', 'person_asked'])
-  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'person_asked'])
+  await pick(reason, 'abuse')
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' }, guarded)
   expect(await screen.findByText('Paused by staff, Abuse of the service')).toBeTruthy()
   await waitFor(() => expect(screen.queryByLabelText('Reason')).toBeNull())
   const calls = api.mutate.mock.calls.length
@@ -501,7 +509,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(api.mutate.mock.calls.length).toBe(calls)
   expect(screen.getByText('Paused by staff, Abuse of the service. Resume outgoing mail for tester@mail.example.invalid?')).toBeTruthy()
   await fireEvent.click(screen.getAllByRole('button', { name: 'Resume outgoing mail' }).at(-1)!)
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined, guarded)
 })
 
 test('lets staff set statement of reasons source and facts', async () => {
@@ -515,28 +523,28 @@ test('lets staff set statement of reasons source and facts', async () => {
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Pause outgoing mail' }))
   const reason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(reason, { target: { value: 'abuse' } })
+  await pick(reason, 'abuse')
   expect(screen.getByText(/A statement of reasons email with redress options will be sent/)).toBeTruthy()
-  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
   const suspendReason = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(suspendReason, { target: { value: 'abuse' } })
+  await pick(suspendReason, 'abuse')
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
   const pauseReasonAgain = screen.getByLabelText('Reason') as HTMLSelectElement
-  await fireEvent.change(pauseReasonAgain, { target: { value: 'abuse' } })
+  await pick(pauseReasonAgain, 'abuse')
   expect((screen.getByLabelText('How this was found') as HTMLSelectElement).value).toBe('own_initiative')
   expect((screen.getByLabelText('Facts for the statement, optional') as HTMLTextAreaElement).value).toBe('')
-  await fireEvent.change(screen.getByLabelText('How this was found'), { target: { value: 'notice' } })
+  await pick(screen.getByLabelText('How this was found'), 'notice')
   await fireEvent.input(screen.getByLabelText('Facts for the statement, optional'), { target: { value: 'Sent phishing links to external recipients.' } })
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', {
     reason: 'abuse',
     source: 'notice',
     details: 'Sent phishing links to external recipients.',
-  })
+  }, guarded)
 })
 
 const owner: Partial<AdminAccount> = { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] }
@@ -559,7 +567,7 @@ test.each([
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: open }))
-  await fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'reason_withheld' } })
+  await pick(screen.getByLabelText('Reason'), 'reason_withheld')
   expect(screen.getByText(warning)).toBeTruthy()
   expect(screen.getByText('At most 48 hours from now.')).toBeTruthy()
   expect(screen.queryByLabelText('How this was found')).toBeNull()
@@ -574,7 +582,7 @@ test.each([
   await fireEvent.input(end, { target: { value: chosen.field } })
   expect(button().disabled).toBe(false)
   await fireEvent.click(button())
-  expect(api.mutate).toHaveBeenCalledWith(`/v1/admin/users/user-test/${path}`, 'POST', { reason: 'reason_withheld', endsAt: chosen.iso })
+  expect(api.mutate).toHaveBeenCalledWith(`/v1/admin/users/user-test/${path}`, 'POST', { reason: 'reason_withheld', endsAt: chosen.iso }, guarded)
 })
 
 function withheldUser() {
@@ -605,7 +613,7 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
   expect(screen.getByText('Extended twice')).toBeTruthy()
   expect(screen.getByText('Not extended')).toBeTruthy()
   for (const [name, path, tooEarly] of [['Extend suspension', 'suspend', 23], ['Extend mail pause', 'mail-outbound', 29]] as const) {
-    await fireEvent.click(screen.getByRole('button', { name }))
+    await fireEvent.click(await enabled(name))
     expect(screen.getByText(/It now ends .+\. The person will be told the new end\./)).toBeTruthy()
     const confirm = () => screen.getAllByRole('button', { name }).at(-1) as HTMLButtonElement
     const end = screen.getByLabelText('Ends')
@@ -616,11 +624,11 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
     const chosen = localMinute(29 * 24)
     await fireEvent.input(end, { target: { value: chosen.field } })
     await fireEvent.click(confirm())
-    expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso })
+    expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso }, guarded)
     await waitFor(() => expect(screen.queryByLabelText('Ends')).toBeNull())
   }
-  await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  await fireEvent.click(await enabled('Unsuspend'))
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 
 test('other staff see the end of a withheld restriction and no way to change it', async () => {
@@ -658,7 +666,7 @@ test('a username account shows its name, its recovery email state and portal not
   expect(await screen.findByText(/^Send ada a warning in the portal\?/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Suspend ada\? .*posted to the account notices\./)).toBeTruthy()
 })
 
@@ -724,12 +732,12 @@ test('a username account with a mailbox and no recovery email is emailed at its 
   expect(await screen.findByText(/^Email lin a warning\?/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Suspend lin\? .*posted to the account notices\./)).toBeTruthy()
   expect(screen.queryByText(/Suspend lin\? .*mailbox/)).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/Pause outgoing mail for lin@example\.invalid\? .*sent to the account mailbox\./)).toBeTruthy()
 })
 
@@ -744,11 +752,11 @@ test('an account with an email and a mailbox names both for a pause and only the
   await findUser()
   expect(await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'spam' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/sent to the account email\.$/)).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Pause outgoing mail' }))
-  await fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'abuse' } })
+  await pick(await screen.findByLabelText('Reason'), 'abuse')
   expect(await screen.findByText(/sent to the account email and mailbox\.$/)).toBeTruthy()
 })
 

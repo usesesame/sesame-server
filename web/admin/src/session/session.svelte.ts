@@ -5,6 +5,10 @@ import type { Page } from '../shell/pages'
 export type AdminIdentity = { admin: AdminAccount; deploymentProfile?: 'operator' | 'project'; billing?: boolean; mailTestInvites?: boolean }
 export type AdminSetup = { token: string; email: string; secret: string; uri: string }
 
+export interface Message {
+  showing(): boolean
+}
+
 export interface PageState {
   enter(turn: number): Promise<void>
   leave?(): void
@@ -29,6 +33,7 @@ export class SessionState {
   confirmBusy = $state(false)
 
   #pages: Record<Page, PageState> | undefined
+  #said = $state(0)
 
   connect(pages: Record<Page, PageState>) {
     this.#pages = pages
@@ -57,6 +62,7 @@ export class SessionState {
   get canAuditAll() { return this.#is('super', 'readonly') }
   get canSystem() { return this.me?.permissions.includes('system:read') ?? false }
   get canMail() { return this.projectProfile && this.canSystem }
+  get canControlMail() { return this.me?.permissions.includes('mail:control') ?? false }
   get canManageReleases() { return this.projectProfile && (this.me?.permissions.includes('releases:write') ?? false) }
   get canViewReleases() { return this.projectProfile && (this.canManageReleases || this.#is('readonly')) }
   get canOwnerRelease() { return this.projectProfile && this.canEditFlags }
@@ -113,12 +119,19 @@ export class SessionState {
     this.error = reason instanceof Error ? reason.message : 'The request failed.'
     this.notice = ''
     this.#pages?.[this.page].announce?.(`Error: ${this.error}`)
+    return this.#latest()
   }
 
   showNotice(message: string) {
     this.notice = message
     this.error = ''
     this.#pages?.[this.page].announce?.(`Notice: ${message}`)
+    return this.#latest()
+  }
+
+  #latest(): Message {
+    const mine = ++this.#said
+    return { showing: () => mine === this.#said && `${this.error}${this.notice}` !== '' }
   }
 
   signedOut() {

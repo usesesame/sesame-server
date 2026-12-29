@@ -1,6 +1,10 @@
 package admin
 
-import "time"
+import (
+	"time"
+
+	"usesesame.app/backend/internal/maildir"
+)
 
 type Role string
 
@@ -34,6 +38,7 @@ const (
 	PermissionAdminsManage    Permission = "admins:manage"
 	PermissionAuditAll        Permission = "audit:all"
 	PermissionMailRetry       Permission = "mail:retry"
+	PermissionMailControl     Permission = "mail:control"
 	PermissionSystemRead      Permission = "system:read"
 	PermissionSupportManage   Permission = "support:manage"
 	PermissionSupportRead     Permission = "support:read"
@@ -63,7 +68,7 @@ func Allowed(role Role, permission Permission) bool {
 		return role == RoleSupport || role == RoleReadonly
 	case PermissionDiagnosticsRead:
 		return role == RoleSupport
-	case PermissionUsersDelete, PermissionAdminsManage:
+	case PermissionUsersDelete, PermissionAdminsManage, PermissionMailControl:
 		return role == RoleSuper
 	default:
 		return false
@@ -71,8 +76,8 @@ func Allowed(role Role, permission Permission) bool {
 }
 
 func EffectivePermissions(role Role) []Permission {
-	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
-	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
+	permissions := make([]Permission, 0, len([]Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionMailControl, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead}))
+	for _, permission := range []Permission{PermissionUsersRead, PermissionUsersManage, PermissionUsersDelete, PermissionFlagsManage, PermissionReleaseWrite, PermissionPlansWrite, PermissionLicencesWrite, PermissionAdminsManage, PermissionAuditAll, PermissionMailRetry, PermissionMailControl, PermissionSystemRead, PermissionSupportManage, PermissionSupportRead, PermissionDiagnosticsRead} {
 		if Allowed(role, permission) {
 			permissions = append(permissions, permission)
 		}
@@ -147,6 +152,8 @@ type UserMailbox struct {
 	OutboundPausedAt        *time.Time `json:"outboundPausedAt,omitempty"`
 	OutboundPausedUntil     *time.Time `json:"outboundPausedUntil,omitempty"`
 	OutboundPauseExtensions int        `json:"outboundPauseExtensions,omitempty"`
+
+	Sending *maildir.Sending `json:"sending,omitempty"`
 }
 
 type FeatureFlag struct {

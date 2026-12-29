@@ -376,6 +376,7 @@ tbody tr[tabindex]:focus-visible { outline: 2px solid var(--focus-ring); outline
   .auth-shell { padding: var(--space-4); }
   .auth-panel { padding: var(--space-5); }
   button, .toolbar button, .setting-row button, .compact-row button, input, select { min-height: var(--control-lg); }
+  .limit-fields .confirm-field input { min-height: var(--control-lg); }
   .reply-actions { flex-wrap: wrap; }
   .setting-row select { width: 100%; }
   .release-card { padding: var(--space-4); }
@@ -512,6 +513,8 @@ code, dd, td small { overflow-wrap: anywhere; }
 .services .warn { color: var(--warn-text); }
 .services .bad { color: var(--danger); font-weight: var(--weight-bold); }
 .health-failed { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: .75rem; color: var(--danger); }
+.account-unread { margin-bottom: 1rem; padding-top: 0; }
+.account-unread strong { color: inherit; }
 .overview-three dl { padding-top: .5rem; }
 .overview-three dl div { min-height: 1.875rem; align-items: center; border: 0; padding: 0; font-size: var(--type-3); }
 .overview-three dd { font-weight: var(--weight-bold); }
@@ -524,6 +527,23 @@ code, dd, td small { overflow-wrap: anywhere; }
 .mail-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem 1.25rem; margin: 0; padding: 0; list-style: none; color: var(--text-2); font-weight: var(--weight-medium); }
 .mail-status li { display: flex; align-items: center; gap: .5rem; }
 .mail-status .bad { color: var(--danger); }
+.mail-controls { align-items: start; }
+.mail-controls h3 { margin: 0; color: var(--text); font-size: var(--type-3); font-weight: var(--weight-bold); line-height: 1.875rem; }
+.mail-outside-state { display: flex; min-height: 2.75rem; align-items: center; gap: .75rem; }
+.mail-controls .confirm-strip { margin: 0; padding: .25rem 0 0; }
+.choice { position: relative; display: grid; min-width: 0; gap: var(--space-1); }
+.choice-label { color: var(--text); font-size: var(--type-2); font-weight: var(--weight-bold); }
+.choice button { display: flex; width: 100%; min-width: 0; min-height: var(--control-md); align-items: center; justify-content: space-between; gap: var(--space-2); border: 0; border-radius: var(--radius-key); padding: var(--space-2) var(--space-3); color: var(--text); background: var(--input-bg); box-shadow: none; font-size: var(--type-3); font-weight: var(--weight-regular); text-align: left; overflow-wrap: anywhere; }
+.choice .choice-trigger:hover:not(:disabled) { background: var(--input-bg-hover); }
+.choice svg { width: 1rem; height: 1rem; flex: none; color: var(--text-muted); }
+.choice-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.choice-menu { position: absolute; z-index: 4; inset-inline: 0; top: calc(100% + var(--space-1)); display: grid; grid-template-columns: minmax(0, 1fr); max-height: min(20rem, 40dvh); overflow-y: auto; border-radius: var(--radius-lg); padding: var(--space-1); background: var(--surface-raised); box-shadow: var(--shadow-pop); }
+.choice-menu.above { top: auto; bottom: calc(var(--control-md) + var(--space-1)); }
+.choice .choice-menu button { background: transparent; }
+.choice .choice-menu button:is(:hover, :focus) { outline: none; background: var(--control-hover); }
+.choice .choice-menu button:focus-visible { background: var(--accent-soft); }
+.choice .choice-menu button[aria-checked="true"] { font-weight: var(--weight-bold); }
+.limit-fields { display: grid; gap: var(--space-2); grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .mail-facts { display: grid; margin: 0; gap: .875rem; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); }
 .mail-facts .card { display: block; border: 0; padding: .75rem 1rem .6875rem; }
 .mail-facts dt { color: var(--text-muted); font-size: var(--type-2); }

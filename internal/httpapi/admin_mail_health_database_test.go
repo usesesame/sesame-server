@@ -171,8 +171,12 @@ func TestMailHealthIsForSystemReaders(t *testing.T) {
 	if err := health.Record(ctx, reading); err != nil {
 		t.Fatal(err)
 	}
+	directory, err := maildir.New(store.DB(), maildir.Config{PrimaryDomain: "mail.example.test", Names: openTestNames(t, store.DB()), SubjectPepper: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := Config{DeploymentProfile: DeploymentProfileProject, Admin: admins, AdminOrigin: "https://admin.example.invalid",
-		MailDir: testMailDirectory(t, "mail.example.test"), MailHealth: health, MailHealthSecret: testMailHealthSecret}
+		MailDir: directory, MailHealth: health, MailHealthSecret: testMailHealthSecret}
 	read := func(config Config, role adminstore.Role) *httptest.ResponseRecorder {
 		admin := adminstore.Account{ID: "mail-health-" + string(role), Email: string(role) + "@example.invalid", Role: role}
 		if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ($1, $2, 'test', $3, TRUE) ON CONFLICT DO NOTHING`, admin.ID, admin.Email, role); err != nil {
@@ -245,7 +249,7 @@ func TestMailHealthIsForSystemReaders(t *testing.T) {
 		t.Fatalf("Mail health that could not be read answered %d %s", response.Code, response.Body)
 	}
 	config.MailHealthSecret = ""
-	if response := read(config, adminstore.RoleSuper); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"configured":false}` {
+	if response := read(config, adminstore.RoleSuper); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"configured":false,"outgoingPause":null}` {
 		t.Fatalf("a server without a collector says %s", response.Body)
 	}
 }

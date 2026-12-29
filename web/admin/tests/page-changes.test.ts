@@ -4,6 +4,7 @@ import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { deferred } from './deferred'
 import { FakeAdminServer, account, lookUp, openSection, openTicket, press, refundPreview, refusal, report, signOutAndIn, staff, ticket, type } from './fakeAdminServer'
+import { pick } from './choices'
 
 function start(role: Role = 'super') {
   const server = new FakeAdminServer(role)
@@ -22,7 +23,7 @@ const field = async (label: string) => await screen.findByLabelText(label) as HT
 const confirmation = () => screen.queryByRole('group', { name: 'Confirm the change' })
 
 async function choose(label: string, value: string) {
-  await fireEvent.change(await screen.findByLabelText(label), { target: { value } })
+  await pick(await screen.findByLabelText(label), value)
 }
 
 afterEach(() => {
@@ -759,7 +760,7 @@ describe('leaving a page and coming back', () => {
 
 const visits: [string, string[]][] = [
   ['Overview', ['/v1/admin/overview', '/v1/admin/system/health', '/v1/admin/mail/health']],
-  ['Mail', ['/v1/admin/mail/health']],
+  ['Mail', ['/v1/admin/mail/health', '/v1/admin/mail/people']],
   ['Support', ['/v1/admin/support?size=100&page=1', '/v1/admin/support/assignees', '/v1/admin/saved-replies']],
   ['Feature flags', ['/v1/admin/flags']],
   ['Releases', ['/v1/admin/releases', '/v1/admin/extension-publications']],
@@ -798,5 +799,5 @@ test('a change on a page reads that page once more', async () => {
   await press('Grant beta')
   await screen.findByText('User account updated and the action was audited.')
   await settled()
-  expect(server.reads()).toEqual(['/v1/admin/users?query=account-one%40example.invalid', '/v1/admin/users/account-one'])
+  expect(server.reads()).toEqual(['/v1/admin/users/account-one'])
 })

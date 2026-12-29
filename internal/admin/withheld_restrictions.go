@@ -105,7 +105,7 @@ var restrictionQueries = map[Measure]restrictionSQL{
 		lift: `
 			UPDATE sesame_mail_mailboxes
 			SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL,
-				outbound_paused_until = NULL, outbound_pause_extensions = 0, outbound_resumed_at = NOW(), updated_at = NOW()
+				outbound_paused_until = NULL, outbound_pause_extensions = 0, outbound_resumed_at = statement_timestamp(), updated_at = statement_timestamp()
 			WHERE account_id = $1`,
 		extend:      `UPDATE sesame_mail_mailboxes SET outbound_paused_until = $2, outbound_pause_extensions = outbound_pause_extensions + 1, updated_at = NOW() WHERE account_id = $1`,
 		due:         `SELECT account_id FROM sesame_mail_mailboxes WHERE outbound_paused_reason = '` + staffReasonPrefix + ReasonWithheld + `' AND outbound_paused_until <= $1 ORDER BY outbound_paused_until, account_id`,

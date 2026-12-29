@@ -3,11 +3,14 @@
   import { DAY, HOUR } from '../lib/charts/points'
   import Range from '../lib/charts/Range.svelte'
   import { formatCount } from '../lib/labels'
-  import type { LiveMail } from '../lib/mail/liveMail.svelte'
   import { DISK_ALERT_FREE_SHARE, OVERDUE_LIMIT_MINUTES, byteScale, duration, hourlyPoints, mailFacts, peaks } from '../lib/mail/readings'
   import type { MailHour } from '../lib/types'
+  import type { SessionState } from '../session/session.svelte'
+  import MailControls from './MailControls.svelte'
+  import type { MailState } from './mailState.svelte'
 
-  const { live }: { live: LiveMail } = $props()
+  const { session, page, onOpenAccount }: { session: SessionState; page: MailState; onOpenAccount: (id: string) => void } = $props()
+  const live = $derived(page.live)
 
   const periods = [{ id: 24, name: '24 hours' }, { id: 168, name: '7 days' }, { id: 720, name: '30 days' }]
   let hours = $state(24)
@@ -41,6 +44,7 @@
   <dl class="mail-facts">
     {#each facts as fact (fact.name)}<div class="card"><dt>{fact.name}</dt><dd class={fact.level} class:missing={fact.value === 'No data'}>{fact.value}{#if fact.note}<small>{fact.note}</small>{/if}</dd></div>{/each}
   </dl>
+  <MailControls {session} {page} {onOpenAccount} />
   <section class="overview-section" aria-labelledby="mail-activity">
     <header class="overview-head">
       <h2 id="mail-activity">Activity</h2>
@@ -55,6 +59,7 @@
   </section>
 {:else if live.report}
   <section class="card"><p>Live Mail does not send its numbers to this server yet.</p></section>
+  <MailControls {session} {page} {onOpenAccount} />
 {:else if live.failed}
   <section class="card"><div class="health-failed"><span role="alert">Mail could not be checked.</span><button type="button" onclick={live.check}>Try again</button></div></section>
 {:else}

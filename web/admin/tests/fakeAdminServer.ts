@@ -6,7 +6,7 @@ export type Call = { method: string; path: string; body?: unknown }
 export type Route = (call: Call) => unknown
 
 const permissions: Record<Role, Permission[]> = {
-  super: ['users:read', 'users:manage', 'users:delete', 'flags:manage', 'releases:write', 'plans:write', 'licences:write', 'admins:manage', 'audit:all', 'mail:retry', 'system:read', 'support:manage', 'support:read', 'diagnostics:read'],
+  super: ['users:read', 'users:manage', 'users:delete', 'flags:manage', 'releases:write', 'plans:write', 'licences:write', 'admins:manage', 'audit:all', 'mail:retry', 'mail:control', 'system:read', 'support:manage', 'support:read', 'diagnostics:read'],
   support: ['users:read', 'users:manage', 'support:manage', 'support:read', 'diagnostics:read'],
   ops: ['flags:manage', 'releases:write', 'system:read'],
   billing: ['users:read', 'plans:write', 'licences:write'],
@@ -31,7 +31,7 @@ export function account(id: string, overrides: Partial<User> = {}): User {
     id, username: id, email: `${id}@example.invalid`, emailVerified: true, ready: true, betaAccess: false, createdAt: '2026-08-01T00:00:00Z', sessionCount: 1, deviceCount: 1,
     sessions: [{ id: `session-${id}`, label: `Browser of ${id}`, createdAt: '2026-08-02T00:00:00Z', lastSeenAt: '2026-08-03T00:00:00Z', expiresAt: '2026-09-03T00:00:00Z' }],
     devices: [{ id: `device-${id}`, name: `Laptop of ${id}`, connectedAt: '2026-08-04T00:00:00Z', expiresAt: '2027-08-04T00:00:00Z' }],
-    licences: [], mailbox: { address: `${id}@mail.example.invalid`, outboundEnabled: true },
+    licences: [], mailbox: { address: `${id}@mail.example.invalid`, outboundEnabled: true, sending: { usual: { hour: 30, day: 150 }, limit: { hour: 30, day: 150 }, sent: { hour: 12, day: 64 } } },
     ...overrides,
   }
 }
@@ -153,6 +153,7 @@ export class FakeAdminServer {
     if (path === 'audit' || path === 'audit/me') return { entries: [{ id: 1, adminEmail: this.signedIn.email, action: 'user.suspend', targetType: 'account', targetId: 'account-one', detail: {}, createdAt: '2026-11-01T00:00:00Z' }] }
     if (path === 'system/health') return health
     if (path === 'mail/health') return { configured: false } satisfies LiveMailReport
+    if (path === 'mail/people') return { people: [] }
     if (path === 'system/config') return { supportNotifyEmailConfigured: true, emailDeliveryConfigured: true }
     return refusal(404, 'not_found', 'Not found.')
   }
