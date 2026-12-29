@@ -34,9 +34,11 @@ export class LiveMail {
     this.failed = !answer
     this.changing = false
     if (answer) {
-      this.report = left > 0 ? answer : silent(answer)
+      const now = Date.now()
+      const outgoingPause = runningPause(answer.outgoingPause, now)
+      this.report = { ...(left > 0 ? answer : silent(answer)), outgoingPause }
       this.#stopPauseClock?.()
-      this.#stopPauseClock = wakeAtNextEnd([answer.outgoingPause?.endsAt], Date.now(), this.#endPause)
+      this.#stopPauseClock = wakeAtNextEnd([outgoingPause?.endsAt], now, this.#endPause)
     }
     if (fresh && left > 0) this.#expiry = setTimeout(this.#expire, left)
     this.#timer = setTimeout(this.#again, Math.min(EVERY, Math.max(0, left) + 250))

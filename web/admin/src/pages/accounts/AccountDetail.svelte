@@ -3,7 +3,7 @@
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
   import { date } from '../../lib/format'
   import { SUSPEND_REASON_LABELS, accountName, outboundState } from '../../lib/labels'
-  import { RECHECK, wakeAtNextEnd, withLimitOfNow } from '../../lib/mail/ending'
+  import { RECHECK, endsOf, limitIsOver, wakeAtNextEnd, withoutLimit } from '../../lib/mail/ending'
   import { sendingUse } from '../../lib/mail/limits'
   import type { User } from '../../lib/types'
   import { REASON_WITHHELD, extensionCount, withheldEnd } from '../../lib/withheld'
@@ -16,10 +16,11 @@
   const { session, page, user: loaded }: { session: SessionState; page: AccountsState; user: User } = $props()
 
   let now = $state(Date.now())
-  const user = $derived(withLimitOfNow(loaded, now))
-  $effect(() => wakeAtNextEnd([loaded.mailbox?.sending?.endsAt], now, (time) => {
+  const checkingLimit = $derived(limitIsOver(loaded, Math.max(now, Date.now())))
+  const user = $derived(checkingLimit ? withoutLimit(loaded) : loaded)
+  $effect(() => wakeAtNextEnd(endsOf(loaded), now, (time) => {
     now = time
-    void page.limitEnded()
+    void page.recheck(time)
   }, RECHECK))
 </script>
 
@@ -27,7 +28,7 @@
   {#if user.betaAccess && !user.ready}<p class="message error">Beta is granted but inactive until this email address is verified. Downloads and desktop linking remain blocked.</p>{/if}
   {#if session.canEditUsers}<AccountActions {session} {page} {user} />{/if}
   {#if withheldEnd(user, 'suspend')}<div class="compact-row"><div><strong>Suspended</strong><small>{SUSPEND_REASON_LABELS[REASON_WITHHELD]}</small><small>Started {date(user.suspendedAt ?? '')}</small><small>Ends {date(withheldEnd(user, 'suspend'))}</small><small>{extensionCount(user.suspensionExtensions)}</small></div></div>{/if}
-  {#if user.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{user.mailbox.address}</small><small>{outboundState(user.mailbox.outboundEnabled, user.mailbox.outboundPausedReason)}</small>{#if user.mailbox.sending}{@const sending = user.mailbox.sending}<small>{sendingUse(sending)}</small>{#if sending.endsAt}<small>Own limit until {date(sending.endsAt)}, usually {sending.usual.hour} an hour and {sending.usual.day} a day</small>{/if}{/if}{#if withheldEnd(user, 'mail-outbound')}<small>Started {date(user.mailbox.outboundPausedAt ?? '')}</small><small>Ends {date(withheldEnd(user, 'mail-outbound'))}</small><small>{extensionCount(user.mailbox.outboundPauseExtensions)}</small>{/if}</div></div>{/if}
+  {#if user.mailbox}<div class="compact-row"><div><strong>Mail</strong><small>{user.mailbox.address}</small><small>{outboundState(user.mailbox.outboundEnabled, user.mailbox.outboundPausedReason)}</small>{#if checkingLimit}<small role="status">Checking the sending limit…</small>{:else if user.mailbox.sending}{@const sending = user.mailbox.sending}<small>{sendingUse(sending)}</small>{#if sending.endsAt}<small>Own limit until {date(sending.endsAt)}, usually {sending.usual.hour} an hour and {sending.usual.day} a day</small>{/if}{/if}{#if withheldEnd(user, 'mail-outbound')}<small>Started {date(user.mailbox.outboundPausedAt ?? '')}</small><small>Ends {date(withheldEnd(user, 'mail-outbound'))}</small><small>{extensionCount(user.mailbox.outboundPauseExtensions)}</small>{/if}</div></div>{/if}
   {#if session.canOwnerRelease}<div class="compact-row owner-release"><div><strong>Owner update ring</strong><small>Grants this verified beta account owner-channel updates as well as beta updates. It does not publish a release.</small></div><button onclick={() => page.publishToOwnerDevices()}>Add to owner update ring</button></div>{/if}
   <SyncLicences {session} {page} {user} />
   {#if session.showsBilling}<BillingFacts accountId={user.id} refresh={page.billingRefresh} />{/if}

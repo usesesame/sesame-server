@@ -15,6 +15,8 @@ vi.mock('../src/lib/api', () => {
 import App from '../src/App.svelte'
 import { APIError } from '../src/lib/api'
 
+const guarded = expect.objectContaining({ active: expect.any(Function), signal: expect.any(AbortSignal) })
+
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
     id: 'ops',
@@ -139,12 +141,12 @@ test('grants and revokes beta access', async () => {
   render(App)
   await findUser()
   await fireEvent.click(await screen.findByRole('button', { name: 'Grant beta' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
   expect(lookups()).toEqual([[lookupPath], [lookupPath]])
   expect(await screen.findByRole('button', { name: 'Revoke beta' })).toBeTruthy()
   await fireEvent.click(await screen.findByRole('button', { name: 'Revoke beta' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined, guarded)
 })
 
 test('suspends with a reason from the list after the inline confirmation and unsuspends', async () => {
@@ -174,9 +176,9 @@ test('suspends with a reason from the list after the inline confirmation and uns
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
   expect(promptMock).not.toHaveBeenCalled()
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' }, guarded)
   await fireEvent.click(await screen.findByRole('button', { name: 'Unsuspend' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 
 test('deletes an account only after the inline confirmation', async () => {
@@ -195,7 +197,7 @@ test('deletes an account only after the inline confirmation', async () => {
   expect(screen.getByText('Delete tester@example.invalid permanently? This removes the account and cannot be undone.')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
   expect(confirmMock).not.toHaveBeenCalled()
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test', 'DELETE', undefined, guarded)
   expect(await screen.findByText('User account deleted.')).toBeTruthy()
   expect(lookups()).toEqual([[lookupPath]])
   expect(screen.getByText('No account has that username, email address or id.')).toBeTruthy()
@@ -247,7 +249,7 @@ test('revokes all website sessions only after the inline confirmation', async ()
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke sessions' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke all sessions' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sessions', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sessions', 'DELETE', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
   await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke all sessions' })).toBeNull())
 })
@@ -270,7 +272,7 @@ test('revokes a connected device only after the inline confirmation', async () =
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Revoke device' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/devices/device-test', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/devices/device-test', 'DELETE', undefined, guarded)
 })
 
 test('readonly staff read users without edit controls', async () => {
@@ -302,7 +304,7 @@ test('locks every user action while an unsuspend request is in flight', async ()
   await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
   for (const name of ['Unsuspend', 'Grant beta', 'Revoke sessions', 'Delete account', 'Delete permanently']) {
     expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
   }
@@ -362,7 +364,7 @@ test('a late answer for an earlier lookup never replaces the account a staged de
   expect(screen.queryByRole('heading', { level: 2, name: 'first@example.invalid' })).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
   expect(api.mutate).toHaveBeenCalledTimes(1)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE', undefined, guarded)
 })
 
 test('a late answer for an earlier account click never replaces the account opened after it', async () => {
@@ -392,7 +394,7 @@ test('a late answer for an earlier account click never replaces the account open
   await new Promise((done) => setTimeout(done, 0))
   expect(screen.getByRole('heading', { level: 2, name: 'second@example.invalid' })).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE')
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-second', 'DELETE', undefined, guarded)
 })
 
 test('says no account matched only after a lookup answers with none', async () => {
@@ -469,7 +471,7 @@ test('warns a user with a reason from the list after the inline confirmation', a
   expect(confirm.disabled).toBe(true)
   await pick(reason, 'phishing')
   await fireEvent.click(confirm)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/warn', 'POST', { reason: 'phishing' }, guarded)
   expect(screen.queryByRole('button', { name: 'Pause outgoing mail' })).toBeNull()
 })
 
@@ -494,7 +496,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(await choicesOf(reason)).toEqual(['abuse', 'account_takeover', 'person_asked'])
   await pick(reason, 'abuse')
   await fireEvent.click(screen.getAllByRole('button', { name: 'Pause outgoing mail' }).at(-1)!)
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/mail-outbound', 'POST', { reason: 'abuse' }, guarded)
   expect(await screen.findByText('Paused by staff, Abuse of the service')).toBeTruthy()
   await waitFor(() => expect(screen.queryByLabelText('Reason')).toBeNull())
   const calls = api.mutate.mock.calls.length
@@ -502,7 +504,7 @@ test('pauses and resumes outgoing mail for a user with a mailbox', async () => {
   expect(api.mutate.mock.calls.length).toBe(calls)
   expect(screen.getByText('Paused by staff, Abuse of the service. Resume outgoing mail for tester@mail.example.invalid?')).toBeTruthy()
   await fireEvent.click(screen.getAllByRole('button', { name: 'Resume outgoing mail' }).at(-1)!)
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/mail-outbound', 'DELETE', undefined, guarded)
 })
 
 test('lets staff set statement of reasons source and facts', async () => {
@@ -537,7 +539,7 @@ test('lets staff set statement of reasons source and facts', async () => {
     reason: 'abuse',
     source: 'notice',
     details: 'Sent phishing links to external recipients.',
-  })
+  }, guarded)
 })
 
 const owner: Partial<AdminAccount> = { role: 'super', permissions: ['users:read', 'users:manage', 'users:delete'] }
@@ -575,7 +577,7 @@ test.each([
   await fireEvent.input(end, { target: { value: chosen.field } })
   expect(button().disabled).toBe(false)
   await fireEvent.click(button())
-  expect(api.mutate).toHaveBeenCalledWith(`/v1/admin/users/user-test/${path}`, 'POST', { reason: 'reason_withheld', endsAt: chosen.iso })
+  expect(api.mutate).toHaveBeenCalledWith(`/v1/admin/users/user-test/${path}`, 'POST', { reason: 'reason_withheld', endsAt: chosen.iso }, guarded)
 })
 
 function withheldUser() {
@@ -617,11 +619,11 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
     const chosen = localMinute(29 * 24)
     await fireEvent.input(end, { target: { value: chosen.field } })
     await fireEvent.click(confirm())
-    expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso })
+    expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso }, guarded)
     await waitFor(() => expect(screen.queryByLabelText('Ends')).toBeNull())
   }
   await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
-  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 
 test('other staff see the end of a withheld restriction and no way to change it', async () => {

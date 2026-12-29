@@ -1,5 +1,7 @@
 import { writable } from 'svelte/store'
 import { APIError, mutate, request } from '../../lib/api'
+import { Attempt, CHANGED_MEANWHILE, wasStopped } from '../../lib/attempt'
+import { limitIsOver } from '../../lib/mail/ending'
 import type { InviteCreation, SendingLimit, User } from '../../lib/types'
 import { REASON_WITHHELD, type Measure } from '../../lib/withheld'
 import type { PageState, SessionState } from '../../session/session.svelte'
@@ -10,6 +12,20 @@ type ConfirmationForm = { reason: string; source: string; details: string; restr
 function emptyForm(): ConfirmationForm {
   return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', licenceEnd: '', refundReason: '', refundAction: '', limitHour: null, limitDay: null, limitDays: 7 }
 }
+
+type Subject = 'mail-limit' | Measure
+
+const STATE_OF: Record<Subject, (user: User) => unknown> = {
+  'mail-limit': ({ mailbox }) => [mailbox?.sending?.usual, mailbox?.sending?.limit, mailbox?.sending?.endsAt],
+  'mail-outbound': ({ mailbox }) => [mailbox?.outboundEnabled, mailbox?.outboundPausedReason, mailbox?.outboundPausedAt, mailbox?.outboundPausedUntil],
+  suspend: ({ suspendedAt, suspendedReason, suspendedUntil }) => [suspendedAt, suspendedReason, suspendedUntil],
+}
+const QUESTIONS_ABOUT: Record<Subject, string[]> = {
+  'mail-limit': ['user-limit-mail', 'user-usual-limit'],
+  'mail-outbound': ['user-pause-mail', 'user-resume-mail', 'extend-mail-outbound'],
+  suspend: ['user-suspend', 'extend-suspend'],
+}
+const SUBJECTS = Object.keys(STATE_OF) as Subject[]
 
 export class AccountsState implements PageState {
   query = $state('')
@@ -25,6 +41,7 @@ export class AccountsState implements PageState {
   readonly #session: SessionState
   #term = ''
   #turn = 0
+  #attempt: Attempt | undefined
 
   constructor(session: SessionState) {
     this.#session = session
@@ -44,6 +61,7 @@ export class AccountsState implements PageState {
   }
 
   #close() {
+    this.#attempt?.stop()
     this.selected = null
     this.#clearForm()
   }
@@ -66,7 +84,19 @@ export class AccountsState implements PageState {
 
   closeDetails() {
     this.selected = null
-    this.cancel()
+    this.#drop()
+  }
+
+  #drop(subject?: Subject) {
+    if (!subject || this.#attempt?.subject === subject) this.#attempt?.stop()
+    if (!subject || (!this.#session.confirmBusy && QUESTIONS_ABOUT[subject].includes(this.#session.pending))) this.cancel()
+  }
+
+  #show(user: User) {
+    const before = this.selected
+    if (before?.id !== user.id) this.#drop()
+    else for (const subject of SUBJECTS) if (JSON.stringify(STATE_OF[subject](before)) !== JSON.stringify(STATE_OF[subject](user))) this.#drop(subject)
+    this.selected = user
   }
 
   async find() {
@@ -105,25 +135,24 @@ export class AccountsState implements PageState {
   }
 
   async open(id: string) {
-    if (this.selected?.id !== id) this.cancel()
+    if (this.selected?.id !== id) this.#drop()
     const turn = ++this.#turn
     try {
       const found = (await request<{ user: User }>(`/v1/admin/users/${id}`)).user
       if (turn !== this.#turn) return
-      if (this.selected?.id !== found.id) this.cancel()
-      this.selected = found
+      this.#show(found)
     } catch (reason) {
       if (turn === this.#turn) this.#session.showError(reason)
     }
   }
 
-  async limitEnded() {
-    const id = this.selected?.id
-    if (!id) return
-    if (this.#session.pending === 'user-usual-limit') this.cancel()
+  async recheck(now: number) {
+    if (!this.selected) return
+    const { id } = this.selected
+    if (limitIsOver(this.selected, now)) this.#drop('mail-limit')
     const turn = this.#turn
     const answer = await request<{ user: User }>(`/v1/admin/users/${id}`).catch(() => null)
-    if (answer && turn === this.#turn && this.selected?.id === id) this.selected = answer.user
+    if (answer && turn === this.#turn && this.selected?.id === id) this.#show(answer.user)
   }
 
   async change(action: string, method: 'POST' | 'DELETE', body?: unknown) {
@@ -131,13 +160,19 @@ export class AccountsState implements PageState {
     if (!this.selected || session.busy) return
     const id = this.selected.id
     session.busy = true
+    const attempt = new Attempt(action.split('/')[0])
+    this.#attempt = attempt
     try {
-      await mutate(`/v1/admin/users/${id}/${action}`, method, body)
+      await mutate(`/v1/admin/users/${id}/${action}`, method, body, attempt.guard)
       session.showNotice('User account updated and the action was audited.')
       await this.#loadUsers()
       await this.open(id)
     } catch (reason) {
-      session.showError(reason)
+      if (!wasStopped(reason)) session.showError(reason)
+      else if (this.selected?.id === id) {
+        this.cancel()
+        session.showError(CHANGED_MEANWHILE)
+      }
     } finally {
       session.busy = false
     }
@@ -196,13 +231,15 @@ export class AccountsState implements PageState {
     const id = this.selected.id
     session.busy = true
     session.confirmBusy = true
+    const attempt = new Attempt()
+    this.#attempt = attempt
     try {
-      await mutate(`/v1/admin/users/${id}`, 'DELETE')
+      await mutate(`/v1/admin/users/${id}`, 'DELETE', undefined, attempt.guard)
       this.closeDetails()
       this.users = this.users.filter((user) => user.id !== id)
       session.showNotice('User account deleted.')
     } catch (reason) {
-      session.showError(reason)
+      if (!wasStopped(reason)) session.showError(reason)
     } finally {
       session.busy = false
       session.confirmBusy = false

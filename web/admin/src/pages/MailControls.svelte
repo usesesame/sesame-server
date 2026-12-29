@@ -14,12 +14,12 @@
   const people = $derived(page.held?.people)
   const invitation = $derived(session.canControlMail ? ' Find a person to pause or limit their mail.' : '')
   const asking = $derived(session.pending === 'mail-pause' || session.pending === 'mail-resume')
-  const started = $derived(pause?.startedAt)
-  let askedAbout: string | undefined
+  const shown = $derived(pause ? `${pause.startedAt} ${pause.endsAt}` : '')
+  let askedAbout = ''
   $effect(() => {
-    if (started === askedAbout) return
-    askedAbout = started
-    if (untrack(() => asking)) session.pending = ''
+    if (shown === askedAbout) return
+    askedAbout = shown
+    untrack(() => page.pauseChanged())
   })
 </script>
 

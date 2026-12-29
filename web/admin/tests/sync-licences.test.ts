@@ -13,6 +13,8 @@ vi.mock('../src/lib/api', () => {
 
 import App from '../src/App.svelte'
 
+const guarded = expect.objectContaining({ active: expect.any(Function), signal: expect.any(AbortSignal) })
+
 const billingPermissions: Permission[] = ['users:read', 'plans:write', 'licences:write']
 
 function admin(role: Role, permissions: Permission[]): AdminAccount {
@@ -112,7 +114,7 @@ test('Grant Sync asks first, sends nothing until confirmed, and sends the option
   expect(confirm.textContent).toContain('Grant Sesame Sync to tester@example.invalid by hand?')
   await fireEvent.input(within(confirm).getByLabelText('End date, optional'), { target: { value: '2026-12-31' } })
   await fireEvent.click(within(confirm).getByRole('button', { name: 'Grant Sync' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'POST', { expiresAt: new Date('2026-12-31T23:59:59').toISOString() })
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'POST', { expiresAt: new Date('2026-12-31T23:59:59').toISOString() }, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
   expect(await within(detail).findByRole('button', { name: 'End Sync' })).toBeTruthy()
   await vi.waitFor(() => expect(within(detail).queryByRole('button', { name: 'Grant Sync' })).toBeNull())
@@ -124,7 +126,7 @@ test('Grant Sync with no date sends an empty body for a licence with no end', as
   const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Grant Sync' }))
   await fireEvent.click(within(within(detail).getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Grant Sync' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'POST', {})
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'POST', {}, guarded)
 })
 
 test('End Sync asks first and then ends the manual licence', async () => {
@@ -137,7 +139,7 @@ test('End Sync asks first and then ends the manual licence', async () => {
   const confirm = within(detail).getByRole('group', { name: 'Confirm the change' })
   expect(confirm.textContent).toContain('End the Sync licences granted by hand or kept after a refund for tester@example.invalid?')
   await fireEvent.click(within(confirm).getByRole('button', { name: 'End Sync' }))
-  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'DELETE', undefined)
+  expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/sync-licence', 'DELETE', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
   expect(await within(detail).findByRole('button', { name: 'Grant Sync' })).toBeTruthy()
 })

@@ -1,4 +1,5 @@
 import { mutate, request } from '../lib/api'
+import { Attempt, CHANGED_MEANWHILE, wasStopped } from '../lib/attempt'
 import { RECHECK, heldBackNow, wakeAtNextEnd } from '../lib/mail/ending'
 import { LiveMail } from '../lib/mail/liveMail.svelte'
 import type { HeldBackPerson } from '../lib/types'
@@ -32,7 +33,9 @@ export class MailState implements PageState {
 
   readonly #session: SessionState
   #turn = 0
+  #reading: Promise<void> = Promise.resolve()
   #stopClock: (() => void) | undefined
+  #attempt: Attempt | undefined
 
   constructor(session: SessionState) {
     this.#session = session
@@ -44,54 +47,69 @@ export class MailState implements PageState {
 
   leave() {
     this.live.stop()
+    this.#attempt?.stop()
     this.#stopClock?.()
     this.#turn++
+    this.#reading = Promise.resolve()
     this.held = null
     this.heldLoading = false
     this.heldFailed = false
   }
 
-  loadHeld = async () => {
+  loadHeld = () => this.#inTurn(async (current) => {
     if (!this.#session.canUsers) return
-    const turn = ++this.#turn
     const answer = await readPeople(0).catch(() => null)
-    if (turn !== this.#turn) return
+    if (!current()) return
     this.heldFailed = !answer
     this.#show(answer)
-  }
+  })
 
   loadMoreHeld = async () => {
     if (!this.held?.next || this.heldLoading) return
-    const turn = this.#turn
     this.heldLoading = true
-    const answer = await nextPeople(this.held.next).catch((reason) => {
-      if (turn === this.#turn) this.#session.showError(reason)
-      return null
+    await this.#inTurn(async (current) => {
+      const answer = this.held?.next ? await nextPeople(this.held.next).catch((reason) => {
+        if (current()) this.#session.showError(reason)
+        return null
+      }) : null
+      if (!current()) return
+      this.heldLoading = false
+      if (answer && this.held) this.#show(joined(this.held, answer))
     })
-    if (turn !== this.#turn) return
-    this.#show(answer ? joined(this.held, answer) : this.held)
   }
 
-  #show(held: HeldBack | null) {
-    this.held = held
-    this.heldLoading = false
+  #inTurn(read: (current: () => boolean) => Promise<void>) {
+    const turn = this.#turn
+    const current = () => turn === this.#turn
+    this.#reading = this.#reading.then(() => current() ? read(current) : undefined)
+    return this.#reading
+  }
+
+  #show(held: HeldBack | null, now = Date.now()) {
+    this.held = held && { ...held, people: heldBackNow(held.people, now) }
     this.#stopClock?.()
-    this.#stopClock = held ? wakeAtNextEnd(held.people.map((person) => person.paused ? person.pausedUntil : person.limitUntil), Date.now(), (now) => void this.#dropEnded(now), RECHECK) : undefined
+    this.#stopClock = this.held ? wakeAtNextEnd(this.held.people.map((person) => person.paused ? person.pausedUntil : person.limitUntil), now, (time) => void this.#dropEnded(time), RECHECK) : undefined
   }
 
-  async #dropEnded(now: number) {
-    if (!this.held) return
-    const wanted = this.held.people.length + (this.heldLoading ? 1 : 0)
-    const kept = { ...this.held, people: heldBackNow(this.held.people, now) }
-    this.held = kept
-    const turn = ++this.#turn
-    const answer = await readPeople(wanted).catch(() => null)
-    if (turn === this.#turn) this.#show(answer ?? kept)
+  #dropEnded(now: number) {
+    const count = () => this.held?.people.length ?? 0
+    const before = count()
+    this.#show(this.held, now)
+    const ended = before - count()
+    return this.#inTurn(async (current) => {
+      const answer = await readPeople(count() + ended).catch(() => null)
+      if (current()) this.#show(answer ?? this.held)
+    })
   }
 
   ask(confirmation: 'mail-pause' | 'mail-resume') {
     this.hours = 1
     this.#session.pending = confirmation
+  }
+
+  pauseChanged() {
+    this.#attempt?.stop()
+    if (this.#session.pending === 'mail-pause' || this.#session.pending === 'mail-resume') this.#session.pending = ''
   }
 
   pause() {
@@ -106,12 +124,15 @@ export class MailState implements PageState {
     const session = this.#session
     if (session.confirmBusy) return
     session.confirmBusy = true
+    const attempt = new Attempt()
+    this.#attempt = attempt
     try {
-      await mutate('/v1/admin/mail/outgoing-pause', method, body)
+      await mutate('/v1/admin/mail/outgoing-pause', method, body, attempt.guard)
       session.pending = ''
       session.showNotice(done)
     } catch (reason) {
-      session.showError(reason)
+      if (!wasStopped(reason)) session.showError(reason)
+      else if (session.page === 'mail') session.showError(CHANGED_MEANWHILE)
     } finally {
       session.confirmBusy = false
       if (session.page === 'mail') await this.live.checkAfterChange()

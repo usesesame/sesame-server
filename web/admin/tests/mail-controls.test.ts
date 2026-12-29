@@ -2,10 +2,10 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
-import { heldBackNow, runningPause, wakeAtNextEnd, withLimitOfNow } from '../src/lib/mail/ending'
+import { endsOf, heldBackNow, limitIsOver, runningPause, wakeAtNextEnd } from '../src/lib/mail/ending'
 import { heldBackState, isHigher, isLower, limitProblem } from '../src/lib/mail/limits'
 import { liveMailNews } from '../src/lib/mail/readings'
-import type { HeldBackPerson, LiveMailReport, OutgoingPause, Role, Sending } from '../src/lib/types'
+import type { HeldBackPerson, LiveMailReport, OutgoingPause, Role, Sending, UserMailbox } from '../src/lib/types'
 import { MailState } from '../src/pages/mailState.svelte'
 import type { SessionState } from '../src/session/session.svelte'
 import { FakeAdminServer, account, lookUp, openSection, press, refusal } from './fakeAdminServer'
@@ -28,8 +28,13 @@ function start(role: Role = 'super', people: HeldBackPerson[] = []) {
 
 const outside = () => within(screen.getByRole('region', { name: 'Mail to outside addresses' }))
 
+const withMail = (mailbox: Partial<UserMailbox>) => account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled: true, sending: { usual, limit: usual, sent: { hour: 12, day: 64 } }, ...mailbox } })
+const soon = (milliseconds: number) => new Date(Date.now() + milliseconds).toISOString()
+const stepUp = () => refusal(403, 'admin_step_up_required', 'Confirm it is you.')
+const LIMIT = '/v1/admin/users/mira/mail-limit'
+
 async function openAccount(server: FakeAdminServer, sending: Partial<Sending> = {}, outboundEnabled = true) {
-  server.accounts = [account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled, sending: { usual, limit: usual, sent: { hour: 12, day: 64 }, ...sending } } })]
+  server.accounts = [withMail({ outboundEnabled, sending: { usual, limit: usual, sent: { hour: 12, day: 64 }, ...sending } })]
   await lookUp('mira@example.invalid')
   await screen.findByText('Laptop of mira')
 }
@@ -42,6 +47,7 @@ async function enter(label: string, value: string) {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -146,8 +152,8 @@ test('an ended limit and pause disappear without a reload', () => {
   const now = Date.parse('2026-12-29T12:00:00Z')
   const end = '2026-12-29T12:00:00Z'
   const user = account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled: true, sending: { usual, limit: { hour: 100, day: 600 }, sent: { hour: 0, day: 0 }, endsAt: end } } })
-  expect(withLimitOfNow(user, now - 1).mailbox?.sending?.limit).toEqual({ hour: 100, day: 600 })
-  expect(withLimitOfNow(user, now).mailbox?.sending).toEqual({ usual, limit: usual, sent: { hour: 0, day: 0 } })
+  expect(limitIsOver(user, now - 1)).toBe(false)
+  expect(limitIsOver(user, now)).toBe(true)
   const people = [{ accountId: 'a', paused: false, limitUntil: end }, { accountId: 'b', paused: true, limitUntil: end }]
   expect(heldBackNow(people, now - 1)).toHaveLength(2)
   expect(heldBackNow(people, now).map((person) => person.accountId)).toEqual(['b'])
@@ -173,6 +179,16 @@ test('wakes at the next end, and never sooner for an end that is months away', (
   vi.useRealTimers()
 })
 
+test('a timer that fires a moment early still counts as the end', () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-29T12:00:00Z') })
+  const wake = vi.fn()
+  wakeAtNextEnd(['2026-12-29T13:00:00Z'], Date.now(), wake)
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-29T12:59:59.999Z'))
+  vi.advanceTimersByTime(3_600_000)
+  clock.mockRestore()
+  expect(wake).toHaveBeenCalledWith(Date.parse('2026-12-29T13:00:00Z'))
+})
+
 test('the open account and the list drop a limit when it ends', async () => {
   const server = start('super', [{ accountId: 'mira', username: 'mira', paused: false, limitUntil: new Date(Date.now() + 1500).toISOString() }])
   await openSection('Mail')
@@ -180,6 +196,7 @@ test('the open account and the list drop a limit when it ends', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: /^mira/ })).toBeNull(), { timeout: 3000 })
   await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: new Date(Date.now() + 1000).toISOString() })
   await screen.findByText(/^Sent to 12 of 100/)
+  server.accounts = [withMail({ sending: { usual, limit: usual, sent: { hour: 12, day: 64 } } })]
   await screen.findByText(/^Sent to 12 of 30/, undefined, { timeout: 3000 })
   expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
 })
@@ -276,6 +293,176 @@ test('the list is read again when a timed pause should end, until the server has
   page.leave()
   expect(vi.getTimerCount()).toBe(0)
   vi.useRealTimers()
+})
+
+test.each([
+  ['another end', { ends: 5 }],
+  ['another start', { starts: -1 }],
+])('a resume waiting for the password is dropped when the pause gets %s', async (_name, { starts = -2, ends = 3 }: { starts?: number; ends?: number }) => {
+  const server = start()
+  const first = { startedAt: later(-2), endsAt: later(3) }
+  let pause = first
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: true, current: { sampledAt: later(0), freshForMs: 900, problems: [] }, deletions: { waiting: 0 }, hours: [], outgoingPause: pause })
+  server.routes[`DELETE ${PAUSE}`] = stepUp
+  await openSection('Mail')
+  await press('Resume now')
+  await press('Resume now')
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  pause = { startedAt: starts === -2 ? first.startedAt : later(starts), endsAt: ends === 3 ? first.endsAt : later(ends) }
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3000 })
+  await screen.findByText(/^This changed while you were confirming, so nothing was done/)
+  expect(outside().queryByText('Let everyone send to outside addresses again?')).toBeNull()
+  expect(server.sent('DELETE', PAUSE)).toHaveLength(1)
+})
+
+test('a return to the usual limit waiting for the password does not remove the limit that replaced it', async () => {
+  const server = start()
+  await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: soon(1500) })
+  server.routes[`DELETE ${LIMIT}`] = stepUp
+  await press('Use usual limit')
+  await userEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: 'Use usual limit' }))
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  server.accounts = [withMail({ sending: { usual, limit: { hour: 80, day: 700 }, sent: { hour: 12, day: 64 }, endsAt: later(24) } })]
+  await screen.findByText(/^Sent to 12 of 80/, undefined, { timeout: 4000 })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByText(/^This changed while you were confirming, so nothing was done/)).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+  expect(server.sent('DELETE', LIMIT)).toHaveLength(1)
+})
+
+test.each([
+  ['a limit', LIMIT, 'Use usual limit', 'Use usual limit'],
+  ['the deletion of an account', '/v1/admin/users/mira', 'Delete account', 'Delete permanently'],
+])('closing the account drops %s that waits for the password', async (_name, path, question, action) => {
+  const server = start()
+  await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: later(5) })
+  server.routes[`DELETE ${path}`] = stepUp
+  await press(question)
+  await userEvent.click(within(screen.getByRole('group', { name: 'Confirm the change' })).getByRole('button', { name: action }))
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await press('Close details')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(server.sent('DELETE', path)).toHaveLength(1)
+  expect(screen.queryByText(/^This changed while|^The action was cancelled/)).toBeNull()
+})
+
+test('a change about something else keeps waiting for the password when a limit ends', async () => {
+  const server = start()
+  await openAccount(server, { limit: { hour: 100, day: 600 }, endsAt: soon(1500) })
+  let asked = 0
+  server.routes['POST /v1/admin/users/mira/warn'] = () => asked++ ? {} : stepUp()
+  await press('Warn')
+  await choose('Reason, shown in the warning', 'Spam')
+  await press('Send warning')
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  server.accounts = [withMail({})]
+  await screen.findByText(/^Sent to 12 of 30/, undefined, { timeout: 4000 })
+  await enter('Admin password', 'fictional password')
+  await enter('Six-digit code', '123456')
+  await press('Confirm')
+  await waitFor(() => expect(server.sent('POST', '/v1/admin/users/mira/warn')).toHaveLength(2))
+})
+
+test('an ended limit cannot be edited until the server has answered, also after a failure', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start()
+  await openAccount(server, { usual: { hour: 15, day: 50 }, limit: { hour: 100, day: 600 }, endsAt: soon(60_000) })
+  await press('Change sending limit')
+  const answer = hold<unknown>()
+  server.routes['GET /v1/admin/users/mira'] = () => answer.answer
+  await vi.advanceTimersByTimeAsync(60_000)
+  const locked = async () => {
+    await screen.findByText('Checking the sending limit…')
+    expect(screen.queryByText(/^Sent to/)).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change sending limit' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
+  }
+  await locked()
+  answer.release(refusal(503, 'x', 'Down'))
+  await vi.advanceTimersByTimeAsync(1000)
+  await locked()
+  server.routes['GET /v1/admin/users/mira'] = () => ({ user: withMail({}) })
+  await vi.advanceTimersByTimeAsync(30_000)
+  await screen.findByText(/^Sent to 12 of 30/)
+  await press('Change sending limit')
+  expect((screen.getByLabelText('An hour') as HTMLInputElement).value).toBe('30')
+})
+
+test('an open account is read until the server has lifted a timed pause, and the question about it closes', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start()
+  const paused = withMail({ outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedAt: later(-1), outboundPausedUntil: soon(60_000) })
+  server.accounts = [paused]
+  await lookUp('mira@example.invalid')
+  await screen.findByText('Laptop of mira')
+  await press('Resume outgoing mail')
+  const reads = () => server.sent('GET', '/v1/admin/users/mira').length
+  const before = reads()
+  await vi.advanceTimersByTimeAsync(60_000)
+  await waitFor(() => expect(reads()).toBe(before + 1))
+  expect(screen.getByRole('group', { name: 'Confirm the change' })).toBeTruthy()
+  server.accounts = [withMail({})]
+  await vi.advanceTimersByTimeAsync(30_000)
+  await screen.findByRole('button', { name: 'Pause outgoing mail' })
+  expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Extend mail pause' })).toBeNull()
+  const lifted = reads()
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(reads()).toBe(lifted)
+})
+
+test('only ends that still apply are waited for', () => {
+  const ended = later(1)
+  expect(endsOf({ ...withMail({ outboundPausedUntil: ended }), suspendedUntil: ended }).filter(Boolean)).toEqual([])
+  expect(endsOf({ ...withMail({ outboundEnabled: false, outboundPausedUntil: ended }), suspendedAt: ended, suspendedUntil: ended }).filter(Boolean)).toHaveLength(2)
+})
+
+const mailPage = () => new MailState({ canUsers: true, page: 'mail', pending: '', showError: vi.fn() } as unknown as SessionState)
+
+test('an answer that arrives after an end does not bring the ended pause or limit back', async () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-29T12:00:00Z') })
+  const end = '2026-12-29T12:00:01Z'
+  vi.stubGlobal('fetch', async (path: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    return Response.json(path.includes('/mail/people') ? { people: [{ accountId: 'mira', paused: false, limitUntil: end }, { accountId: 'jonas', paused: true }] } : { configured: false, outgoingPause: { startedAt: '2026-12-29T11:00:00Z', endsAt: end } })
+  })
+  const page = mailPage()
+  void page.enter()
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(page.live.known).toBe(true)
+  expect(page.live.report?.outgoingPause).toBeNull()
+  expect(page.held?.people.map((person) => person.accountId)).toEqual(['jonas'])
+  page.leave()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+test.each(['the refresh', 'the next page'])('nobody disappears when %s was asked first', async (first) => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-29T12:00:00Z') })
+  const person = (accountId: string, limitUntil = '2026-12-30T12:00:00Z'): HeldBackPerson => ({ accountId, paused: false, limitUntil })
+  let ended = false
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (!path.includes('/mail/people')) return Response.json({ configured: false, outgoingPause: null })
+    paths.push(path)
+    const body = path.includes('?after=') ? { people: [person('third')] } : { people: ended ? [person('second'), person('new')] : [person('first', '2026-12-29T12:01:00Z'), person('second')], next: '1_1_second' }
+    if (paths.length > 1) await new Promise((resolve) => setTimeout(resolve, path.includes('?after=') ? 1500 : 2000))
+    return Response.json(body)
+  })
+  const page = mailPage()
+  await page.enter()
+  if (first === 'the next page') {
+    await vi.advanceTimersByTimeAsync(59_000)
+    void page.loadMoreHeld()
+  }
+  ended = true
+  await vi.advanceTimersByTimeAsync(first === 'the next page' ? 1000 : 60_000)
+  if (first === 'the refresh') void page.loadMoreHeld()
+  expect(page.held?.people.map((entry) => entry.accountId)).toEqual(['second'])
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(page.held?.people.map((entry) => entry.accountId)).toEqual(['second', 'new', 'third'])
+  expect(page.heldLoading).toBe(false)
+  page.leave()
 })
 
 test('says when the list of people could not be loaded', async () => {

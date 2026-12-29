@@ -1333,8 +1333,8 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   100 people a page whose outgoing mail is paused or who have their own limit
   now, with the account ID, username, email, the pause reason and the ends.
   `next` is there when more people follow. Send it back as `after` to read on
-  from the last person, even if somebody before them has left the list. Any
-  other `after` answers `400 invalid_page`. A read writes a `mail.people.list`
+  from the last person, even if somebody before them has left the list. A
+  malformed `after` answers `400 invalid_page`. A read writes a `mail.people.list`
   audit entry with the last account ID of the page before, and the same
   administrator reading the same page again within a minute adds none.
 - `reason_withheld` is a suspension or pause whose reason the owner can't give

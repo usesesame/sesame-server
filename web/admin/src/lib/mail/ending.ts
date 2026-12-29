@@ -1,4 +1,4 @@
-import type { HeldBackPerson, OutgoingPause, Sending, User } from '../types'
+import type { HeldBackPerson, OutgoingPause, User } from '../types'
 
 const LONGEST_WAIT = 2 ** 31 - 1
 export const RECHECK = 30_000
@@ -8,10 +8,11 @@ function over(end: string | undefined, now: number): boolean {
 }
 
 export function wakeAtNextEnd(ends: (string | undefined)[], now: number, wake: (now: number) => void, afterEnd = Infinity) {
-  const waits = ends.map((end) => end ? Date.parse(end) : NaN).filter(Number.isFinite).map((end) => end > now ? Math.max(0, end - Date.now()) : afterEnd)
-  const next = Math.min(...waits)
+  const times = ends.map((end) => end ? Date.parse(end) : NaN).filter(Number.isFinite)
+  const next = Math.min(...times.map((end) => end > now ? end : Date.now() + afterEnd))
   if (!Number.isFinite(next)) return
-  const timer = setTimeout(() => wake(Date.now()), Math.min(next, LONGEST_WAIT))
+  const wait = Math.max(0, next - Date.now())
+  const timer = setTimeout(() => wake(wait > LONGEST_WAIT ? Date.now() : Math.max(next, Date.now())), Math.min(wait, LONGEST_WAIT))
   return () => clearTimeout(timer)
 }
 
@@ -19,13 +20,16 @@ export function runningPause(pause: OutgoingPause | null | undefined, now: numbe
   return pause && over(pause.endsAt, now) ? null : pause
 }
 
-function sendingNow(sending: Sending, now: number): Sending {
-  return over(sending.endsAt, now) ? { usual: sending.usual, limit: sending.usual, sent: sending.sent } : sending
+export function limitIsOver({ mailbox }: User, now: number) {
+  return over(mailbox?.sending?.endsAt, now)
 }
 
-export function withLimitOfNow(user: User, now: number): User {
-  const { mailbox } = user
-  return mailbox?.sending ? { ...user, mailbox: { ...mailbox, sending: sendingNow(mailbox.sending, now) } } : user
+export function withoutLimit(user: User): User {
+  return user.mailbox ? { ...user, mailbox: { ...user.mailbox, sending: undefined } } : user
+}
+
+export function endsOf({ mailbox, suspendedAt, suspendedUntil }: User) {
+  return [mailbox?.sending?.endsAt, mailbox?.outboundEnabled ? undefined : mailbox?.outboundPausedUntil, suspendedAt && suspendedUntil]
 }
 
 export function heldBackNow(people: HeldBackPerson[], now: number): HeldBackPerson[] {
