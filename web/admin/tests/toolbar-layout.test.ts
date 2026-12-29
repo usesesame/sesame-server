@@ -79,7 +79,7 @@ test('uses the display title, gold action and thin field ring', () => {
   expect(css).toContain('var(--type-6)/1.2 var(--font-display)')
   expect(value('.primary', 'background')).toBe('var(--gold)')
   expect(value('.marker', 'background')).toBe('var(--frame-key)')
-  expect(value(':is(input, select, textarea):focus', 'box-shadow')).toBe('var(--well-focus)')
+  expect(value(':is(input, textarea):focus', 'box-shadow')).toBe('var(--well-focus)')
   expect(value(':focus-visible', 'outline')).toBe('.125rem solid var(--focus-ring)')
 })
 

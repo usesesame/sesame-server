@@ -4,6 +4,7 @@ import App from '../src/App.svelte'
 import type { Role } from '../src/lib/types'
 import { deferred } from './deferred'
 import { FakeAdminServer, openSection, openTicket, press, refusal, report, staff, ticket, type } from './fakeAdminServer'
+import { pick } from './choices'
 
 afterEach(() => {
   cleanup()
@@ -66,7 +67,7 @@ describe('a ticket', () => {
   ])('shows the abuse decision of %s', async (_, role, overrides, section, form) => {
     await open(role, [ticket('ticket-one', { category: 'abuse', ...overrides })])
     expect(!!detail().queryByRole('heading', { name: 'Abuse decision' })).toBe(section)
-    expect(!!detail().queryByLabelText('Abuse decision outcome')).toBe(form)
+    expect(!!detail().queryByLabelText('Outcome')).toBe(form)
   })
 
   test('moves the requester from its own column into the row while a ticket is open', async () => {
@@ -87,7 +88,7 @@ describe('a change to a ticket', () => {
   async function assign(answer: Promise<unknown>) {
     const server = await open('support', [ticket('ticket-one'), ticket('ticket-two')])
     server.routes['POST /v1/admin/support/ticket-one/priority'] = async () => answer
-    await fireEvent.change(detail().getByLabelText('Ticket priority'), { target: { value: 'high' } })
+    await pick(detail().getByLabelText('Ticket priority'), 'high')
     await waitFor(() => expect(server.changes()).toHaveLength(1))
     return server
   }
@@ -212,17 +213,17 @@ describe('an answer about a ticket that is no longer open the same way', () => {
   const message = (id: string, body: string) => ({ id, authorRole: 'staff' as const, body, sentViaEmail: false, createdAt: '2026-11-20T12:00:00Z' })
   const abuse = (id: string, messages: ReturnType<typeof message>[] = []) => ticket(id, { category: 'abuse', messages })
   const fields = ['Reply to user', 'Internal note', 'Decision explanation']
-  const values = () => [...fields, 'Abuse decision outcome'].map((label) => (screen.getByLabelText(label) as HTMLTextAreaElement).value)
+  const values = () => [...fields, 'Outcome'].map((label) => (screen.getByLabelText(label) as HTMLTextAreaElement).value)
   const actions = {
     reply: [() => press('Post reply'), { ticket: abuse('ticket-one', [message('older', 'The older message.')]), emailSent: true }],
     notes: [() => press('Add note'), { note: { id: 'note-old', adminEmail: 'support@example.invalid', body: 'The older note.', createdAt: '2026-11-20T11:00:00Z' } }],
     decision: [() => press('Send decision'), { ticket: abuse('ticket-one', [message('older', 'The older message.')]), emailSent: true }],
-    priority: [() => fireEvent.change(detail().getByLabelText('Ticket priority'), { target: { value: 'high' } }), undefined],
+    priority: [() => pick(detail().getByLabelText('Ticket priority'), 'high'), undefined],
   } as const
 
   async function fill(words: string) {
     for (const label of fields) await type(label, `${words} in ${label}`)
-    await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+    await pick(screen.getByLabelText('Outcome'), 'no_action')
     return [...fields.map((label) => `${words} in ${label}`), 'no_action']
   }
 

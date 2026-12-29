@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Choice from '../../lib/Choice.svelte'
   import type { TicketDetail } from '../../lib/types'
   import type { SupportState } from './supportState.svelte'
 
@@ -19,10 +20,7 @@
 
 <div class="reply-composer">
   {#if page.savedReplies.list.length > 0}
-    <select disabled={page.draft.posting} aria-label="Insert a saved reply" onchange={(event) => { insertSavedReply(event.currentTarget.value); event.currentTarget.value = '' }}>
-      <option value="">Insert saved reply…</option>
-      {#each page.savedReplies.list as saved (saved.id)}<option value={saved.id}>{saved.title}</option>{/each}
-    </select>
+    <Choice label="Insert a saved reply" hideLabel placeholder="Insert saved reply…" options={page.savedReplies.list.map((saved) => ({ value: saved.id, label: saved.title }))} value="" onPick={insertSavedReply} disabled={page.draft.posting} />
   {/if}
   {#if page.replyTooLong}<p class="message error" role="alert">This saved reply would exceed 8,000 characters.</p>{/if}
   <textarea aria-label="Reply to user" bind:this={editor} oninput={() => { page.replyTooLong = false }} disabled={page.draft.posting} bind:value={page.draft.reply} placeholder="Leave out passwords, codes and vault data." maxlength="8000"></textarea>

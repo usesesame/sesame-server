@@ -119,7 +119,7 @@ const notes = ['Internal notes', 'Internal note', ...off(['Add note'])]
 const tickets = {
   Support: queue,
   'ticket-billing': [...queue, ...handling, ...replying, ...notes],
-  'ticket-abuse': [...queue, ...handling, ...replying, 'Abuse decision outcome', 'Decision explanation', ...off(['Send decision']), ...notes],
+  'ticket-abuse': [...queue, ...handling, ...replying, 'Outcome', 'Decision explanation', ...off(['Send decision']), ...notes],
   'ticket-held': [...queue, ...handling, ...replying, 'Release report', ...notes],
   'ticket-closed': [...queue, ...handling, ...notes],
 }

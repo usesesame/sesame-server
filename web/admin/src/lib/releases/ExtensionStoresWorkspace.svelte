@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ChromeListingState, ExtensionPublication, PublicExtension } from '../types'
-  import { sentenceCase } from '../labels'
+  import Choice, { asOptions } from '../Choice.svelte'
+  import { ON_OFF, sentenceCase } from '../labels'
 
   const NEXT: Record<string, string> = { built: 'uploaded', uploaded: 'submitted', submitted: 'approved', approved: 'published', published: 'withdrawn' }
   const NEXT_LABELS: Record<string, string> = { uploaded: 'Mark uploaded', submitted: 'Mark submitted', approved: 'Mark approved', published: 'Mark published', withdrawn: 'Mark withdrawn' }
@@ -13,7 +14,7 @@
     onAccept: (input: { store: string; version: string; packageSha256: string; filename: string; packageBytes: number }) => void
     chrome?: ChromeListingState | null
     canShow?: boolean
-    onSetVisible?: (visible: boolean, select: HTMLSelectElement) => void
+    onSetVisible?: (visible: boolean) => void
   } = $props()
 
   const chromePublic = $derived(props.chrome?.public.find((entry: PublicExtension) => entry.store === 'chrome'))
@@ -75,7 +76,7 @@
       {/if}
       <div class="setting-row">
         <div><strong>Show on the website</strong><small>{websiteSentence}</small></div>
-        <select aria-label="Show the Chrome extension on the website" value={props.chrome.visible ? 'true' : 'false'} onchange={(event) => props.onSetVisible?.(event.currentTarget.value === 'true', event.currentTarget)} disabled={!props.canShow}><option value="false">Off</option><option value="true">On</option></select>
+        <Choice label="Show the Chrome extension on the website" hideLabel options={ON_OFF} value={String(props.chrome.visible)} onPick={(value) => props.onSetVisible?.(value === 'true')} disabled={!props.canShow} />
       </div>
     </section>
   {/if}
@@ -137,7 +138,7 @@
         <div class="release-card-title"><strong>Record a built package</strong></div>
       </header>
       <div class="record-grid">
-        <label>Store<select bind:value={built.store}><option value="chrome">Chrome Web Store</option><option value="edge">Edge Add-ons</option><option value="firefox">Firefox Add-ons</option></select></label>
+        <Choice label="Store" options={asOptions(Object.entries(STORE_LABELS))} value={built.store} onPick={(value) => { built.store = value }} />
         <label>Version<input bind:value={built.version} placeholder="0.1.0" /></label>
         <label>Package sha256<input bind:value={built.packageSha256} placeholder="64 hex characters" /></label>
         <label>Package bytes<input type="number" min="1" bind:value={built.packageBytes} /></label>

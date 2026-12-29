@@ -12,6 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
+import { choose } from './choices'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -62,7 +63,7 @@ test('loads product plans with their billing state', async () => {
   expect(api.request).toHaveBeenCalledWith('/v1/admin/plans')
   expect((screen.getByLabelText('Price') as HTMLInputElement).value).toBe('4.99')
   expect((screen.getByLabelText('Annual price') as HTMLInputElement).value).toBe('49.99')
-  expect((screen.getByLabelText('Billing') as HTMLSelectElement).value).toBe('one_time')
+  expect((screen.getByLabelText('Billing') as HTMLButtonElement).value).toBe('one_time')
   expect((screen.getByLabelText('Available') as HTMLInputElement).checked).toBe(true)
 })
 
@@ -73,9 +74,11 @@ test('saves plan changes', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Plans' }))
   await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Starter Plus' } })
   await fireEvent.input(screen.getByLabelText('Price'), { target: { value: '5.99' } })
+  await choose('Billing', 'Yearly')
   await fireEvent.click(screen.getByLabelText('Available'))
   await fireEvent.click(screen.getByRole('button', { name: 'Save plan' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/plans/plan-starter', 'PATCH', expect.objectContaining({
+    billing: 'yearly',
     id: 'plan-starter',
     name: 'Starter Plus',
     price: '5.99',

@@ -12,6 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
+import { pick, showing } from './choices'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -61,7 +62,7 @@ test('creates a one-time setup link for an invitation', async () => {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Administrators' }))
   await fireEvent.input(await screen.findByPlaceholderText('name@example.com'), { target: { value: 'new@example.invalid' } })
-  await fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'billing' } })
+  await pick(screen.getByRole('button', { name: 'Role for the new administrator' }), 'billing')
   await fireEvent.click(screen.getByRole('button', { name: 'Create setup link' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/admins', 'POST', { email: 'new@example.invalid', role: 'billing' })
   expect(await screen.findByDisplayValue('https://admin.test.invalid/setup?token=one-time')).toBeTruthy()
@@ -74,7 +75,7 @@ test('stages a role change and sends it only after confirmation', async () => {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Administrators' }))
   const row = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  await fireEvent.change(within(row).getByDisplayValue('Support'), { target: { value: 'ops' } })
+  await pick(showing('Support', within(row)), 'ops')
   expect(api.mutate).not.toHaveBeenCalled()
   expect(screen.getByText('Change support@example.invalid from Support to Operations? What they can see and change follows the new role at once.')).toBeTruthy()
   await fireEvent.click(screen.getByRole('button', { name: 'Change role' }))
@@ -88,8 +89,8 @@ test('cancelling a staged role change sends nothing and restores the role', asyn
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Administrators' }))
   const row = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  const select = within(row).getByDisplayValue('Support') as HTMLSelectElement
-  await fireEvent.change(select, { target: { value: 'super' } })
+  const select = showing('Support', within(row))
+  await pick(select, 'super')
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(select.value).toBe('support')
   expect(screen.queryByRole('button', { name: 'Change role' })).toBeNull()
@@ -158,7 +159,7 @@ test('readonly staff see administrators without controls', async () => {
   expect(screen.queryByRole('heading', { name: 'Invite an administrator' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Suspend' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-  expect((screen.getByDisplayValue('Support') as HTMLSelectElement).disabled).toBe(true)
+  expect((showing('Support')).disabled).toBe(true)
 })
 
 function deferred() {
@@ -174,8 +175,8 @@ test('locks the role controls and Suspend while an administrator update is in fl
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Administrators' }))
   const row = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  const select = within(row).getByDisplayValue('Support') as HTMLSelectElement
-  await fireEvent.change(select, { target: { value: 'ops' } })
+  const select = showing('Support', within(row))
+  await pick(select, 'ops')
   const suspend = within(row).getByRole('button', { name: 'Suspend' }) as HTMLButtonElement
   await fireEvent.click(suspend)
   expect(api.mutate).toHaveBeenCalledTimes(1)
@@ -191,7 +192,7 @@ test('locks the role controls and Suspend while an administrator update is in fl
   pending.resolve({})
   expect(await screen.findByText('Administrator updated.')).toBeTruthy()
   const reloaded = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  expect((within(reloaded).getByRole('combobox') as HTMLSelectElement).disabled).toBe(false)
+  expect((within(reloaded).getByRole('button', { name: /^Role for/ }) as HTMLButtonElement).disabled).toBe(false)
   expect((within(reloaded).getByRole('button', { name: 'Suspend' }) as HTMLButtonElement).disabled).toBe(false)
 })
 
@@ -208,7 +209,7 @@ test('locks Suspend while a role change is in flight and keeps the new suspensio
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Administrators' }))
   const row = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  await fireEvent.change(within(row).getByDisplayValue('Support'), { target: { value: 'ops' } })
+  await pick(showing('Support', within(row)), 'ops')
   await fireEvent.click(screen.getByRole('button', { name: 'Change role' }))
   const suspend = within(row).getByRole('button', { name: 'Suspend' }) as HTMLButtonElement
   expect(suspend.disabled).toBe(true)
@@ -217,7 +218,7 @@ test('locks Suspend while a role change is in flight and keeps the new suspensio
   pending.resolve({})
   expect(await screen.findByText('Administrator updated.')).toBeTruthy()
   const after = (await screen.findByText('support@example.invalid')).closest('.setting-row') as HTMLElement
-  expect((within(after).getByRole('combobox') as HTMLSelectElement).value).toBe('ops')
+  expect((within(after).getByRole('button', { name: /^Role for/ }) as HTMLButtonElement).value).toBe('ops')
   await fireEvent.click(within(after).getByRole('button', { name: 'Suspend' }))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/admins/admin-support', 'PATCH', { role: 'ops', suspended: true })
 })

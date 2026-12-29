@@ -147,3 +147,5 @@ export function statementDelivery(account: NamedAccount, restriction: 'suspend' 
 export function requesterName(ticket: { email: string; accountUsername?: string }): string {
   return ticket.accountUsername || ticket.email || 'Anonymous'
 }
+
+export const ON_OFF = [{ value: 'false', label: 'Off' }, { value: 'true', label: 'On' }]

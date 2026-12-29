@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Choice, { asOptions } from '../../lib/Choice.svelte'
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
   import { date } from '../../lib/format'
   import { REFUND_REASON_LABELS, accountName } from '../../lib/labels'
@@ -26,7 +27,7 @@
       <label class="check"><input type="radio" name="refund-action" value="refund_keep" bind:group={page.form.refundAction} disabled={!page.refundPreview.canKeepSync} /> {page.refundPreview.canKeepSync ? `Keep Sync until the paid period ends, ${date(page.refundPreview.periodEnd)}` : 'Keep Sync is not possible, because the paid period has no end in the future'}</label>
       <label class="check"><input type="radio" name="refund-action" value="refund_end" bind:group={page.form.refundAction} /> End the plan now</label>
     </fieldset>
-    <label class="confirm-field">Reason, shown only to staff<select bind:value={page.form.refundReason}><option value="" disabled>Choose a reason</option>{#each Object.entries(REFUND_REASON_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+    <Choice label="Reason, shown only to staff" placeholder="Choose a reason" options={asOptions(Object.entries(REFUND_REASON_LABELS))} value={page.form.refundReason} onPick={(value) => { page.form.refundReason = value }} />
   </ConfirmRow>
 {:else}
   <div class="action-grid"><button onclick={() => page.openRefund()} disabled={session.busy}>Refund the latest payment</button></div>

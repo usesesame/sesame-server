@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AdminAccount } from '../src/lib/types'
 import App from '../src/App.svelte'
+import { pick } from './choices'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
@@ -58,7 +59,7 @@ function mockApi(state: { flagFailures: number; stepUpFailures: number }): CallL
 async function triggerFlagChange() {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Feature flags' }))
-  await fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'public' } })
+  await pick(await screen.findByRole('button', { name: 'Registration setting' }), 'public')
   await fireEvent.click(screen.getByRole('button', { name: 'Apply change' }))
   return screen.findByRole('dialog')
 }

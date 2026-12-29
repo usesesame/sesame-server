@@ -65,19 +65,19 @@ export class ReleasesState implements PageState {
     }
   }
 
-  async setExtensionVisible(visible: boolean, select: HTMLSelectElement) {
+  async setExtensionVisible(visible: boolean) {
     const session = this.#session
-    select.disabled = true
+    session.confirmBusy = true
     try {
       await mutate('/v1/admin/flags/browser_extension_visible', 'PATCH', { value: String(visible) })
+      if (this.chromeListing) this.chromeListing = { ...this.chromeListing, visible }
+      await session.openPage('releases')
     } catch (reason) {
-      select.value = String(!visible)
-      select.disabled = !session.canEditFlags
       session.showError(reason)
       return
+    } finally {
+      session.confirmBusy = false
     }
-    await session.openPage('releases')
-    select.disabled = !session.canEditFlags
     if (session.error) return
     const linked = this.chromeListing?.public.some((entry) => entry.store === 'chrome' && entry.status === 'published') ?? false
     if (!visible) session.showNotice('The extension is now hidden on the website.')

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Choice, { asOptions } from '../../lib/Choice.svelte'
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
   import { date } from '../../lib/format'
   import { ABUSE_DECISION_OUTCOME_LABELS } from '../../lib/labels'
@@ -24,7 +25,7 @@
   {/if}
 {:else if session.canSupport && ticket.status !== 'closed'}
   <div class="reply-composer">
-    <label>Outcome<select aria-label="Abuse decision outcome" disabled={page.draft.posting} bind:value={page.draft.outcome}><option value="" disabled>Choose an outcome</option>{#each Object.entries(ABUSE_DECISION_OUTCOME_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+    <Choice label="Outcome" placeholder="Choose an outcome" options={asOptions(Object.entries(ABUSE_DECISION_OUTCOME_LABELS))} value={page.draft.outcome} onPick={(value) => { page.draft.outcome = value }} disabled={page.draft.posting} />
     <textarea aria-label="Decision explanation" disabled={page.draft.posting} bind:value={page.draft.summary} placeholder="Explain why without sharing private data." minlength="10" maxlength="2000"></textarea>
     <div class="reply-actions">
       <span class="field-help">{ticket.email ? 'Includes appeal options.' : 'No email will be sent.'}</span>

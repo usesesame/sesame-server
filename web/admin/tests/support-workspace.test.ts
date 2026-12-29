@@ -14,6 +14,7 @@ vi.mock('../src/lib/api', () => {
 
 import App from '../src/App.svelte'
 import { APIError } from '../src/lib/api'
+import { findShowing, pick, showing } from './choices'
 
 function admin(overrides: Partial<AdminAccount> = {}): AdminAccount {
   return {
@@ -228,10 +229,10 @@ test('changes ticket status and priority', async () => {
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  await fireEvent.change(await screen.findByDisplayValue('Open'), { target: { value: 'closed' } })
+  await pick(await findShowing('Open'), 'closed')
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/status', 'POST', { status: 'closed' })
   expect(await screen.findByText('Status changed to closed.')).toBeTruthy()
-  await fireEvent.change(screen.getByDisplayValue('Normal'), { target: { value: 'urgent' } })
+  await pick(showing('Normal'), 'urgent')
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/priority', 'POST', { priority: 'urgent' })
   expect(await screen.findByText('Priority changed to urgent.')).toBeTruthy()
 })
@@ -252,10 +253,10 @@ test('assigns a ticket through the assignee list', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
   const select = await screen.findByLabelText('Assigned administrator')
-  await fireEvent.change(select, { target: { value: 'admin-support' } })
+  await pick(select, 'admin-support')
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/assign', 'POST', { adminId: 'admin-support' })
   expect(await screen.findByText('Ticket assigned.')).toBeTruthy()
-  expect((screen.getByLabelText('Assigned administrator') as HTMLSelectElement).selectedOptions[0].textContent).toBe('support@example.invalid')
+  expect(showing('support@example.invalid').getAttribute('aria-label')).toBe('Assigned administrator')
 })
 
 test('sends the selected filters to the queue', async () => {
@@ -266,7 +267,7 @@ test('sends the selected filters to the queue', async () => {
   })
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
-  await fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'open' } })
+  await pick(screen.getByLabelText('Filter by status'), 'open')
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=open')
   expect(await screen.findByText('No tickets match these filters.')).toBeTruthy()
 })
@@ -440,7 +441,7 @@ test('inserts a saved reply into the reply composer', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
   const picker = await screen.findByLabelText('Insert a saved reply')
-  await fireEvent.change(picker, { target: { value: 'saved-1' } })
+  await pick(picker, 'saved-1')
   expect((screen.getByLabelText('Reply to user') as HTMLTextAreaElement).value).toBe('Open Security settings and use your recovery kit. Support cannot reset a vault.')
   await fireEvent.click(screen.getByRole('button', { name: 'Post reply' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-test/reply', 'POST', { body: 'Open Security settings and use your recovery kit. Support cannot reset a vault.' })
@@ -549,7 +550,7 @@ test('handles anonymous abuse reports without a reply box and records abuse deci
   expect(screen.getByText('Anonymous report')).toBeTruthy()
   expect(screen.queryByText('Guest request')).toBeNull()
   expect(screen.queryByLabelText('Reply to user')).toBeNull()
-  await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'referred' } })
+  await pick(screen.getByLabelText('Outcome'), 'referred')
   await fireEvent.input(screen.getByLabelText('Decision explanation'), { target: { value: 'Referred to the Lithuanian Police under Article 18.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Record decision' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-anon/decision', 'POST', {
@@ -559,10 +560,10 @@ test('handles anonymous abuse reports without a reply box and records abuse deci
   expect(await screen.findByText('Decision saved.')).toBeTruthy()
   expect(screen.getByText(/Anonymous report, no email/)).toBeTruthy()
   expect(screen.getByText(/Decision recorded: Referred to authorities/)).toBeTruthy()
-  expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
+  expect(screen.queryByLabelText('Outcome')).toBeNull()
 
   await fireEvent.click(screen.getByRole('button', { name: /Abuse report: Phishing from reporter@example\.invalid/ }))
-  await fireEvent.change(await screen.findByLabelText('Abuse decision outcome'), { target: { value: 'action_taken' } })
+  await pick(await screen.findByLabelText('Outcome'), 'action_taken')
   await fireEvent.input(screen.getByLabelText('Decision explanation'), { target: { value: 'Paused outgoing mail on the reported account.' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Send decision' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/support/ticket-named-abuse/decision', 'POST', {
@@ -594,7 +595,7 @@ test('shows a recorded abuse decision even when the ticket is closed', async () 
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByRole('button', { name: /Abuse report: Phishing from reporter@example\.invalid/ }))
   expect(await screen.findByText(/Decision recorded: Action taken/)).toBeTruthy()
-  expect(screen.queryByLabelText('Abuse decision outcome')).toBeNull()
+  expect(screen.queryByLabelText('Outcome')).toBeNull()
 })
 
 test('filters by abuse category on page one and ignores a delayed page from the previous category', async () => {
@@ -611,7 +612,7 @@ test('filters by abuse category on page one and ignores a delayed page from the 
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
-  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  await pick(screen.getByLabelText('Filter by category'), 'abuse')
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&category=abuse')
   await screen.findByText(report.subject)
   finish({ tickets: [ticketSummary()], total: 110 })
@@ -651,7 +652,7 @@ test('keeps unsent replies, notes and decisions with their report and clears sel
   await fireEvent.click(screen.getByText('First report'))
   await screen.findByRole('heading', { name: 'First report' })
   for (const field of fields) expect((screen.getByLabelText(field) as HTMLTextAreaElement).value).toBe('Draft for the first report')
-  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  await pick(screen.getByLabelText('Filter by category'), 'abuse')
   expect(screen.queryByLabelText('Reply to user')).toBeNull()
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
   await fireEvent.click(screen.getByRole('button', { name: 'Support' }))
@@ -668,7 +669,7 @@ test.each(['detail', 'diagnostics', 'note', 'reply', 'decision'])('ignores a lat
   await fireEvent.click(await screen.findByText('First report'))
   if (action !== 'detail') await screen.findByRole('heading', { name: 'First report' })
   if (action === 'note' || action === 'reply' || action === 'decision') {
-    if (action === 'decision') await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+    if (action === 'decision') await pick(screen.getByLabelText('Outcome'), 'no_action')
     const label = { note: 'Internal note', reply: 'Reply to user', decision: 'Decision explanation' }[action]
     await fireEvent.input(screen.getByLabelText(label), { target: { value: 'Text for the first report' } })
     if (action === 'note') await fireEvent.click(screen.getByText(/^Internal notes/))
@@ -708,7 +709,7 @@ test.each(['notes', 'decision', 'reply'])('a slow refresh cannot undo a successf
   await fireEvent.click(row)
   expect(reads).toBe(2)
   const decision = action === 'decision'
-  if (decision) await fireEvent.change(screen.getByLabelText('Abuse decision outcome'), { target: { value: 'no_action' } })
+  if (decision) await pick(screen.getByLabelText('Outcome'), 'no_action')
   await fireEvent.input(screen.getByLabelText(decision ? 'Decision explanation' : action === 'reply' ? 'Reply to user' : 'Internal note'), { target: { value: 'Fictional report response' } })
   if (action === 'notes') await fireEvent.click(screen.getByText(/^Internal notes/))
   await fireEvent.click(screen.getByRole('button', { name: decision ? 'Send decision' : action === 'reply' ? 'Post reply' : 'Add note' }))
@@ -775,12 +776,12 @@ test('serializes a pending note and a close on the same ticket through the refre
   await fireEvent.click(await screen.findByText(/^Internal notes/))
   await fireEvent.input(await screen.findByLabelText('Internal note'), { target: { value: note.body } })
   await fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
-  for (const label of ['Ticket status', 'Ticket priority', 'Assigned administrator']) expect((screen.getByLabelText(label) as HTMLSelectElement).disabled).toBe(true)
-  await fireEvent.change(screen.getByLabelText('Ticket status'), { target: { value: 'closed' } })
+  for (const label of ['Ticket status', 'Ticket priority', 'Assigned administrator']) expect((screen.getByLabelText(label) as HTMLButtonElement).disabled).toBe(true)
+  await pick(screen.getByLabelText('Ticket status'), 'closed')
   expect(api.mutate).toHaveBeenCalledTimes(1)
   finishNote({ note })
   await screen.findByText('Internal note added.')
-  await fireEvent.change(screen.getByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await pick(screen.getByLabelText('Ticket status'), 'closed')
   expect(api.mutate).toHaveBeenCalledTimes(2)
   expect((screen.getByLabelText('Internal note') as HTMLTextAreaElement).disabled).toBe(true)
   finishRead({ ticket: ticketDetail({ status: 'closed', notes: [note] }) })
@@ -804,7 +805,7 @@ test('keeps a failed refresh visible after a successful close and discards stale
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await pick(await screen.findByLabelText('Ticket status'), 'closed')
   await screen.findByText('Closed', { selector: 'span' })
   expect(screen.getByRole('alert').textContent).toBe('Ticket refresh failed.')
   expect(screen.queryByLabelText('Reply to user')).toBeNull()
@@ -818,13 +819,13 @@ test('reveals secondary filters and clears every filter in one request', async (
   const filters = screen.getByRole('button', { name: 'Filters' })
   expect(filters.getAttribute('aria-expanded')).toBe('false')
   await fireEvent.click(filters)
-  await fireEvent.change(screen.getByLabelText('Filter by category'), { target: { value: 'abuse' } })
+  await pick(screen.getByLabelText('Filter by category'), 'abuse')
   expect(filters.textContent).toContain('1')
   await fireEvent.input(screen.getByLabelText('Search tickets'), { target: { value: 'ada' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(api.request).toHaveBeenLastCalledWith('/v1/admin/support?size=100&page=1')
   expect((screen.getByLabelText('Search tickets') as HTMLInputElement).value).toBe('')
-  expect((screen.getByLabelText('Filter by category') as HTMLSelectElement).value).toBe('')
+  expect((screen.getByLabelText('Filter by category') as HTMLButtonElement).value).toBe('')
 })
 
 test('inserts saved text at the cursor and keeps a draft that would exceed the limit', async () => {
@@ -841,13 +842,13 @@ test('inserts saved text at the cursor and keeps a draft that would exceed the l
   const picker = screen.getByLabelText('Insert a saved reply')
   await fireEvent.input(editor, { target: { value: 'Hi.  Thanks.' } })
   editor.setSelectionRange(4, 4)
-  await fireEvent.change(picker, { target: { value: 'help' } })
+  await pick(picker, 'help')
   expect(editor.value).toBe('Hi. See Settings. Thanks.')
   expect(document.activeElement).toBe(editor)
   expect(editor.selectionStart).toBe(17)
   const long = 'a'.repeat(7999)
   await fireEvent.input(editor, { target: { value: long } })
-  await fireEvent.change(picker, { target: { value: 'help' } })
+  await pick(picker, 'help')
   expect(editor.value).toBe(long)
   expect(screen.getByRole('alert').textContent).toContain('8,000')
   await fireEvent.input(editor, { target: { value: 'Changed' } })
@@ -865,7 +866,7 @@ test('keeps the assigned administrator visible when the assignee list is unavail
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  expect((await screen.findByLabelText('Assigned administrator') as HTMLSelectElement).value).toBe('team-one')
+  expect((await screen.findByLabelText('Assigned administrator') as HTMLButtonElement).value).toBe('team-one')
 })
 
 test.each([
@@ -901,9 +902,9 @@ test.each([
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  await fireEvent.change(await screen.findByLabelText(label), { target: { value: attempted } })
+  await pick(await screen.findByLabelText(label), attempted)
   await screen.findByText('Update declined.')
-  expect((screen.getByLabelText(label) as HTMLSelectElement).value).toBe(original)
+  expect((screen.getByLabelText(label) as HTMLButtonElement).value).toBe(original)
 })
 
 test.each(['status', 'reply'])('refreshes the queue when a delayed %s succeeds after leaving detail', async (action) => {
@@ -917,9 +918,9 @@ test.each(['status', 'reply'])('refreshes the queue when a delayed %s succeeds a
   api.mutate.mockReturnValue(pending.promise)
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
-  await fireEvent.change(await screen.findByLabelText('Filter by status'), { target: { value: 'open' } })
+  await pick(await screen.findByLabelText('Filter by status'), 'open')
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  if (action === 'status') await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  if (action === 'status') await pick(await screen.findByLabelText('Ticket status'), 'closed')
   else {
     await fireEvent.input(await screen.findByLabelText('Reply to user'), { target: { value: 'Example' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Post reply' }))
@@ -957,10 +958,10 @@ test('closing the last active ticket on page two reloads the remaining page', as
   api.mutate.mockImplementation(async () => { closed = true; return {} })
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
-  await fireEvent.change(await screen.findByLabelText('Filter by status'), { target: { value: 'not_closed' } })
+  await pick(await screen.findByLabelText('Filter by status'), 'not_closed')
   await fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await pick(await screen.findByLabelText('Ticket status'), 'closed')
   await screen.findByText('100 tickets')
   expect(screen.getByText('First page')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Next' })).toBeNull()
@@ -981,7 +982,7 @@ test('a failed queue refresh after returning from a close cannot leave the old r
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText('Cannot sign in'))
-  await fireEvent.change(await screen.findByLabelText('Ticket status'), { target: { value: 'closed' } })
+  await pick(await screen.findByLabelText('Ticket status'), 'closed')
   await fireEvent.click(screen.getByRole('button', { name: 'Back to queue' }))
   closed = true
   pending.resolve({})
@@ -1011,7 +1012,7 @@ test('a superseded queue refresh cannot clear a newer failure after two ticket w
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   for (const subject of ['First ticket', 'Second ticket']) {
     await fireEvent.click(await screen.findByText(subject))
-    await fireEvent.change(await screen.findByLabelText('Ticket priority'), { target: { value: 'urgent' } })
+    await pick(await screen.findByLabelText('Ticket priority'), 'urgent')
   }
   await vi.waitFor(() => expect(reads).toBe(2))
   firstWrite.resolve({})
@@ -1045,7 +1046,7 @@ test('a saved note cannot turn a failed queue refresh into an empty queue', asyn
   render(App)
   await fireEvent.click(await screen.findByRole('button', { name: 'Support' }))
   await fireEvent.click(await screen.findByText(ticket.subject))
-  await fireEvent.change(await screen.findByLabelText('Ticket priority'), { target: { value: 'urgent' } })
+  await pick(await screen.findByLabelText('Ticket priority'), 'urgent')
   await screen.findByText('Queue refresh failed.')
   await fireEvent.click(screen.getByText(/^Internal notes/))
   await fireEvent.input(screen.getByLabelText('Internal note'), { target: { value: 'Keep open' } })
@@ -1084,9 +1085,8 @@ test.each(['pending', 'failed'])('Support can filter overdue tickets with a %s o
     await screen.findByText('Totals unavailable.')
   }
   await fireEvent.click(support)
-  const status = await screen.findByLabelText('Filter by status') as HTMLSelectElement
-  expect(within(status).getByRole('option', { name: 'Overdue' })).toBeTruthy()
-  await fireEvent.change(status, { target: { value: 'overdue' } })
+  const status = await screen.findByLabelText('Filter by status') as HTMLButtonElement
+  await pick(status, 'overdue')
   expect(api.request).toHaveBeenCalledWith('/v1/admin/support?size=100&page=1&status=overdue')
   if (state === 'pending') {
     overview.resolve({ overview: {} })

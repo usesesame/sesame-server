@@ -4,6 +4,7 @@
   import type { InviteCreation, SignUpLink } from './types'
   import { SvelteURL } from 'svelte/reactivity'
   import { APIError, mutate, request } from './api'
+  import Choice from './Choice.svelte'
   import ConfirmRow from './ConfirmRow.svelte'
 
   type Invite = { id: string; createdAt: string; expiresAt: string; bound: boolean }
@@ -16,6 +17,7 @@
   export let showError: (reason: unknown) => void
 
   const route = '/v1/admin/invites'
+  const LENGTHS = [{ value: 24, label: '24 hours' }, { value: 72, label: '3 days' }, { value: 168, label: '7 days' }]
   let hours = 72
   let mounted = false
   let page = 1
@@ -145,11 +147,7 @@
 <section class="panel invite-user">
   <h2>Invite someone</h2>
   <div class="toolbar">
-    <select aria-label="Invite link lasts" bind:value={hours} disabled={locked}>
-      <option value={24}>24 hours</option>
-      <option value={72}>3 days</option>
-      <option value={168}>7 days</option>
-    </select>
+    <Choice label="Invite link lasts" hideLabel options={LENGTHS} value={hours} onPick={(value) => { hours = value }} disabled={locked} />
     <button onclick={create} disabled={locked || !!pending}>Create invite link</button>
   </div>
   {#if failure || $inviteCreation.failure}<p class="message error" role="alert">{failure || $inviteCreation.failure}</p>{/if}

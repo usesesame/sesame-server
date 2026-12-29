@@ -12,6 +12,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
+import { pick } from './choices'
 
 const support: AdminAccount = { id: 'admin-support', email: 'support@example.invalid', role: 'support', mfaVerified: true, suspended: false, createdAt: '2026-01-01T00:00:00Z', permissions: ['users:read', 'support:read', 'support:manage'] }
 
@@ -262,7 +263,7 @@ test('the panel loads again after a refund from the console', async () => {
   await within(detail).findByText('FIC-0001')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
   await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-  await fireEvent.change(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'goodwill' } })
+  await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
   await screen.findByText(/^Refunded 10\.00 EUR\./)
   await new Promise((resolve) => setTimeout(resolve, 20))

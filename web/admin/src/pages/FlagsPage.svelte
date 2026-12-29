@@ -1,11 +1,14 @@
 <script lang="ts">
+  import Choice, { asOptions } from '../lib/Choice.svelte'
   import ConfirmRow from '../lib/ConfirmRow.svelte'
   import { date } from '../lib/format'
-  import { REGISTRATION_LABELS, flagCopy, registrationEffect } from '../lib/labels'
+  import { ON_OFF, REGISTRATION_LABELS, flagCopy, registrationEffect } from '../lib/labels'
   import type { SessionState } from '../session/session.svelte'
   import type { FlagsState } from './flagsState.svelte'
 
   const { session, page }: { session: SessionState; page: FlagsState } = $props()
+  const TEST_REGISTRATION = asOptions([['closed', 'Paused'], ['invite', 'Invitation only']])
+  const REGISTRATION = asOptions(Object.entries(REGISTRATION_LABELS))
 </script>
 
 <section class="panel">
@@ -19,16 +22,9 @@
       <div><strong>{label}</strong>{#if effect}<small>{effect}</small>{/if}<small>Updated {date(flag.updatedAt)}</small></div>
       {#if flag.key === 'registration_mode'}
         {@const current = testRegistration && flag.value !== 'invite' ? 'closed' : flag.value}
-        <select aria-label={`${label} setting`} value={page.staged?.key === flag.key ? page.staged.value : current} onchange={(event) => page.stage(flag, current, event.currentTarget.value)} disabled={!session.canEditFlags || session.confirmBusy}>
-          {#if testRegistration}
-            <option value="closed">Paused</option>
-            <option value="invite">Invitation only</option>
-          {:else}
-            {#each Object.entries(REGISTRATION_LABELS) as [value, name] (value)}<option {value}>{name}</option>{/each}
-          {/if}
-        </select>
+        <Choice label={`${label} setting`} hideLabel options={testRegistration ? TEST_REGISTRATION : REGISTRATION} value={page.staged?.key === flag.key ? page.staged.value : current} onPick={(value) => page.stage(flag, current, value)} disabled={!session.canEditFlags || session.confirmBusy} />
       {:else}
-        <select aria-label={`${flagCopy(flag.key).label} setting`} value={flag.value} onchange={(event) => page.set(flag, event.currentTarget)} disabled={!session.canEditFlags}><option value="false">Off</option><option value="true">On</option></select>
+        <Choice label={`${label} setting`} hideLabel options={ON_OFF} value={flag.value} onPick={(value) => page.set(flag, value)} disabled={!session.canEditFlags || session.confirmBusy} />
       {/if}
     </div>
     {#if page.staged?.key === flag.key}

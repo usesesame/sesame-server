@@ -176,7 +176,7 @@ export class SupportState implements PageState {
 
   async #loadAssignees() {
     const answer = await request<{ assignees: { id: string; email: string }[] }>('/v1/admin/support/assignees').catch(() => undefined)
-    if (answer) this.assignees = answer.assignees
+    if (answer) this.assignees = answer.assignees ?? []
   }
 
   assigneeEmail(id?: string) {

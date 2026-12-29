@@ -13,6 +13,7 @@ vi.mock('../src/lib/api', () => {
 })
 
 import App from '../src/App.svelte'
+import { choicesOf, pick } from './choices'
 
 function admin(role: Role, permissions: Permission[]): AdminAccount {
   return { id: `admin-${role}`, email: `${role}@example.invalid`, role, mfaVerified: true, suspended: false, createdAt: '2026-01-01T00:00:00Z', permissions }
@@ -57,12 +58,11 @@ test('a refund needs a reason from the list, offers both choices and sends the o
   expect(within(detail).getByText(/10\.00 EUR paid/)).toBeTruthy()
   expect(confirm.disabled).toBe(true)
   expect(within(detail).getAllByRole('radio').some((radio) => (radio as HTMLInputElement).checked)).toBe(false)
-  const reason = within(detail).getByLabelText('Reason, shown only to staff') as HTMLSelectElement
-  expect(reason.tagName).toBe('SELECT')
-  expect(Array.from(reason.options).filter((option) => !option.disabled).map((option) => option.value)).toEqual(['withdrawal_by_message', 'service_problem', 'charged_in_error', 'goodwill'])
+  const reason = within(detail).getByLabelText('Reason, shown only to staff') as HTMLButtonElement
+  expect(await choicesOf(reason)).toEqual(['withdrawal_by_message', 'service_problem', 'charged_in_error', 'goodwill'])
   await fireEvent.click(within(detail).getByRole('radio', { name: 'End the plan now' }))
   expect(confirm.disabled).toBe(true)
-  await fireEvent.change(reason, { target: { value: 'charged_in_error' } })
+  await pick(reason, 'charged_in_error')
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
   await waitFor(() => expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/billing/refund', 'POST', { action: 'refund_end', reason: 'charged_in_error', invoiceId: 'in_fictional0001' }))
@@ -82,7 +82,7 @@ test('a second click and a refund still waiting on Stripe each say so', async ()
     await waitFor(() => expect(refund.disabled).toBe(false))
     await fireEvent.click(refund)
     await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-    await fireEvent.change(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'goodwill' } })
+    await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
     expect(await screen.findByText(sentence)).toBeTruthy()
   }
@@ -163,7 +163,7 @@ test('a payment that changed while the form was open is loaded again and the err
   const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
   await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-  await fireEvent.change(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'goodwill' } })
+  await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
   expect(await screen.findByText('The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.')).toBeTruthy()
   await waitFor(() => expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing/refund')).toHaveLength(2))
