@@ -264,12 +264,14 @@ test('a search that began before a change was saved does not show the old status
   await sendSuspend()
   const [found] = hold('GET /v1/admin/users')
   await lookUp('both')
-  const [, again] = hold(`GET ${MIRA}`, 2)
+  const [refresh] = hold(`GET ${MIRA}`)
+  server.forget()
   await change({})
   await found({ users: [withLimit(100), account('jonas')] })
   expect([status('mira'), status('jonas')]).toEqual(['Not refreshed', 'Active'])
-  await again({ user: suspended() })
+  await refresh({ user: suspended() })
   expect(status('mira')).toBe('Suspended')
+  expect(server.sent('GET', MIRA)).toHaveLength(1)
 })
 
 test('the only account a search finds is read once, also when its status is older than a change', async () => {
@@ -369,6 +371,65 @@ test.each([1, 2])('a search with %d result that is older than a failed try to op
   expect(screen.getByText(NOT_REFRESHED)).toBeTruthy()
   expect(screen.getByText('That record does not exist.')).toBeTruthy()
   expect(server.sent('GET', MIRA)).toEqual([])
+})
+
+test.each([1, 2])('a search with %d result that ends during a newer try to open an account does not answer for it', async (results) => {
+  await failedRefresh()
+  const found = await searchAgain()
+  const [opened] = hold(`GET ${MIRA}`)
+  await press('Open mira')
+  server.forget()
+  await found({ users: [withLimit(100), account('jonas')].slice(0, results) })
+  expect(screen.getByText(NOT_REFRESHED)).toBeTruthy()
+  expect(status('mira')).toBe('Not refreshed')
+  expect(server.sent('GET', MIRA)).toEqual([])
+  await opened(refusal(404, 'x', 'That record does not exist.'))
+  expect(status('mira')).toBe('Not refreshed')
+  expect(screen.getByText(NOT_REFRESHED)).toBeTruthy()
+  expect(screen.getByText('That record does not exist.')).toBeTruthy()
+})
+
+test('a search for someone else does not take over an account that is still opening', async () => {
+  await failedRefresh()
+  const found = await searchAgain()
+  const [opened] = hold(`GET ${MIRA}`)
+  await press('Open mira')
+  await found({ users: [account('jonas')] })
+  expect(server.sent('GET', '/v1/admin/users/jonas')).toEqual([])
+  await opened({ user: withLimit(30) })
+  expect([details('mira'), details('jonas')].map(Boolean)).toEqual([true, false])
+})
+
+test('a check that fails after its notice has gone closes the account and offers to open it', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  await open(withLimit(100))
+  const [refresh] = hold(`GET ${MIRA}`)
+  await sendUsualLimit()
+  await screen.findByText(DONE)
+  await vi.advanceTimersByTimeAsync(6_800)
+  expect(screen.getByText(CHECKING)).toBeTruthy()
+  await refresh(down())
+  expect([details('mira'), screen.queryByText(CHECKING)]).toEqual([null, null])
+  expect(status('mira')).toBe('Not refreshed')
+  expect(screen.getByText(NOT_REFRESHED)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Open mira' })).toBeTruthy()
+})
+
+test('an account read again in the background leaves a newer error alone', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = withLimit(100)
+  user.mailbox!.sending!.endsAt = new Date(Date.now() + 60_000).toISOString()
+  await open(user)
+  server.routes[`GET ${MIRA}`] = down
+  await click('mira')
+  await screen.findByText('Down')
+  server.routes[`POST ${MIRA}/suspend`] = () => refusal(409, 'x', 'That was refused.')
+  await sendSuspend()
+  await screen.findByText('That was refused.')
+  server.routes[`GET ${MIRA}`] = () => ({ user: withLimit(30) })
+  await vi.advanceTimersByTimeAsync(61_000)
+  await screen.findByText(/^Sent to 12 of 30/)
+  expect(screen.getByText('That was refused.')).toBeTruthy()
 })
 
 test('a saved change stays on the page while its status is still being checked', async () => {
@@ -549,6 +610,7 @@ test('an old answer does not count as the answer about a change', async () => {
 })
 
 test('a search answered after a change was saved replaces the answer that is still missing', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
   await open(withLimit(100))
   const [refresh] = hold(`GET ${MIRA}`)
   await sendSuspend()
@@ -558,7 +620,8 @@ test('a search answered after a change was saved replaces the answer that is sti
   await screen.findByRole('row', { name: /^mira/ })
   await refresh(down())
   expect(status('mira')).toBe('Suspended')
-  expect(screen.queryByText(NOT_REFRESHED)).toBeNull()
+  await vi.advanceTimersByTimeAsync(7_000)
+  expect([screen.queryByText(DONE), screen.queryByText(CHECKING), screen.queryByText(NOT_REFRESHED)]).toEqual([null, null, null])
 })
 
 test('an account that could not be opened does not take over the page later', async () => {

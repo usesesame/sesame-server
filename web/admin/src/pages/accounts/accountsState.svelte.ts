@@ -33,7 +33,7 @@ const CHANGED = 'User account updated and the action was audited.'
 const INCOMPLETE = 'The server sent an incomplete answer. Try again.'
 
 export type Saved = { id: string; name: string; done: string; said: Message; failed: boolean }
-type Answers = { asked: number; settled: number; failed: number; written: number; said: Message | null; known: User | null; newest: Promise<void> }
+type Answers = { asked: number; settled: number; written: number; said: Message | null; known: User | null; newest: Promise<void> }
 
 export class AccountsState implements PageState {
   query = $state('')
@@ -134,13 +134,13 @@ export class AccountsState implements PageState {
 
   #answersFor(id: string) {
     let answers = this.#answers.get(id)
-    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, failed: 0, written: 0, said: null, known: null, newest: Promise.resolve() })
+    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, written: 0, said: null, known: null, newest: Promise.resolve() })
     return answers
   }
 
   #accept(id: string, asked: number, user: User) {
     const answers = this.#answersFor(id)
-    if (asked < answers.settled || asked < answers.failed) return false
+    if (asked < answers.settled || asked < answers.asked) return false
     answers.settled = asked
     if (asked < answers.written) return true
     answers.known = user
@@ -170,7 +170,6 @@ export class AccountsState implements PageState {
     } catch (reason) {
       if (asked < answers.settled) return
       if (asked < answers.asked) return answers.newest
-      answers.failed = asked
       this.#unread(id, answers.said, reason)
     }
   }
@@ -228,10 +227,8 @@ export class AccountsState implements PageState {
       if (!Array.isArray(users) || users.some((user) => !user?.id)) throw new Error(INCOMPLETE)
       this.users = users.filter((user) => !this.#deleted.has(user.id)).map((user) => this.#accept(user.id, asked, user) ? user : this.#answersFor(user.id).known ?? user)
       this.lookup = 'done'
-      const unknown = this.users.map(({ id }) => ({ id, answers: this.#answersFor(id) })).filter(({ answers }) => answers.settled < answers.written)
-      this.outdated = unknown.map(({ id }) => id)
+      this.outdated = this.users.map(({ id }) => id).filter((id) => this.#answersFor(id).settled < this.#answersFor(id).written)
       if (this.users.length === 1 && choices === this.#choices) await this.open(this.users[0].id)
-      else for (const { id, answers } of unknown) if (answers.failed < asked) void this.#read(id)
     } catch (reason) {
       if (turn !== this.#turn) return
       this.lookup = 'failed'
