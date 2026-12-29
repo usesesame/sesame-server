@@ -316,7 +316,7 @@ func (a *api) passkeyLoginFinish(response http.ResponseWriter, request *http.Req
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
 	if err == nil {
-		err = a.config.Accounts.CreateSession(request.Context(), user.ID, matchedGeneration, tokenHash, time.Now().Add(a.config.SessionDuration))
+		err = a.config.Accounts.CreateSession(request.Context(), user.ID, matchedGeneration, tokenHash, time.Now().Add(a.config.SessionDuration), browserLabel(request))
 	}
 	if errors.Is(err, accounts.ErrSecurityStateChanged) {
 		writeError(response, http.StatusUnauthorized, "passkey_login_failed", "That passkey could not be verified.")

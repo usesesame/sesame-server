@@ -869,18 +869,22 @@ func consumeAccountToken(ctx context.Context, tx *sql.Tx, tokenHash []byte, purp
 	return accountID, payload, err
 }
 
+func sessionLabel(label string) string {
+	if label == "" {
+		return "Browser"
+	}
+	return label
+}
+
 func insertSessionTx(ctx context.Context, tx *sql.Tx, accountID string, tokenHash []byte, expiresAt time.Time, label string, authenticatedAt time.Time) error {
 	id, err := newID()
 	if err != nil {
 		return err
 	}
-	if label == "" {
-		label = "Browser"
-	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $6)
-	`, id, tokenHash, accountID, expiresAt, label, authenticatedAt)
+	`, id, tokenHash, accountID, expiresAt, sessionLabel(label), authenticatedAt)
 	return err
 }
 

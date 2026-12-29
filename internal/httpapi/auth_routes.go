@@ -205,7 +205,7 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 	}
 	token, tokenHash, err := accounts.NewSessionToken()
 	if err == nil {
-		err = a.config.Accounts.CreateSession(request.Context(), user.ID, user.SecurityGeneration, tokenHash, time.Now().Add(a.config.SessionDuration))
+		err = a.config.Accounts.CreateSession(request.Context(), user.ID, user.SecurityGeneration, tokenHash, time.Now().Add(a.config.SessionDuration), browserLabel(request))
 	}
 	if errors.Is(err, accounts.ErrSecurityStateChanged) {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", refusal)

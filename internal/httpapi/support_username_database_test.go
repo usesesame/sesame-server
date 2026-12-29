@@ -27,7 +27,7 @@ func (e *supportTestEnv) seedUsernameAccount(t *testing.T, id, username string) 
 		}
 	})
 	token := id + "-session-token"
-	if err := e.accountStore.CreateSession(ctx, id, sessionGeneration(t, e.accountStore, id), accounts.HashSessionToken(token), time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := e.accountStore.CreateSession(ctx, id, sessionGeneration(t, e.accountStore, id), accounts.HashSessionToken(token), time.Now().UTC().Add(time.Hour), "Browser"); err != nil {
 		t.Fatalf("create session for %s: %v", id, err)
 	}
 	return token

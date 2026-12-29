@@ -121,7 +121,7 @@ func TestRevokeAllSessionsRevokesDesktopTokens(t *testing.T) {
 	seedDesktopToken(t, db, "acct-sign-out-other", bytes.Repeat([]byte{8}, 32))
 	now := time.Now().UTC()
 	for _, token := range [][]byte{bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{10}, 32)} {
-		if err := store.CreateSession(ctx, "acct-sign-out", sessionGeneration(t, store, "acct-sign-out"), token, now.Add(time.Hour)); err != nil {
+		if err := store.CreateSession(ctx, "acct-sign-out", sessionGeneration(t, store, "acct-sign-out"), token, now.Add(time.Hour), "Browser"); err != nil {
 			t.Fatalf("create session: %v", err)
 		}
 	}
