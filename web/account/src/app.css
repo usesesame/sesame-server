@@ -332,7 +332,6 @@ textarea::placeholder { color: var(--text-muted); opacity: 1; }
 .statement-body { color: var(--text-muted); font-size: var(--type-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .statement-help { font-size: var(--type-2); }
 .statement-help a { color: var(--accent-link); font-weight: var(--weight-bold); }
-.inline-danger { scroll-margin-block: 5rem; }
 details { interpolate-size: allow-keywords; }
 details::details-content { display: flow-root; height: 0; overflow-y: clip; opacity: 0; transition: height .36s var(--glide), opacity .3s ease, content-visibility .36s allow-discrete; }
 details[open]::details-content { height: auto; overflow-y: visible; opacity: 1; transition: height .36s var(--glide), opacity .3s ease, content-visibility .36s allow-discrete, overflow-y 0s .36s allow-discrete; }

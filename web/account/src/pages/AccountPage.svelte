@@ -295,7 +295,6 @@
     if (tab === 'security') void loadActivity()
     await tick()
     if (document.activeElement === document.body) focused?.focus()
-    if (openedForm && formError) document.querySelector('form .inline-danger, .row-error')?.scrollIntoView?.({ block: 'nearest' })
   }
 
   async function fresh<T>(read: () => Promise<T>): Promise<T> {
@@ -647,7 +646,7 @@
       await deleteAccount(current)
       onSignedOut()
       window.location.assign('/')
-    })
+    }, '')
   }
 </script>
 
@@ -800,7 +799,6 @@
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
                 {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
                 <label>Type DELETE<input type="text" autocomplete="off" bind:value={draft} /></label>
-                {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 <div class="button-row"><button class="button button-danger" type="submit" disabled={draft !== 'DELETE' || (passwordSet && !password)}>{busy === 'delete' ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
               </form>
             {/if}
