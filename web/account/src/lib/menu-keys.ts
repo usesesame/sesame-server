@@ -4,7 +4,14 @@ export function menuItemsIn(container: HTMLElement | undefined | null): HTMLElem
   ]
 }
 
+function repeatsActivation(event: KeyboardEvent) {
+  if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return false
+  event.preventDefault()
+  return true
+}
+
 export function handleMenuTriggerKeydown(event: KeyboardEvent, open: (index: number) => void): void {
+  if (repeatsActivation(event)) return
   if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
     open(0)
@@ -21,6 +28,7 @@ export function handleMenuItemKeydown(
   container: HTMLElement | undefined | null,
   close: (returnFocus: boolean) => void,
 ): void {
+  if (repeatsActivation(event)) return
   const items = menuItemsIn(container)
   if (items.length === 0) return
   const current = Math.max(0, items.indexOf(event.currentTarget as HTMLElement))
@@ -39,5 +47,14 @@ export function handleMenuItemKeydown(
     close(true)
     return
   }
-  if (event.key === 'Tab') close(false)
+  if (event.key === 'Tab') {
+    close(false)
+    return
+  }
+  if (event.key.length !== 1 || event.key === ' ' || event.ctrlKey || event.metaKey || event.altKey) return
+  const letter = event.key.toLocaleLowerCase()
+  const match = [...items.slice(current + 1), ...items.slice(0, current + 1)].find((item) => item.textContent?.trim().toLocaleLowerCase().startsWith(letter))
+  if (!match) return
+  event.preventDefault()
+  match.focus()
 }

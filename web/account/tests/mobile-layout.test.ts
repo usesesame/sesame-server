@@ -28,7 +28,7 @@ test('the tap size is 44px', () => {
 })
 
 test('text fields are 16px on a phone, so iOS does not zoom the page when one is focused', () => {
-  expect(phoneRules()).toMatch(/:is\(input, select, textarea\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)\s*\{[^}]*font-size:\s*16px/)
+  expect(phoneRules()).toMatch(/:is\(input, textarea, \.choice-trigger\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)\s*\{[^}]*font-size:\s*16px/)
 })
 
 test('buttons, the menu, its links and the links in forms are at least 44px tall on a phone', () => {
@@ -37,7 +37,7 @@ test('buttons, the menu, its links and the links in forms are at least 44px tall
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     expect(rules, selector).toMatch(new RegExp(`${escaped}[^{]*\\{[^}]*min-height:\\s*var\\(--portal-tap\\)`))
   }
-  for (const selector of ['.menu-button', '.sidebar-nav a', '.sidebar-brand', '.sidebar-origin', '.support-ticket-list > button']) {
+  for (const selector of ['.menu-button', '.sidebar-nav a', '.sidebar-brand', '.sidebar-origin']) {
     expect(phoneRule(selector), selector).toMatch(/min-height:\s*var\(--portal-tap\)/)
   }
 })
@@ -54,7 +54,7 @@ test('on a phone the sidebar becomes a top bar and its links open as a sheet wit
 
 test('two-column parts of the pages fold to one column on a phone', () => {
   const rules = phoneRules()
-  expect(rules).toMatch(/\.support-workspace\.with-history,\s*\.support-request-section,\s*\.support-advanced-fields\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/)
+  expect(rules).toMatch(/\.support-request-section,\s*\.support-advanced-fields\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/)
   expect(phoneRule('.spec-rows > div')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
   expect(phoneRule('.inline-form')).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/)
 })
@@ -63,4 +63,12 @@ test('the public header keeps the site and sign-in action reachable on narrow ph
   expect(phoneRule('.public-bar')).toContain('flex-wrap: wrap')
   expect(phoneRule('.public-actions')).toContain('flex-wrap: wrap')
   expect(phoneRule('.public-site')).toContain('overflow-wrap: anywhere')
+})
+
+test('a menu taller than the phone scrolls inside itself', () => {
+  expect(phoneRule('.sidebar-menu')).toMatch(/overflow(?:-y)?:\s*(?:hidden )?auto/)
+})
+
+test('row actions line up with the text beside an icon', () => {
+  expect(phoneRule('.row-icon ~ .row-actions')).toMatch(/margin-left:\s*calc\(22px \+ var\(--space-3\)/)
 })

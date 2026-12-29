@@ -19,7 +19,7 @@ test('an address that is not verified comes first and names where the link went'
 test('a verified account with beta access and no desktop is pointed at connecting one', () => {
   const step = nextStep(ready)
   expect(step?.id).toBe('connect-desktop')
-  expect(step?.action).toEqual({ kind: 'tab', tab: 'devices', label: 'Create a link code' })
+  expect(step?.action).toEqual({ kind: 'tab', tab: 'devices', label: 'Get a code' })
   expect(step?.secondary).toEqual({ label: 'Download Sesame', path: '/releases' })
 })
 
@@ -64,7 +64,7 @@ test('each verification mail state reads as a plain sentence with the address', 
 
 test('a state the portal could not read falls back to the general instruction', () => {
   expect(verificationEmailSentence('ada@example.test', undefined))
-    .toBe('Open the link we sent to ada@example.test to unlock linking a desktop. It may take a few minutes to arrive.')
+    .toBe('Open the link we sent to ada@example.test. It can take a few minutes to arrive.')
 })
 
 test('the verify step uses the state sentence and keeps one action', () => {

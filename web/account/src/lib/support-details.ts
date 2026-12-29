@@ -1,6 +1,8 @@
 import { API_ROUTES, apiRequest } from './api'
 import { getAccountDownloads } from './auth'
 
+export const SAFE_TO_SEND = 'Leave out passwords, codes, recovery keys, vault files and screenshots.'
+
 export const browserOptions = [
   { value: '', label: 'Not checked' },
   { value: 'ready', label: 'No repair needed' },

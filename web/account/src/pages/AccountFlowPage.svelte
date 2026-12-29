@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { SvelteURL } from 'svelte/reactivity'
   import PasswordField from '../lib/PasswordField.svelte'
+  import BrandMark from '../lib/BrandMark.svelte'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import Icon from '../lib/Icon.svelte'
   import StatementNotice from '../lib/StatementNotice.svelte'
@@ -115,7 +116,7 @@
 
 <section class="auth-page account-flow-page">
   <div class="auth-column">
-    <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+    <BrandMark kind="auth-mark" />
     <h1>{title}</h1>
     {#if !complete && mode === 'forgot-password' && canSendEmail}
       <p class="auth-lede">We'll email you a link to choose a new one.</p>
@@ -126,10 +127,10 @@
           <p>If the account has a verified email, a reset link is on its way.</p>
           <a class="button button-secondary" href="/login">Back to sign in</a>
         {:else if mode === 'verify-email' && setupRequired && !passwordSet}
-          <p>Your email address is verified. This account has no password yet, so choose one to sign in again. You can also <a href="/account/security">add a passkey</a> from your account security settings.</p>
+          <p>Your email is verified. Choose a password so you can sign in again, or <a href="/account/security">add a passkey</a>.</p>
           <PasswordSetupForm onComplete={() => (passwordSet = true)} />
         {:else}
-          <p>{mode === 'reset-password' || mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
+          <p>{mode === 'reset-password' ? 'Other browsers were signed out, your devices were disconnected and your passkeys were removed.' : mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
           <a class="button" href="/account">Open account</a>
         {/if}
       {:else if mode === 'forgot-password' && canSendEmail === undefined}
@@ -147,12 +148,12 @@
           {:else if mode === 'reset-password'}
             <PasswordField id="flow-password" label="New password" bind:value={newPassword} bind:revealed={showPassword} autocomplete="new-password" minlength={12} describedby="flow-password-note" disabled={submitting} />
             <PasswordField id="flow-password-confirm" label="Confirm new password" bind:value={confirmPassword} revealed={showPassword} toggle={false} autocomplete="new-password" disabled={submitting} />
-            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Other browsers get signed out and your passkeys are removed.</p>
+            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Other browsers get signed out, your devices are disconnected and your passkeys are removed.</p>
           {:else if mode === 'verify-email'}
             <p>Enter your account password to finish.</p>
             <PasswordField id="flow-verify-password" label="Your password" bind:value={verifyPassword} bind:revealed={showPassword} autocomplete="current-password" required={false} disabled={submitting} />
           {:else}
-            <p>Use this link to replace the email address on your account. Your passkeys are removed.</p>
+            <p>Use this link to replace the email address on your account. Other browsers get signed out and your passkeys are removed.</p>
           {/if}
           {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}

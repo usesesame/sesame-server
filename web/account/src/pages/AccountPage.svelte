@@ -47,9 +47,14 @@
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import { nextStep, verificationEmailSentence } from '../lib/next-step'
   import { describeActivity } from '../lib/activity'
-  import { accountTabLabel, type AccountTab } from '../lib/account-routes'
+  import { accountPath, accountTabLabel, type AccountTab } from '../lib/account-routes'
+  import { browserKind, endsSoon, kindOfDevice, newerVersion, platformName } from '../lib/devices'
+  import { sentenceCase, when } from '../lib/when'
+  import { fold, grow } from '../lib/motion'
+  import DeviceIcon from '../lib/DeviceIcon.svelte'
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
+  import Toast from '../lib/Toast.svelte'
   import Icon from '../lib/Icon.svelte'
   import UsernameField from '../lib/UsernameField.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
@@ -61,6 +66,7 @@
   export let account: Account | null
   export let authState: AuthState = { state: 'loading' }
   export let onSignedOut: () => void
+  export let busy = ''
   export let tab: AccountTab = 'overview'
   export let onSelectTab: (next: AccountTab) => void = (next) => { tab = next }
   export let onAccountChanged: (next: Account) => void = (next) => { account = next }
@@ -70,11 +76,16 @@
   let clock: number | undefined
   let poll: number | undefined
 
-  let working = false
+  let changes = 0
   let error = ''
   let notice = ''
+  let form = ''
+  let formId = ''
+  let formError = ''
+  let draft = ''
+  let password = ''
+  let passwordInput: HTMLInputElement | undefined
   let access: AccountAccess | null = null
-  let supportUnread = 0
   let capabilityConfig: CapabilityConfig | null = null
   let accessLoaded = false
   let accessLoading = false
@@ -93,109 +104,62 @@
   let usernameDraft = ''
   let usernamePassword = ''
   let usernameError = ''
-  let usernameBusy = false
   let usernameField: UsernameField | undefined
   let usernameInput: HTMLInputElement | undefined
   let newCode: { code: string; username: string } | null = null
 
   let canSendEmail: boolean | undefined
-  let recoveryEmailForm: '' | 'set' | 'remove' = ''
-  let recoveryEmailDraft = ''
-  let recoveryEmailPassword = ''
   let recoveryEmailPending = ''
-  let recoveryEmailBusy = false
-  let recoveryEmailError = ''
-  let recoveryCodeFormOpen = false
-  let recoveryCodePassword = ''
-  let recoveryCodeBusy = false
-  let recoveryCodeError = ''
 
   let notices: AccountNotice[] = []
-  let noticesLoaded = false
   let noticesLoading = false
   let noticesError = ''
 
-  let currentPassword = ''
   let newPassword = ''
   let confirmPassword = ''
-  let securityPassword = ''
-  let newEmail = ''
-  let passwordSaving = false
-  let securityBusy = false
-  let passwordError = ''
-  let emailFormOpen = false
-  let passwordFormOpen = false
-  let passwordSetupOpen = false
   let passkeys: PasskeyInfo[] = []
   let passkeysLoaded = false
   let passkeyError = ''
-  let newPasskeyName = ''
-  let passkeyConfirmId = ''
-  let passkeyRowError = ''
-  let removingPasskeyId = ''
-  let passkeyPasswordInput: HTMLInputElement | undefined
+  let passkeyNameInput: HTMLInputElement | undefined
   const canUsePasskey = passkeysSupported()
 
   let sessions: AccountSession[] = []
   let sessionsLoaded = false
   let sessionsLoading = false
-  let sessionsPassword = ''
   let sessionError = ''
-  let revokingSession = ''
-  let sessionConfirmId = ''
-  let sessionRowError = ''
-  let sessionsPasswordInput: HTMLInputElement | undefined
-  let revokeAllConfirm = false
-  let revokeAllError = ''
-  let revokeAllPasswordInput: HTMLInputElement | undefined
+  let sessionsHeading: HTMLHeadingElement | undefined
 
   let link: DesktopLink | null = null
-  let linking = false
   let copied = false
+  let connectOpen = false
+  let connectPassword = ''
+  let connectPasswordInput: HTMLInputElement | undefined
   let linkTotal = 0
   let linkTotalCode = ''
-  let devicesPassword = ''
   let devices: DesktopDevice[] = []
   let devicesLoaded = false
   let devicesLoading = false
   let deviceError = ''
-  let revokingDeviceId = ''
-  let renamingDeviceId = ''
-  let renameDraftId = ''
-  let renameDraftValue = ''
-  let deviceConfirmId = ''
-  let deviceRowError = ''
-  let devicesPasswordInput: HTMLInputElement | undefined
 
   let syncVault: SyncVaultStatus | null = null
-  let syncVaultConfirm = false
-  let syncVaultDeleting = false
-  let syncVaultError = ''
-  let syncVaultPasswordInput: HTMLInputElement | undefined
 
   let activity: AccountActivityEvent[] = []
   let activityLoaded = false
   let activityLoading = false
+  let allActivity = false
   let activityError = ''
 
   let notificationPreferences: NotificationPreferences = { betaReleases: false, supportReplies: false, productAnnouncements: false }
   let notificationPreferencesLoaded = false
-  let notificationPreferencesSaving = false
+  let notificationPreferencesLoading = false
   let notificationPreferencesError = ''
-  const supportReplyNoticeKey = 'sesame-support-reply-email-notice'
-  let supportReplyNoticeVisible = false
 
-  let deleteOpen = false
-  let deletePassword = ''
-  let deleteConfirm = ''
-  let deleting = false
-  let deleteError = ''
-
-  $: sessionsBusy = Boolean(revokingSession) || sessionsLoading
-  $: removeDesktopNote = syncVault?.hasVault
-    ? 'Its vault stays on that computer. The desktop also stays in your synced vault until you remove it from Sync on another device.'
-    : 'Its vault stays on that computer.'
-  $: deviceRowBusy = Boolean(revokingDeviceId || renamingDeviceId) || linking || syncVaultDeleting
+  $: if (sessionsHeading && (sessionsLoaded || sessionError)) void showLinkedSessions(sessionsHeading)
+  $: removeDeviceNote = syncVault && !syncVault.hasVault
+    ? 'Its vault stays on it.'
+    : `Its vault stays on it. ${syncVault ? 'It' : 'If you use Sync, it'} also stays in your synced vault until you remove it in Sync on another device.`
+  $: codeShown = link?.state === 'pending' && Boolean(link.code) && linkSeconds > 0
+  $: connectShown = connectOpen || codeShown || (devices.length === 0 && (devicesLoaded || Boolean(deviceError)))
   $: linkSeconds = link?.expiresAt ? Math.max(0, Math.ceil((new Date(link.expiresAt).getTime() - now) / 1000)) : 0
   $: linkCountdown = `${Math.floor(linkSeconds / 60)}:${String(linkSeconds % 60).padStart(2, '0')}`
   $: desktopCode = link?.code ? splitDesktopCode(link.code) : { prefix: '', groups: [] as string[] }
@@ -219,19 +183,18 @@
     : null
   $: desktopLinkReady = Boolean(account?.ready && betaGranted && capabilityConfig && capabilityEnabled(capabilityConfig, 'desktopLinking'))
   $: desktopLinkBlocker = !account?.ready
-    ? 'Verify your account email before connecting a desktop.'
+    ? 'Verify your email before connecting a device.'
     : !betaGranted
-      ? 'Beta access is required before connecting a desktop.'
+      ? 'You need beta access to connect a device.'
       : !capabilityConfig
         ? 'Sesame could not confirm which features are available. Check your connection and reload.'
-        : 'Connecting a desktop is turned off at the moment.'
+        : 'Connecting a device is turned off at the moment.'
 
   onMount(() => {
     clock = window.setInterval(() => { now = Date.now() }, 1000)
     poll = window.setInterval(() => {
-      if (link?.state === 'pending') void refreshDesktopLink(false)
+      if (link?.state === 'pending') void refreshDesktopLink()
     }, 5000)
-    supportReplyNoticeVisible = supportReplyNoticeUnseen()
     void loadAccess()
     void emailDeliveryAvailable().then(available => { canSendEmail = available })
   })
@@ -245,10 +208,9 @@
     if (accessLoading) return
     accessLoading = true
     try {
-      const [bootstrap, configuration] = await Promise.all([getAccountBootstrap(), capabilities()])
+      const [bootstrap, configuration] = await fresh(() => Promise.all([getAccountBootstrap(), capabilities()]))
       access = bootstrap.access
       capabilityConfig = configuration
-      supportUnread = bootstrap.notificationCounts.support
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       passwordSet = bootstrap.security?.passwordSet !== false
       recoveryCodeSet = bootstrap.security?.recoveryCodeSet === true
@@ -269,30 +231,6 @@
     if (document.activeElement === document.body) detailsHeading?.focus()
   }
 
-  function supportReplyNoticeUnseen() {
-    try {
-      return localStorage.getItem(supportReplyNoticeKey) !== 'seen'
-    } catch {
-      return true
-    }
-  }
-
-  function dismissSupportReplyNotice() {
-    supportReplyNoticeVisible = false
-    try {
-      localStorage.setItem(supportReplyNoticeKey, 'seen')
-    } catch {
-      return
-    }
-  }
-
-  function formatDate(value?: string) {
-    if (!value) return 'Unknown'
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return 'Unknown'
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
-  }
-
   function splitDesktopCode(value: string) {
     const prefix = value.startsWith('SESAME-') ? 'SESAME-' : ''
     const code = prefix ? value.slice(prefix.length) : value
@@ -305,31 +243,69 @@
   }
 
   function plural(count: number, word: string) {
-    if (count === 0) return `No ${word}s`
+    if (count === 0) return `no ${word}s`
     return `${count} ${word}${count === 1 ? '' : 's'}`
-  }
-
-  function platformName(value?: string) {
-    const names: Record<string, string> = { linux: 'Linux', windows: 'Windows', macos: 'macOS', darwin: 'macOS' }
-    return value ? names[value.toLowerCase()] ?? value : ''
   }
 
   function showTab(next: AccountTab) {
     const first = shownTab === null
     shownTab = next
-    if (!first) { error = ''; notice = '' }
-    if (next === 'security' && canUsePasskey && !passkeysLoaded) void loadPasskeys()
-    if (next === 'notifications' && !notificationPreferencesLoaded) void loadNotificationPreferences()
-    if (next === 'notifications' && !noticesLoaded) void loadNotices()
-    if (next === 'sessions' && !sessionsLoaded) void loadSessions()
-    if (next === 'devices' && !devicesLoaded) void loadDevicesAndLink()
-    if (next === 'activity' && !activityLoaded) void loadActivity()
+    if (!first) { closeForm(); connectOpen = false; connectPassword = ''; usernamePassword = '' }
+    if (next === 'security' && canUsePasskey) void loadPasskeys()
+    if (next === 'security') { allActivity = false; void loadSessions(); void loadActivity() }
+    if (next === 'overview' && !notificationPreferencesLoaded) void loadNotificationPreferences()
+    if (next === 'overview') void loadNotices()
+    if (next === 'devices') void loadDevicesAndLink()
     if (next === 'overview' && !first && !accessLoaded) void loadAccess()
   }
 
-  function askForPassword(input: HTMLInputElement | undefined) {
-    input?.focus()
-    input?.scrollIntoView?.({ block: 'center' })
+  function openForm(name: string, id = '', text = '') {
+    form = name; formId = id; formError = ''
+    draft = text; password = ''; newPassword = ''; confirmPassword = ''
+    error = ''; notice = ''
+  }
+
+  function closeForm() {
+    openForm('')
+  }
+
+  function toggleForm(name: string) {
+    openForm(form === name ? '' : name)
+  }
+
+  function passwordMissing(message: string) {
+    if (!passwordSet || password) return false
+    formError = message
+    passwordInput?.focus()
+    passwordInput?.scrollIntoView?.({ block: 'center' })
+    return true
+  }
+
+  async function change(name: string, fallback: string, send: () => Promise<void>, openedForm = form) {
+    if (busy) return
+    const focused = document.activeElement as HTMLElement | null
+    busy = name; error = ''; notice = ''
+    if (openedForm) formError = ''
+    try { await send() }
+    catch (reason) {
+      if (openedForm && form === openedForm) formError = failureMessage(reason, fallback)
+      else error = failureMessage(reason, fallback)
+    }
+    finally { changes += 1; busy = '' }
+    if (tab === 'security') void loadActivity()
+    await tick()
+    if (document.activeElement === document.body) focused?.focus()
+    if (openedForm && formError) document.querySelector('form .inline-danger, .row-error')?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  async function fresh<T>(read: () => Promise<T>): Promise<T> {
+    for (;;) {
+      const before = changes
+      const [answer] = await Promise.allSettled([read()])
+      if (before !== changes) continue
+      if (answer.status === 'rejected') throw answer.reason
+      return answer.value
+    }
   }
 
   async function confirmSensitive(password: string) {
@@ -352,9 +328,9 @@
       usernameInput?.focus()
       return
     }
-    usernameBusy = true
     const name = normalizeUsername(usernameDraft)
-    try {
+    let refused = false
+    await change('username', 'Choosing a username is temporarily unavailable.', async () => {
       const verdict = mail?.hasMailbox
         ? 'free'
         : await checkUsername(name).then(
@@ -362,72 +338,60 @@
           (reason) => reason instanceof ApiError && reason.code === 'invalid_username' ? 'refused' : 'free',
         )
       if (verdict !== 'free') {
+        refused = true
         if (verdict === 'taken') usernameField?.markTaken()
         else usernameField?.markRefused()
-        usernameInput?.focus()
         return
       }
-      await confirmSensitive(usernamePassword)
-      const result = await chooseUsername(name)
-      usernamePassword = ''
-      usernameDraft = ''
-      onAccountChanged(result.account)
-      newCode = { code: result.recoveryCode, username: result.account.username ?? '' }
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.code === 'username_taken') usernameField?.markTaken()
-      else if (reason instanceof ApiError && reason.code === 'invalid_username') usernameField?.markRefused()
-      else usernameError = failureMessage(reason, 'Choosing a username is temporarily unavailable.')
-    } finally {
-      usernameBusy = false
-    }
+      try {
+        await confirmSensitive(usernamePassword)
+        const result = await chooseUsername(name)
+        usernamePassword = ''
+        usernameDraft = ''
+        onAccountChanged(result.account)
+        newCode = { code: result.recoveryCode, username: result.account.username ?? '' }
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.code === 'username_taken') usernameField?.markTaken()
+        else if (reason instanceof ApiError && reason.code === 'invalid_username') usernameField?.markRefused()
+        else usernameError = failureMessage(reason, 'Choosing a username is temporarily unavailable.')
+      }
+    })
+    if (refused) usernameInput?.focus()
   }
 
   async function makeRecoveryCode() {
-    recoveryCodeBusy = true; recoveryCodeError = ''
-    try {
-      await confirmSensitive(recoveryCodePassword)
+    await change('recovery-code', 'A new recovery code could not be made.', async () => {
+      await confirmSensitive(password)
       const code = await replaceRecoveryCode()
-      recoveryCodePassword = ''
-      recoveryCodeFormOpen = false
+      closeForm()
       recoveryCodeSet = true
       newCode = { code, username: account?.username ?? '' }
-    } catch (reason) { recoveryCodeError = failureMessage(reason, 'A new recovery code could not be made.') }
-    finally { recoveryCodeBusy = false }
+    })
   }
 
   async function sendRecoveryEmailCode() {
-    recoveryEmailBusy = true; recoveryEmailError = ''
-    const address = recoveryEmailDraft.trim()
-    try {
-      await confirmSensitive(recoveryEmailPassword)
-      await requestRecoveryEmail(address)
-      recoveryEmailPassword = ''
-      recoveryEmailDraft = ''
-      recoveryEmailForm = ''
-      recoveryEmailPending = address
-    } catch (reason) {
-      if (emailDisabled(reason)) {
+    const address = draft.trim()
+    await change('recovery-email', 'The code could not be sent.', async () => {
+      try {
+        await confirmSensitive(password)
+        await requestRecoveryEmail(address)
+        recoveryEmailPending = address
+      } catch (reason) {
+        if (!emailDisabled(reason)) throw reason
         canSendEmail = false
-        recoveryEmailPassword = ''
-        recoveryEmailDraft = ''
-        recoveryEmailForm = ''
-      } else {
-        recoveryEmailError = failureMessage(reason, 'The code could not be sent.')
       }
-    } finally { recoveryEmailBusy = false }
+      closeForm()
+    })
   }
 
   async function dropRecoveryEmail() {
-    recoveryEmailBusy = true; recoveryEmailError = ''
-    try {
-      await confirmSensitive(recoveryEmailPassword)
+    await change('recovery-email', 'The recovery email could not be removed.', async () => {
+      await confirmSensitive(password)
       onAccountChanged(await removeRecoveryEmail())
-      recoveryEmailPassword = ''
-      recoveryEmailForm = ''
+      closeForm()
       recoveryEmailPending = ''
       notice = 'Recovery email removed.'
-    } catch (reason) { recoveryEmailError = failureMessage(reason, 'The recovery email could not be removed.') }
-    finally { recoveryEmailBusy = false }
+    })
   }
 
   function recoveryEmailConfirmed(next: Account) {
@@ -438,16 +402,16 @@
 
   async function loadNotices() {
     noticesLoading = true; noticesError = ''
-    try { notices = await listNotices(); noticesLoaded = true }
+    try { notices = await listNotices() }
     catch (reason) { noticesError = failureMessage(reason, 'Notices could not be loaded.') }
     finally { noticesLoading = false }
   }
 
   async function resendVerification() {
-    working = true; error = ''; notice = ''
-    try { await requestEmailVerification(); notice = 'A new verification link is on its way. The link expires for safety.' }
-    catch (reason) { error = reason instanceof Error ? reason.message : 'Verification email could not be sent.' }
-    finally { working = false }
+    await change('verification', 'Verification email could not be sent.', async () => {
+      await requestEmailVerification()
+      notice = 'A new verification link is on its way.'
+    }, '')
     await refreshVerificationEmail()
   }
 
@@ -457,205 +421,160 @@
   }
 
   async function startEmailChange() {
-    securityBusy = true; passwordError = ''; notice = ''
-    try {
-      await confirmSensitive(securityPassword)
-      await requestEmailChange(newEmail)
-      securityPassword = ''; newEmail = ''
-      emailFormOpen = false
-      notice = 'Confirmation sent to the new address. Your current email stays active until the link is used.'
-    } catch (reason) { passwordError = reason instanceof Error ? reason.message : 'Email change could not be started.' }
-    finally { securityBusy = false }
+    const address = draft
+    await change('email', 'Email change could not be started.', async () => {
+      await confirmSensitive(password)
+      await requestEmailChange(address)
+      closeForm()
+      notice = 'We sent a link to the new address. Your current email stays until you confirm it.'
+    })
   }
 
   async function submitPassword() {
-    passwordError = ''; notice = ''
-    if (newPassword.length < 12) { passwordError = 'Use a new password of at least 12 characters.'; return }
-    if (newPassword !== confirmPassword) { passwordError = 'The new passwords do not match.'; return }
-    passwordSaving = true
-    try {
-      await confirmSensitive(currentPassword)
-      await changePassword(currentPassword, newPassword)
-      currentPassword = ''; newPassword = ''; confirmPassword = ''
-      passwordFormOpen = false
-      notice = 'Password changed. Other website sessions were revoked in the same update.'
-      sessionsLoaded = false
-    } catch (reason) { passwordError = reason instanceof Error ? reason.message : 'Changing your password is temporarily unavailable.' }
-    finally { passwordSaving = false }
+    formError = ''; notice = ''
+    if (newPassword.length < 12) { formError = 'Use a new password of at least 12 characters.'; return }
+    if (newPassword !== confirmPassword) { formError = 'The new passwords do not match.'; return }
+    const current = password
+    const next = newPassword
+    await change('password', 'Changing your password is temporarily unavailable.', async () => {
+      await confirmSensitive(current)
+      await changePassword(current, next)
+      closeForm()
+      notice = 'Password changed. Other browsers are signed out and your devices are disconnected.'
+      sessions = []; sessionsLoaded = false
+      devices = []; devicesLoaded = false; connectedDesktops = 0
+      link = null
+    })
+    if (!sessionsLoaded) void loadSessions()
+    if (tab === 'devices' && !devicesLoaded && !devicesLoading) void loadDevices()
   }
 
   async function loadPasskeys() {
     passkeyError = ''
-    try { passkeys = await listPasskeys(); passkeysLoaded = true }
+    try { passkeys = await fresh(listPasskeys); passkeysLoaded = true }
     catch (reason) { passkeyError = reason instanceof Error ? reason.message : 'Passkeys are temporarily unavailable.' }
   }
 
   async function addPasskey() {
-    securityBusy = true; passkeyError = ''
-    try {
-      if (!credentialSetupRequired) await confirmSensitive(securityPassword)
-      await registerPasskey(newPasskeyName.trim() || 'Passkey')
+    const name = draft.trim() || 'Passkey'
+    await change('passkey', 'That passkey could not be added.', async () => {
+      if (!credentialSetupRequired) await confirmSensitive(password)
+      await registerPasskey(name)
       credentialSetupRequired = false
-      securityPassword = ''; newPasskeyName = ''
-      await loadPasskeys()
-    } catch (reason) { passkeyError = reason instanceof Error ? reason.message : 'That passkey could not be added.' }
-    finally { securityBusy = false }
+      closeForm()
+    })
+    if (!error && !formError) await loadPasskeys()
   }
 
-  function askRemovePasskey(id: string) {
-    passkeyConfirmId = id; passkeyRowError = ''; passkeyError = ''
-  }
-
-  function keepPasskey() {
-    passkeyConfirmId = ''; passkeyRowError = ''
+  async function openPasskeyForm() {
+    openForm('passkey')
+    await tick()
+    passkeyNameInput?.focus()
   }
 
   async function removePasskey(id: string) {
-    passkeyRowError = ''
-    if (passwordSet && !securityPassword) {
-      passkeyRowError = 'Enter your account password, then remove the passkey again.'
-      askForPassword(passkeyPasswordInput)
-      return
-    }
-    securityBusy = true; removingPasskeyId = id
-    try {
-      await confirmSensitive(securityPassword)
+    if (passwordMissing('Enter your account password, then remove the passkey again.')) return
+    await change('remove-passkey', 'That passkey could not be removed.', async () => {
+      await confirmSensitive(password)
       await deletePasskey(id)
-      securityPassword = ''
-      passkeyConfirmId = ''
+      closeForm()
       passkeys = passkeys.filter((passkey) => passkey.id !== id)
-    } catch (reason) { passkeyRowError = reason instanceof Error ? reason.message : 'That passkey could not be removed.' }
-    finally { securityBusy = false; removingPasskeyId = '' }
+    })
   }
 
   async function loadSessions() {
+    if (sessionsLoading) return
     sessionsLoading = true; sessionError = ''
-    try { sessions = await listSessions(); sessionsLoaded = true }
-    catch (reason) { sessionError = reason instanceof Error ? reason.message : 'Website sessions are temporarily unavailable.' }
+    try { sessions = await fresh(listSessions); sessionsLoaded = true }
+    catch (reason) { sessionError = reason instanceof Error ? reason.message : 'Your signed-in browsers could not be loaded.' }
     finally { sessionsLoading = false }
+  }
+
+  async function showLinkedSessions(heading: HTMLHeadingElement) {
+    if (window.location.hash !== '#sessions') return
+    window.history.replaceState(window.history.state, '', accountPath('security'))
+    await tick()
+    heading.scrollIntoView?.({ block: 'start' })
+    heading.focus({ preventScroll: true })
   }
 
   async function loadActivity() {
     activityLoading = true; activityError = ''
-    try { activity = await getAccountActivity(); activityLoaded = true }
+    try { activity = await fresh(getAccountActivity); activityLoaded = true }
     catch (reason) { activityError = reason instanceof Error ? reason.message : 'Security activity is temporarily unavailable.' }
     finally { activityLoading = false }
   }
 
   async function loadNotificationPreferences() {
-    notificationPreferencesError = ''
-    try { notificationPreferences = await getNotificationPreferences(); notificationPreferencesLoaded = true }
+    if (notificationPreferencesLoading) return
+    notificationPreferencesLoading = true; notificationPreferencesError = ''
+    try { notificationPreferences = await fresh(getNotificationPreferences); notificationPreferencesLoaded = true }
     catch (reason) { notificationPreferencesError = reason instanceof Error ? reason.message : 'Notification preferences are temporarily unavailable.' }
+    finally { notificationPreferencesLoading = false }
   }
 
   async function saveNotificationPreferences() {
-    notificationPreferencesSaving = true; notificationPreferencesError = ''
-    try { await updateNotificationPreferences(notificationPreferences); notice = 'Notification preferences updated.' }
-    catch (reason) { notificationPreferencesError = reason instanceof Error ? reason.message : 'Notification preferences could not be updated.' }
-    finally { notificationPreferencesSaving = false }
-  }
-
-  function startRename(device: DesktopDevice) {
-    if (deviceRowBusy) return
-    deviceConfirmId = ''; deviceRowError = ''
-    renameDraftId = device.deviceId; renameDraftValue = device.deviceName; deviceError = ''
-  }
-
-  function cancelRename() {
-    if (deviceRowBusy) return
-    renameDraftId = ''; renameDraftValue = ''
+    await change('preferences', 'Notification preferences could not be updated.', async () => {
+      await updateNotificationPreferences(notificationPreferences)
+      notice = 'Saved.'
+    }, '')
   }
 
   async function renameDevice(device: DesktopDevice) {
-    if (deviceRowBusy || renameDraftId !== device.deviceId) return
-    const name = renameDraftValue.trim()
-    if (!name) { deviceError = 'Enter a desktop name.'; return }
-    renamingDeviceId = device.deviceId; deviceError = ''
-    try {
-      await confirmSensitive(devicesPassword)
+    const name = draft.trim()
+    if (!name) { formError = 'Enter a device name.'; return }
+    await change('rename', 'That device could not be renamed.', async () => {
+      await confirmSensitive(password)
       await renameDesktopDevice(device.deviceId, name)
+      closeForm()
       devices = devices.map((item) => item.deviceId === device.deviceId ? { ...item, deviceName: name } : item)
-      devicesPassword = ''
-      if (renameDraftId === device.deviceId) { renameDraftId = ''; renameDraftValue = '' }
-      notice = 'Desktop name updated.'
-    } catch (reason) { deviceError = reason instanceof Error ? reason.message : 'That desktop name could not be updated.' }
-    finally { renamingDeviceId = '' }
-  }
-
-  function askRevokeSession(session: AccountSession) {
-    if (sessionsBusy) return
-    revokeAllConfirm = false; revokeAllError = ''
-    sessionConfirmId = session.id; sessionRowError = ''; sessionError = ''
-  }
-
-  function keepSession() {
-    if (sessionsBusy) return
-    sessionConfirmId = ''; sessionRowError = ''
+      notice = 'Device renamed.'
+    })
   }
 
   async function removeSession(session: AccountSession) {
-    if (sessionsBusy || sessionConfirmId !== session.id) return
-    sessionRowError = ''
-    if (passwordSet && !sessionsPassword) {
-      sessionRowError = 'Enter your account password, then revoke the session again.'
-      askForPassword(sessionsPasswordInput)
-      return
-    }
-    revokingSession = session.id; sessionError = ''
-    try {
-      await confirmSensitive(sessionsPassword)
+    if (passwordMissing('Enter your account password, then sign it out again.')) return
+    await change('session', 'That browser could not be signed out.', async () => {
+      await confirmSensitive(password)
       await revokeSession(session.id)
-      sessionsPassword = ''
-      if (sessionConfirmId === session.id) sessionConfirmId = ''
+      closeForm()
       sessions = sessions.filter((item) => item.id !== session.id)
       if (session.current) { onSignedOut(); window.location.assign('/login') }
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : 'That session could not be revoked.'
-      if (sessionConfirmId === session.id) sessionRowError = message
-      else sessionError = message
-    }
-    finally { revokingSession = '' }
-  }
-
-  function askRevokeAllSessions() {
-    if (sessionsBusy) return
-    sessionConfirmId = ''; sessionRowError = ''; sessionError = ''
-    revokeAllConfirm = true; revokeAllError = ''
-  }
-
-  function keepAllSessions() {
-    if (sessionsBusy) return
-    revokeAllConfirm = false; revokeAllError = ''
+    })
   }
 
   async function removeAllSessions() {
-    if (sessionsBusy || !revokeAllConfirm) return
-    revokeAllError = ''
-    if (passwordSet && !sessionsPassword) {
-      revokeAllError = 'Enter your account password, then revoke every session again.'
-      askForPassword(revokeAllPasswordInput)
-      return
-    }
-    sessionsLoading = true; sessionError = ''
-    try {
-      await confirmSensitive(sessionsPassword)
+    if (passwordMissing('Enter your account password, then sign out everywhere again.')) return
+    await change('all-sessions', 'Your browsers could not be signed out.', async () => {
+      await confirmSensitive(password)
       await revokeAllSessions()
       onSignedOut(); window.location.assign('/login')
-    } catch (reason) { revokeAllError = reason instanceof Error ? reason.message : 'Sessions could not be revoked.'; sessionsLoading = false }
+    })
   }
 
-  async function refreshDesktopLink(showError = true) {
-    try {
-      const state = await getDesktopLink()
-      if (link?.code && state.state === 'pending') link = { ...state, code: link.code }
-      else link = state
-      if (state.state === 'connected') { notice = 'Desktop connected. The one-time code can no longer be used.'; await loadDevices() }
-    } catch (reason) { if (showError) deviceError = reason instanceof Error ? reason.message : 'Link status is unavailable.' }
+  async function refreshDesktopLink() {
+    let state: DesktopLink
+    try { state = await fresh(getDesktopLink) } catch { return }
+    const waited = link?.state === 'pending' && state.state === 'connected'
+    if (waited && codeShown) { connectOpen = false; connectPassword = '' }
+    link = link?.code && state.state === 'pending' && state.linkId === link.linkId ? { ...state, code: link.code } : state
+    if (!waited) return
+    notice = 'Device connected.'
+    await loadDevices()
   }
 
-  async function loadDevicesAndLink() { await Promise.all([loadDevices(), refreshDesktopLink(false), loadSyncVault()]) }
+  async function loadDevicesAndLink() { await Promise.all([loadDevices(), refreshDesktopLink(), loadSyncVault()]) }
 
-  async function refreshDevices() { await Promise.all([loadDevices(), loadSyncVault()]) }
+  async function openConnect() {
+    closeForm()
+    connectOpen = true
+    await tick()
+    connectPasswordInput?.focus()
+  }
+
+  function closeConnect() {
+    connectOpen = false; connectPassword = ''; error = ''
+  }
 
   async function loadBillingState() {
     try { billingState = (await getBillingState()).state }
@@ -663,130 +582,80 @@
   }
 
   async function loadSyncVault() {
-    try { syncVault = await getSyncVault() ?? null }
-    catch { syncVault = null }
-  }
-
-  function askDeleteSyncVault() {
-    if (deviceRowBusy) return
-    deviceConfirmId = ''; deviceRowError = ''; renameDraftId = ''; renameDraftValue = ''
-    syncVaultConfirm = true; syncVaultError = ''; deviceError = ''
-  }
-
-  function keepSyncVault() {
-    if (deviceRowBusy) return
-    syncVaultConfirm = false; syncVaultError = ''
+    syncVault = null
+    try { syncVault = await fresh(getSyncVault) ?? null }
+    catch { return }
   }
 
   async function removeSyncVault() {
-    if (deviceRowBusy || !syncVaultConfirm) return
-    syncVaultError = ''
-    if (passwordSet && !devicesPassword) {
-      syncVaultError = 'Enter your account password, then delete the synced vault again.'
-      askForPassword(syncVaultPasswordInput)
-      return
-    }
-    syncVaultDeleting = true
-    try {
-      await confirmSensitive(devicesPassword)
+    if (passwordMissing('Enter your account password, then delete the synced vault again.')) return
+    await change('vault', 'The synced vault could not be deleted.', async () => {
+      await confirmSensitive(password)
       await deleteSyncVault()
-      devicesPassword = ''
-      syncVaultConfirm = false
+      closeForm()
       syncVault = syncVault ? { ...syncVault, hasVault: false, approvedDevices: 0, updatedAt: undefined } : null
       notice = 'Synced vault deleted.'
-    } catch (reason) { syncVaultError = reason instanceof Error ? reason.message : 'The synced vault could not be deleted.' }
-    finally { syncVaultDeleting = false }
+    })
   }
 
   async function loadDevices() {
     devicesLoading = true; deviceError = ''
-    try { devices = await listDesktopDevices(); devicesLoaded = true }
-    catch (reason) { deviceError = reason instanceof Error ? reason.message : 'Connected desktops are temporarily unavailable.' }
+    try { devices = await fresh(listDesktopDevices); devicesLoaded = true }
+    catch (reason) { deviceError = reason instanceof Error ? reason.message : 'Your devices could not be loaded.' }
     finally { devicesLoading = false }
   }
 
   async function makeDesktopLink() {
-    if (deviceRowBusy) return
-    linking = true; deviceError = ''; copied = false; notice = ''
-    try {
-      await confirmSensitive(devicesPassword)
+    closeForm()
+    connectOpen = true; copied = false
+    await change('code', 'A code could not be made. Try again.', async () => {
+      await confirmSensitive(connectPassword)
       link = await createDesktopLink()
-      devicesPassword = ''
-    } catch (reason) { deviceError = reason instanceof Error ? reason.message : 'Desktop linking is temporarily unavailable.' }
-    finally { linking = false }
+      connectPassword = ''
+    })
   }
 
   async function copyDesktopCode() {
     if (!link?.code) return
     try { await navigator.clipboard.writeText(link.code); copied = true; window.setTimeout(() => { copied = false }, 1800) }
-    catch { deviceError = 'Copy failed. Select the code and copy it manually.' }
+    catch { error = 'Copy failed. Select the code and copy it manually.' }
   }
 
   async function cancelLink() {
-    if (deviceRowBusy) return
-    linking = true; deviceError = ''
-    try {
-      await confirmSensitive(devicesPassword)
+    closeForm()
+    await change('cancel-code', 'The code could not be cancelled.', async () => {
+      await confirmSensitive(connectPassword)
       await cancelDesktopLink()
-      devicesPassword = ''; link = { state: 'none' }
-    } catch (reason) { deviceError = reason instanceof Error ? reason.message : 'The link could not be cancelled.' }
-    finally { linking = false }
-  }
-
-  function askRemoveDevice(device: DesktopDevice) {
-    if (deviceRowBusy) return
-    renameDraftId = ''; renameDraftValue = ''
-    deviceConfirmId = device.deviceId; deviceRowError = ''; deviceError = ''
-  }
-
-  function keepDevice() {
-    if (deviceRowBusy) return
-    deviceConfirmId = ''; deviceRowError = ''
+      connectPassword = ''; link = { state: 'none' }; connectOpen = false
+    })
   }
 
   async function removeDevice(device: DesktopDevice) {
-    if (deviceRowBusy || deviceConfirmId !== device.deviceId) return
-    deviceRowError = ''
-    if (passwordSet && !devicesPassword) {
-      deviceRowError = 'Enter your account password, then remove the desktop again.'
-      askForPassword(devicesPasswordInput)
-      return
-    }
-    revokingDeviceId = device.deviceId; deviceError = ''
-    try {
-      await confirmSensitive(devicesPassword)
+    if (passwordMissing('Enter your account password, then remove the device again.')) return
+    await change('remove-device', 'That device could not be removed.', async () => {
+      await confirmSensitive(password)
       await revokeDesktopDevice(device.deviceId)
-      devicesPassword = ''
-      if (deviceConfirmId === device.deviceId) deviceConfirmId = ''
+      closeForm()
       devices = devices.filter((item) => item.deviceId !== device.deviceId)
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : 'This desktop could not be removed.'
-      if (deviceConfirmId === device.deviceId) deviceRowError = message
-      else deviceError = message
-    }
-    finally { revokingDeviceId = '' }
+    })
   }
 
   async function confirmDelete() {
-    deleteError = ''; deleting = true
-    try {
-      await confirmSensitive(deletePassword)
-      await deleteAccount(deletePassword)
+    const current = password
+    await change('delete', 'Deleting your account is temporarily unavailable.', async () => {
+      await confirmSensitive(current)
+      await deleteAccount(current)
       onSignedOut()
       window.location.assign('/')
-    }
-    catch (reason) { deleteError = reason instanceof Error ? reason.message : 'Deleting your account is temporarily unavailable.' }
-    finally { deleting = false }
+    })
   }
 </script>
 
+<fieldset class="page-controls" disabled={Boolean(busy)}>
 <div class="page">
   <PageHeader title={accountTabLabel(tab)} />
 
   {#if account}
-    {#if notice}<Notice kind="ok" title={notice} role="status" />{/if}
-    {#if error}<Notice kind="danger" title={error} role="alert" />{/if}
-
     {#if newCode}
       <section class="group" aria-labelledby="new-code-title">
         <h2 class="section-title" id="new-code-title">Save your recovery code</h2>
@@ -794,14 +663,14 @@
       </section>
     {:else if tab === 'overview'}
       {#if account.ready && !account.username}
-        <section class="group" aria-labelledby="username-title">
+        <section class="group" aria-labelledby="username-title" transition:fold>
           <h2 class="section-title" id="username-title">Choose your username</h2>
           <p class="group-note">{mail?.hasMailbox ? 'Your mailbox name becomes your username.' : 'You will sign in with it. Your email stays for recovery.'}</p>
           <div class="rows">
             <form class="account-form username-choice" on:submit|preventDefault={submitUsername} novalidate>
-              <UsernameField id="choose-username" bind:this={usernameField} bind:value={usernameDraft} bind:input={usernameInput} error={usernameError} disabled={usernameBusy} />
-              {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={usernamePassword} required disabled={usernameBusy} /></label>{/if}
-              <div class="button-row"><button class="button" type="submit" disabled={usernameBusy}>{usernameBusy ? 'Saving…' : 'Choose username'}</button></div>
+              <UsernameField id="choose-username" bind:this={usernameField} bind:value={usernameDraft} bind:input={usernameInput} error={usernameError} />
+              {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={usernamePassword} required /></label>{/if}
+              <div class="button-row"><button class="button" type="submit">{busy === 'username' ? 'Saving…' : 'Choose username'}</button></div>
             </form>
           </div>
         </section>
@@ -820,7 +689,7 @@
           {#if step.action || step.secondary}
             <div class="button-row">
               {#if step.action?.kind === 'verify-email'}
-                <button class="button" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : step.action.label}</button>
+                <button class="button" type="button" on:click={resendVerification}>{busy === 'verification' ? 'Sending…' : step.action.label}</button>
               {:else if step.action?.kind === 'tab'}
                 <button class="button" type="button" on:click={() => step.action?.kind === 'tab' && onSelectTab(step.action.tab)}>{step.action.label}</button>
               {:else if step.action?.kind === 'link'}
@@ -831,44 +700,108 @@
           {/if}
         </section>
       {/if}
-      <section class="group" aria-labelledby="details-title">
-        <h2 class="section-title" id="details-title" tabindex="-1" bind:this={detailsHeading}>Account</h2>
-        {#if accessFailed}
-          <Notice kind="danger" title="Your account details could not be loaded." role="alert">
-            <button slot="action" class="button button-secondary button-sm" type="button" on:click={retryAccess} disabled={accessLoading}>{accessLoading ? 'Loading…' : 'Try again'}</button>
-          </Notice>
-        {:else if !accessLoaded}
-          <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your details</p></div>
-        {:else}
-          <dl class="spec-rows">
-            {#if !account.ready}<div><dt>Email</dt><dd><span class="tag tag-warn">Not verified</span></dd></div>{/if}
-            <div><dt>Beta access</dt><dd>{betaGranted ? 'Granted' : 'Not granted'}</dd></div>
-            <div>
-              <dt>Desktops</dt>
-              <dd>
-                {desktopCount === 0 ? 'None connected' : `${desktopCount} connected`}
-                {#if desktopCount > 0}<a class="button button-text button-sm spec-action" href={`${siteOrigin}/releases`} aria-label="Desktop releases">Releases</a>{/if}
-                <button class="button button-text button-sm" class:spec-action={desktopCount === 0} type="button" on:click={() => onSelectTab('devices')}>Manage</button>
-              </dd>
-            </div>
-            {#if mail}<div><dt>Sesame Mail</dt><dd>{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}<a class="button button-text button-sm spec-action" href={mail.url}>{mail.hasMailbox ? 'Open' : 'Set up'}</a></dd></div>{/if}
-            <div><dt>Support</dt><dd>{supportUnread > 0 ? `${supportUnread} unread` : 'Up to date'}<a class="button button-text button-sm spec-action" href="/support">Open</a></dd></div>
-            <div><dt>Licences</dt><dd>{access?.licences.length ? access.licences.length : 'None yet'}</dd></div>
-          </dl>
+      {#if notices.length > 0 || noticesError}
+      <section class="group" aria-labelledby="notices-title" transition:fold>
+        <h2 class="section-title" id="notices-title">Notices</h2>
+        {#if noticesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{noticesError}<button class="button button-text button-sm" type="button" on:click={loadNotices} disabled={noticesLoading}>Try again</button></p>{/if}
+        {#if notices.length > 0}
+          <ul class="rows notice-list">
+            {#each notices as item (item.id)}
+              <li class="list-row">
+                <details class="notice-item">
+                  <summary><span class="row-title">{item.subject}</span><span class="row-meta">{sentenceCase(when(item.createdAt))}</span></summary>
+                  <p class="notice-item-body">{item.body}</p>
+                </details>
+              </li>
+            {/each}
+          </ul>
         {/if}
       </section>
-      <section class="group danger-zone" aria-labelledby="delete-title">
-        <h2 class="section-title" id="delete-title">Delete account</h2>
+      {/if}
+      <section class="group" aria-labelledby="details-title">
+        <h2 class="section-title" id="details-title" tabindex="-1" bind:this={detailsHeading}>Your details</h2>
+        {#if accessFailed}
+          <p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />Your account details could not be loaded.<button class="button button-text button-sm" type="button" on:click={retryAccess} disabled={accessLoading}>{accessLoading ? 'Loading…' : 'Try again'}</button></p>
+        {/if}
         <div class="rows">
-          <div class="settings-row">
-            <div class="row-text"><p class="row-title">Delete this account</p><p class="row-meta">Removes the account and its synced vault. Vaults on your devices stay.</p>{#if mail?.hasMailbox}<p class="row-meta">Mail is gone within a day. Backups expire later.</p>{/if}</div>
-            {#if !deleteOpen}<button class="button button-danger-text button-sm" type="button" on:click={() => { deleteOpen = true; deleteError = '' }}>Delete account</button>{/if}
-            {#if deleteOpen}
+          {#if account.username}
+          <div class="settings-row" {@attach grow}>
+            <div class="row-text"><h3 class="row-title">Username</h3><p class="row-meta">{account.username}</p></div>
+          </div>
+          <div class="settings-row" {@attach grow}>
+            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3>
+              {#if account.email || canSendEmail}<p class="row-meta">{account.email ?? 'None'}</p>{/if}
+              {#if canSendEmail === false}<p class="row-meta" role="status">Email recovery is unavailable. Keep your recovery code.</p>{/if}
+            </div>
+            <div class="row-actions">
+              {#if canSendEmail}
+                <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'recovery-email'} aria-controls="recovery-email-form" on:click={() => toggleForm('recovery-email')}>{account.email ? 'Change' : 'Add'}</button>
+              {/if}
+              {#if account.email}<button class="button button-danger-text button-sm" type="button" aria-expanded={form === 'remove-recovery-email'} aria-controls="recovery-email-form" on:click={() => toggleForm('remove-recovery-email')}>Remove</button>{/if}
+            </div>
+            {#if form === 'recovery-email' || form === 'remove-recovery-email'}
+              <form id="recovery-email-form" class="account-form row-form" aria-labelledby="recovery-email-title" on:submit|preventDefault={form === 'recovery-email' ? sendRecoveryEmailCode : dropRecoveryEmail}>
+                {#if form === 'recovery-email'}<label>Recovery email<input type="email" autocomplete="email" bind:value={draft} required maxlength="254" /></label>{/if}
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                <div class="button-row">
+                  {#if form === 'recovery-email'}<button class="button button-secondary" type="submit">{busy === 'recovery-email' ? 'Sending…' : 'Send code'}</button>
+                  {:else}<button class="button button-danger" type="submit">{busy === 'recovery-email' ? 'Removing…' : 'Remove recovery email'}</button>{/if}
+                </div>
+              </form>
+            {/if}
+            {#if recoveryEmailPending}
+              <div class="row-form"><ContactCodeForm email={recoveryEmailPending} onConfirmed={recoveryEmailConfirmed} skipLabel="Cancel" onSkip={() => (recoveryEmailPending = '')} /></div>
+            {/if}
+          </div>
+          {:else}
+          <div class="settings-row" {@attach grow}>
+            <div class="row-text"><h3 class="row-title" id="email-title">Email address</h3><p class="row-meta">{account.email}</p></div>
+            <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'email'} aria-controls="email-form" aria-label="Change email" on:click={() => toggleForm('email')}>Change</button>
+            {#if form === 'email'}
+              <form id="email-form" class="account-form row-form" aria-labelledby="email-title" on:submit|preventDefault={startEmailChange}>
+                <label>New email<input type="email" autocomplete="email" bind:value={draft} required maxlength="254" /></label>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                <div class="button-row"><button class="button button-secondary" type="submit">Send link</button></div>
+              </form>
+            {/if}
+          </div>
+          {/if}
+          {#if mail}
+            <div class="settings-row" transition:fold>
+              <div class="row-text"><h3 class="row-title">Sesame Mail</h3><p class="row-meta">{mail.hasMailbox ? 'Mailbox ready' : 'No mailbox yet'}</p></div>
+              <a class="button button-secondary button-sm" href={mail.url} aria-label={mail.hasMailbox ? 'Open Sesame Mail' : 'Set up Sesame Mail'}>{mail.hasMailbox ? 'Open' : 'Set up'}</a>
+            </div>
+          {/if}
+        </div>
+      </section>
+      <section class="group" aria-labelledby="notifications-title">
+        <h2 class="section-title" id="notifications-title">Emails from us</h2>
+        {#if notificationPreferencesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{notificationPreferencesError}</p>{/if}
+        <div class="check-rows" role="group" aria-label="Optional email notifications">
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.betaReleases} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>New beta releases</span></label>
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.supportReplies} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Support replies</span></label>
+          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.productAnnouncements} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Product announcements</span></label>
+        </div>
+        {#if account.username && !(account.email && account.emailVerified)}
+          <p class="field-hint">These go to your recovery email.{canSendEmail ? ' Add one above.' : ''}</p>
+        {:else}
+          <p class="field-hint">Sign-in and security emails are always sent.</p>
+        {/if}
+        <div class="button-row"><button class="button button-sm" type="button" on:click={saveNotificationPreferences} disabled={!notificationPreferencesLoaded}>{busy === 'preferences' ? 'Saving…' : 'Save'}</button></div>
+      </section>
+      <section class="group danger-zone" aria-labelledby="delete-title">
+        <div class="rows">
+          <div class="settings-row" {@attach grow}>
+            <div class="row-text"><h2 class="row-title" id="delete-title">Delete account</h2><p class="row-meta">Your synced vault goes with it. Vaults on your devices stay.</p>{#if mail?.hasMailbox}<p class="row-meta">Mail is gone within a day. Backups expire later.</p>{/if}</div>
+            {#if form !== 'delete'}<button class="button button-danger-text button-sm" type="button" aria-label="Delete account" on:click={() => openForm('delete')}>Delete</button>{/if}
+            {#if form === 'delete'}
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={deletePassword} required /></label>{/if}
-                <label>Type DELETE<input type="text" autocomplete="off" bind:value={deleteConfirm} /></label>
-                {#if deleteError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deleteError}</p>{/if}
-                <div class="button-row"><button class="button button-danger" type="submit" disabled={deleting || deleteConfirm !== 'DELETE' || (passwordSet && !deletePassword)}>{deleting ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={() => { deleteOpen = false; deletePassword = ''; deleteConfirm = '' }}>Cancel</button></div>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                <label>Type DELETE<input type="text" autocomplete="off" bind:value={draft} /></label>
+                {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                <div class="button-row"><button class="button button-danger" type="submit" disabled={draft !== 'DELETE' || (passwordSet && !password)}>{busy === 'delete' ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
               </form>
             {/if}
           </div>
@@ -878,222 +811,200 @@
     {:else if tab === 'security'}
       <section class="group" aria-labelledby="signin-title">
         <h2 class="section-title" id="signin-title">Sign-in</h2>
-        {#if passwordError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{passwordError}</p>{/if}
         <div class="rows">
-          {#if account.username}
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title">Username</h3><p class="row-meta">{account.username}</p></div>
-          </div>
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="recovery-email-title">Recovery email</h3>
-              {#if account.email || canSendEmail}<p class="row-meta">{account.email ?? 'None'}</p>{/if}
-              {#if canSendEmail === false}<p class="row-meta" role="status">Email recovery is unavailable. Keep your recovery code.</p>{/if}
-            </div>
-            <div class="row-actions">
-              {#if canSendEmail}
-                <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryEmailForm === 'set'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'set' ? '' : 'set'; recoveryEmailError = '' }}>{account.email ? 'Change' : 'Add'}</button>
-              {/if}
-              {#if account.email}<button class="button button-danger-text button-sm" type="button" aria-expanded={recoveryEmailForm === 'remove'} aria-controls="recovery-email-form" on:click={() => { recoveryEmailForm = recoveryEmailForm === 'remove' ? '' : 'remove'; recoveryEmailError = '' }}>Remove</button>{/if}
-            </div>
-            {#if recoveryEmailForm}
-              <form id="recovery-email-form" class="account-form row-form" aria-labelledby="recovery-email-title" on:submit|preventDefault={recoveryEmailForm === 'set' ? sendRecoveryEmailCode : dropRecoveryEmail}>
-                {#if recoveryEmailForm === 'set'}<label>Recovery email<input type="email" autocomplete="email" bind:value={recoveryEmailDraft} required maxlength="254" disabled={recoveryEmailBusy} /></label>{/if}
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={recoveryEmailPassword} required disabled={recoveryEmailBusy} /></label>{/if}
-                {#if recoveryEmailError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{recoveryEmailError}</p>{/if}
-                <div class="button-row">
-                  {#if recoveryEmailForm === 'set'}<button class="button button-secondary" type="submit" disabled={recoveryEmailBusy}>{recoveryEmailBusy ? 'Sending…' : 'Send code'}</button>
-                  {:else}<button class="button button-danger" type="submit" disabled={recoveryEmailBusy}>{recoveryEmailBusy ? 'Removing…' : 'Remove recovery email'}</button>{/if}
-                </div>
-              </form>
-            {/if}
-            {#if recoveryEmailPending}
-              <div class="row-form"><ContactCodeForm email={recoveryEmailPending} onConfirmed={recoveryEmailConfirmed} skipLabel="Cancel" onSkip={() => (recoveryEmailPending = '')} /></div>
-            {/if}
-          </div>
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="recovery-code-title">Recovery code</h3><p class="row-meta">{recoveryCodeSet ? 'Saved. A new code ends the old one.' : 'Not set.'}</p></div>
-            <button class="button button-secondary button-sm" type="button" aria-expanded={recoveryCodeFormOpen} aria-controls="recovery-code-form" on:click={() => { recoveryCodeFormOpen = !recoveryCodeFormOpen; recoveryCodeError = '' }}>New code</button>
-            {#if recoveryCodeFormOpen}
-              <form id="recovery-code-form" class="account-form row-form" aria-labelledby="recovery-code-title" on:submit|preventDefault={makeRecoveryCode}>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={recoveryCodePassword} required disabled={recoveryCodeBusy} /></label>{/if}
-                {#if recoveryCodeError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{recoveryCodeError}</p>{/if}
-                <div class="button-row"><button class="button button-secondary" type="submit" disabled={recoveryCodeBusy}>{recoveryCodeBusy ? 'Making…' : 'Make a new code'}</button></div>
-              </form>
-            {/if}
-          </div>
-          {:else}
-          <div class="settings-row">
-            <div class="row-text"><h3 class="row-title" id="email-title">Email address</h3><p class="row-meta">{account.email}</p></div>
-            <button class="button button-secondary button-sm" type="button" aria-expanded={emailFormOpen} aria-controls="email-form" on:click={() => (emailFormOpen = !emailFormOpen)}>Change email</button>
-            {#if emailFormOpen}
-              <form id="email-form" class="account-form row-form" aria-labelledby="email-title" on:submit|preventDefault={startEmailChange}>
-                <label>New email<input type="email" autocomplete="email" bind:value={newEmail} required maxlength="254" /></label>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>{/if}
-                <div class="button-row"><button class="button button-secondary" type="submit" disabled={securityBusy}>Send confirmation to new email</button></div>
-              </form>
-            {/if}
-          </div>
-          {/if}
           {#if passwordSet}
-            <div class="settings-row">
-              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers.</p></div>
-              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordFormOpen} aria-controls="password-form" on:click={() => (passwordFormOpen = !passwordFormOpen)}>Change password</button>
-              {#if passwordFormOpen}
+            <div class="settings-row" {@attach grow}>
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Changing it signs out other browsers and disconnects your devices.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'password'} aria-controls="password-form" aria-label="Change password" on:click={() => toggleForm('password')}>Change</button>
+              {#if form === 'password'}
                 <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
-                  <label>Current password<input type="password" autocomplete="current-password" bind:value={currentPassword} required /></label>
+                  <label>Current password<input type="password" autocomplete="current-password" bind:value={password} required /></label>
                   <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
                   <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
-                  <div class="button-row"><button class="button" type="submit" disabled={passwordSaving}>{passwordSaving ? 'Saving…' : 'Update password and revoke other sessions'}</button></div>
+                  {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                  <div class="button-row"><button class="button" type="submit">{busy === 'password' ? 'Saving…' : 'Save password'}</button></div>
                 </form>
               {/if}
             </div>
           {:else}
-            <div class="settings-row">
+            <div class="settings-row" {@attach grow}>
               <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Not set. Add one to sign in without a passkey.</p></div>
-              <button class="button button-secondary button-sm" type="button" aria-expanded={passwordSetupOpen} aria-controls="password-setup" on:click={() => (passwordSetupOpen = !passwordSetupOpen)}>Set a password</button>
-              {#if passwordSetupOpen}
-                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={() => { passwordSet = true; credentialSetupRequired = false; passwordSetupOpen = false; notice = 'Password set.' }} /></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'set-password'} aria-controls="password-setup" on:click={() => toggleForm('set-password')}>Set a password</button>
+              {#if form === 'set-password'}
+                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={() => { passwordSet = true; credentialSetupRequired = false; closeForm(); notice = 'Password set.' }} /></div>
               {/if}
             </div>
+          {/if}
+          {#if account.username}
+          <div class="settings-row" {@attach grow}>
+            <div class="row-text"><h3 class="row-title" id="recovery-code-title">Recovery code</h3>{#if recoveryCodeSet || accessLoaded}<p class="row-meta">{recoveryCodeSet ? 'Set' : 'Not set'}</p>{/if}</div>
+            <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'recovery-code'} aria-controls="recovery-code-form" on:click={() => toggleForm('recovery-code')}>New code</button>
+            {#if form === 'recovery-code'}
+              <form id="recovery-code-form" class="account-form row-form" aria-labelledby="recovery-code-title" on:submit|preventDefault={makeRecoveryCode}>
+                <p class="field-hint">Any earlier code stops working.</p>
+                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                <div class="button-row"><button class="button button-secondary" type="submit">{busy === 'recovery-code' ? 'Making…' : 'Make a new code'}</button></div>
+              </form>
+            {/if}
+          </div>
           {/if}
         </div>
       </section>
       {#if canUsePasskey}
         <section class="group" aria-labelledby="passkeys-title">
-          <h2 class="section-title" id="passkeys-title">Passkeys</h2>
+          <div class="group-head"><h2 class="section-title" id="passkeys-title">Passkeys</h2>{#if form !== 'passkey'}<button class="button button-secondary button-sm" type="button" on:click={openPasskeyForm}>Add passkey</button>{/if}</div>
           {#if passkeyError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{passkeyError}</p>{/if}
           <ul class="rows">
               {#each passkeys as passkey (passkey.id)}
-                <li class="list-row" class:confirming={passkeyConfirmId === passkey.id}>
-                  {#if passkeyConfirmId === passkey.id}
+                <li class="list-row" class:confirming={form === 'remove-passkey' && formId === passkey.id} transition:fold {@attach grow}>
+                  {#if form === 'remove-passkey' && formId === passkey.id}
                     <div class="row-text"><p class="row-title">Remove the passkey "{passkey.name}"?</p> <p class="row-meta">It can no longer sign in to this account.</p></div>
-                    <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} bind:this={passkeyPasswordInput} disabled={securityBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)} disabled={securityBusy}>{removingPasskeyId === passkey.id ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={keepPasskey} disabled={securityBusy}>Cancel</button></div>
-                    {#if passkeyRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{passkeyRowError}</p>{/if}
+                    <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)}>{busy === 'remove-passkey' ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                    {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                   {:else}
-                    <div class="row-text"><p class="row-name"><strong>{passkey.name}</strong></p><p class="row-meta row-facts">added {formatDate(passkey.createdAt)}</p></div>
-                    <div class="row-actions"><button class="button button-danger-text" type="button" on:click={() => askRemovePasskey(passkey.id)} disabled={securityBusy}>Remove</button></div>
+                    <div class="row-text"><p class="row-name"><strong>{passkey.name}</strong></p><p class="row-meta">Added {when(passkey.createdAt)}</p></div>
+                    <div class="row-actions"><button class="button button-danger-text" type="button" on:click={() => openForm('remove-passkey', passkey.id)}>Remove</button></div>
                   {/if}
                 </li>
               {/each}
-            {#if passkeysLoaded && passkeys.length === 0}<li class="list-row"><p class="row-meta">No passkeys yet.</p></li>{/if}
-            <li class="settings-row">
-              <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
-                <label>Name<input type="text" bind:value={newPasskeyName} maxlength="64" placeholder="This laptop" /></label>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={securityPassword} required /></label>{/if}
-                <button class="button button-secondary" type="submit" disabled={securityBusy}>Add passkey</button>
-              </form>
-            </li>
+            {#if passkeysLoaded && passkeys.length === 0 && form !== 'passkey'}<li class="list-row"><p class="row-meta">No passkeys yet.</p></li>{/if}
+            {#if form === 'passkey'}
+              <li class="settings-row" transition:fold {@attach grow}>
+                <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
+                  <label>Name<input type="text" bind:value={draft} bind:this={passkeyNameInput} maxlength="64" placeholder="This laptop" /></label>
+                  {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                  <button class="button" type="submit">Add passkey</button>
+                  <button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button>
+                  {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                </form>
+              </li>
+            {/if}
           </ul>
         </section>
       {/if}
-    {:else if tab === 'sessions'}
       <section class="group" aria-labelledby="sessions-title">
-        <div class="group-head"><div><h2 class="section-title" id="sessions-title">Browsers</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Checking…' : 'Refresh'}</button></div>
-        {#if sessionError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{sessionError}</p>{/if}
+        <h2 class="section-title" id="sessions-title" tabindex="-1" bind:this={sessionsHeading}>Signed-in browsers</h2>
+        {#if sessionError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{sessionError}{#if !sessionsLoaded}<button class="button button-text button-sm" type="button" on:click={loadSessions}>Try again</button>{/if}</p>{/if}
         {#if sessions.length > 0}
           <ul class="rows">
             {#each sessions as session (session.id)}
-              <li class="list-row" class:confirming={sessionConfirmId === session.id}>
-                {#if sessionConfirmId === session.id}
-                  <div class="row-text"><p class="row-title">{session.current ? 'Revoke this session?' : `Revoke ${session.label || 'this browser session'}?`}</p> <p class="row-meta">{session.current ? 'This browser is signed out.' : 'That browser is signed out.'}</p></div>
-                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={sessionsPasswordInput} disabled={sessionsBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeSession(session)} disabled={sessionsBusy}>{revokingSession === session.id ? 'Revoking…' : 'Revoke session'}</button><button class="button button-secondary" type="button" on:click={keepSession} disabled={sessionsBusy}>Cancel</button></div>
-                  {#if sessionRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{sessionRowError}</p>{/if}
+              {@const used = `last used ${when(session.lastSeenAt, { withTime: true })}`}
+              <li class="list-row" class:confirming={form === 'session' && formId === session.id} transition:fold {@attach grow}>
+                {#if form === 'session' && formId === session.id}
+                  <div class="row-text"><p class="row-title">{session.current ? 'Sign out this browser?' : `Sign out ${session.label || 'this browser'}?`}</p>{#if !session.current}<p class="row-meta">{sentenceCase(used)}</p>{/if}</div>
+                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeSession(session)}>{busy === 'session' ? 'Signing out…' : 'Sign out'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 {:else}
-                  <div class="row-text"><p class="row-name"><strong>{session.label || 'Browser session'}</strong>{#if session.current}<span class="tag">This browser</span>{/if}</p><p class="row-meta row-facts"><span>last used {formatDate(session.lastSeenAt)}</span><span>expires {formatDate(session.expiresAt)}</span></p></div>
-                  <div class="row-actions"><button class="button button-danger-text" type="button" on:click={() => askRevokeSession(session)} disabled={sessionsBusy}>Revoke</button></div>
+                  <DeviceIcon kind={browserKind(session.label)} />
+                  <div class="row-text"><p class="row-name"><strong>{session.label || 'Browser'}</strong>{#if session.current}<span class="tag">This browser</span>{/if}</p><p class="row-meta">{session.current ? `Signed in ${when(session.createdAt)}` : sentenceCase(used)}</p></div>
+                  <div class="row-actions"><button class="button button-danger-text" type="button" aria-label={session.current ? 'Sign out this browser' : `Sign out ${session.label || 'browser'}, ${used}`} on:click={() => openForm('session', session.id)}>Sign out</button></div>
                 {/if}
               </li>
             {/each}
+            {#if sessions.length > 1}
+              <li class="list-row" class:confirming={form === 'all-sessions'} transition:fold {@attach grow}>
+                {#if form === 'all-sessions'}
+                  <div class="row-text"><p class="row-title" id="revoke-all-title">Sign out everywhere?</p> <p class="row-meta">This browser too, and your devices are disconnected.</p></div>
+                  <div class="row-actions" role="group" aria-labelledby="revoke-all-title">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={removeAllSessions}>{busy === 'all-sessions' ? 'Signing out…' : 'Sign out everywhere'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                {:else}
+                  <button class="button button-danger-text button-flush" type="button" on:click={() => openForm('all-sessions')}>Sign out everywhere</button>
+                {/if}
+              </li>
+            {/if}
           </ul>
-        {:else if sessionsLoaded}<p class="rows-empty">No active website sessions.</p>{/if}
-        {#if sessions.length > 1}
-          {#if revokeAllConfirm}
-            <div class="list-row confirming" role="group" aria-labelledby="revoke-all-title">
-              <div class="row-text"><p class="row-title" id="revoke-all-title">Revoke every session?</p> <p class="row-meta">Every browser is signed out, this one included.</p></div>
-              <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={sessionsPassword} bind:this={revokeAllPasswordInput} disabled={sessionsBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={removeAllSessions} disabled={sessionsBusy}>{sessionsLoading ? 'Revoking…' : 'Revoke every session'}</button><button class="button button-secondary" type="button" on:click={keepAllSessions} disabled={sessionsBusy}>Cancel</button></div>
-              {#if revokeAllError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{revokeAllError}</p>{/if}
-            </div>
-          {:else}
-            <button class="button button-danger-text button-flush" type="button" on:click={askRevokeAllSessions} disabled={sessionsBusy}>Revoke every session</button>
-          {/if}
         {/if}
+      </section>
+      <section class="group" aria-labelledby="activity-title">
+        <h2 class="section-title" id="activity-title">Recent activity</h2>
+        {#if activityError}<Notice kind="danger" title={activityError} role="alert"><button slot="action" class="button button-secondary button-sm" type="button" on:click={loadActivity} disabled={activityLoading}>Try again</button></Notice>{/if}
+        {#if activity.length > 0}
+          <ul class="rows">
+            {#each allActivity ? activity : activity.slice(0, 5) as event (event.id)}
+              {@const described = describeActivity(event)}
+              <li class="list-row activity-row" transition:fold><div class="row-text"><p class="row-name"><strong>{described.title}</strong></p>{#if described.detail}<p class="row-meta">{described.detail}</p>{/if}</div><time class="row-time" datetime={event.createdAt}>{sentenceCase(when(event.createdAt, { withTime: true }))}</time></li>
+            {/each}
+            {#if activity.length > 5}<li class="list-row"><button class="button button-text button-flush" type="button" on:click={() => { allActivity = !allActivity }}>{allActivity ? 'Show less' : 'Show all'}</button></li>{/if}
+          </ul>
+        {:else if activityLoaded}<p class="rows-empty">Nothing yet.</p>{/if}
       </section>
 
     {:else if tab === 'devices'}
-      {#if deviceError && !renameDraftId}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deviceError}</p>{/if}
-      <section class="group" aria-labelledby="connect-title">
-        <h2 class="section-title" id="connect-title">Connect a desktop</h2>
-        {#if !desktopLinkReady}
-          <Notice title={desktopLinkBlocker} body={account.ready ? '' : verificationEmailSentence(account.email ?? '', verificationEmail)} role="status">
-            <svelte:fragment slot="action">{#if !account.ready}<button class="button button-secondary button-sm" type="button" on:click={resendVerification} disabled={working}>{working ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
-          </Notice>
-        {:else if link?.state === 'pending' && link.code && linkSeconds > 0}
-          <div class="code-card">
-            <div class="code-card-head">
-              <div><p class="code-card-title">Desktop code</p><p class="code-card-hint">In the desktop app, open Settings, then Account, and enter this code.</p></div>
-              <p class="code-time" aria-label={`${linkSeconds} seconds remaining`}><span class="code-time-value">{linkCountdown}</span><span class="code-time-label">left</span></p>
+      {#if deviceError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deviceError}{#if !devicesLoaded}<button class="button button-text button-sm" type="button" on:click={loadDevicesAndLink} disabled={devicesLoading}>Try again</button>{/if}</p>{/if}
+      {#if connectShown}
+        <section class="group" aria-labelledby="connect-title" transition:fold {@attach grow}>
+          <h2 class="section-title" id="connect-title">Connect a device</h2>
+          {#if !desktopLinkReady}
+            <Notice title={desktopLinkBlocker} body={account.ready ? '' : verificationEmailSentence(account.email ?? '', verificationEmail)} role="status">
+              <svelte:fragment slot="action">{#if !account.ready}<button class="button button-secondary button-sm" type="button" on:click={resendVerification}>{busy === 'verification' ? 'Sending…' : 'Send verification email'}</button>{/if}</svelte:fragment>
+            </Notice>
+          {:else if codeShown}
+            <div class="code-card">
+              <div class="code-card-head">
+                <p class="code-card-hint">On a computer, open Settings in Sesame, then Account. On a phone, open Settings, then Sync. The code works once.</p>
+                <p class="code-time" aria-label={`${linkSeconds} seconds remaining`}><span class="code-time-value">{linkCountdown}</span><span class="code-time-label">left</span></p>
+              </div>
+              <svg class="code-time-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="code-time-track" width="100" height="3" /><rect class="code-time-fill" width={linkFraction * 100} height="3" /></svg>
+              <code class="code-groups"><span class="visually-hidden">{link?.code}</span><span class="code-group-row" aria-hidden="true">{#if desktopCode.prefix}<span class="code-prefix">{desktopCode.prefix}</span>{/if}{#each desktopCode.groups as group, index (index)}<span class="code-group">{group}</span>{/each}</span></code>
+              <div class="code-card-foot">
+                <button class="button button-secondary button-sm" type="button" on:click={copyDesktopCode}>{#if copied}<span class="tick"><Icon name="check" size={14} /></span>Copied{:else}<Icon name="copy" size={14} />Copy code{/if}</button>
+              </div>
+              <div class="code-card-manage">
+                {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={connectPassword} /></label>{/if}
+                <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={passwordSet && !connectPassword}>New code</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={passwordSet && !connectPassword}>Cancel code</button></div>
+              </div>
             </div>
-            <svg class="code-time-bar" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="code-time-track" width="100" height="3" /><rect class="code-time-fill" width={linkFraction * 100} height="3" /></svg>
-            <code class="code-groups"><span class="visually-hidden">{link.code}</span><span class="code-group-row" aria-hidden="true">{#if desktopCode.prefix}<span class="code-prefix">{desktopCode.prefix}</span>{/if}{#each desktopCode.groups as group, index (index)}<span class="code-group">{group}</span>{/each}</span></code>
-            <div class="code-card-foot">
-              <p class="inline-notice inline-info"><Icon name="info" size={15} />Works once, for one desktop.</p>
-              <button class="button button-secondary button-sm" type="button" on:click={copyDesktopCode}><Icon name="copy" size={14} />{copied ? 'Copied' : 'Copy code'}</button>
+          {:else}
+            <p class="group-note">Get a code here and enter it in Sesame on that device. Your vault is not uploaded. <a href={`${siteOrigin}/releases`}>Download Sesame</a></p>
+            <div class="password-action">
+              {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={connectPassword} bind:this={connectPasswordInput} /></label>{/if}
+              <button class="button" type="button" on:click={makeDesktopLink} disabled={passwordSet && !connectPassword}>{busy === 'code' ? 'Creating…' : link?.state === 'expired' ? 'Get a new code' : 'Get a code'}</button>
+              {#if devices.length > 0}<button class="button button-secondary" type="button" on:click={closeConnect}>Cancel</button>{/if}
             </div>
-            <div class="code-card-manage">
-              {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-              <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Regenerate</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Cancel</button></div>
-            </div>
-          </div>
-        {:else if link?.state === 'connected'}
-          <Notice kind="ok" title="Desktop connected" role="status" />
-          <div class="password-action">
-            {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-            <button class="button button-secondary" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>Connect another desktop</button>
-          </div>
-        {:else}
-          <p class="group-note"><a href={`${siteOrigin}/releases`}>Download Sesame</a> and open Settings, then Account. Enter the code there to link the app without uploading your vault.</p>
-          <div class="password-action">
-            {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}
-            <button class="button" type="button" on:click={makeDesktopLink} disabled={deviceRowBusy || passwordSet && !devicesPassword}>{linking ? 'Creating…' : link?.state === 'expired' ? 'Create a new code' : 'Create desktop code'}</button>
-          </div>
-        {/if}
-      </section>
-      <section class="group" aria-labelledby="desktops-title">
-        <div class="group-head"><div><h2 class="section-title" id="desktops-title">Connected desktops</h2></div><button class="button button-secondary button-sm" type="button" on:click={refreshDevices} disabled={devicesLoading}>{devicesLoading ? 'Checking…' : 'Refresh'}</button></div>
-        {#if devices.length > 0}
+          {/if}
+        </section>
+      {/if}
+      {#if devices.length > 0}
+        <section class="group" aria-labelledby="devices-title" transition:fold>
+          <div class="group-head"><h2 class="section-title" id="devices-title">Connected</h2>{#if !connectShown}<button class="button button-secondary button-sm" type="button" on:click={openConnect}>Connect a device</button>{/if}</div>
           <ul class="rows">
             {#each devices as device (device.deviceId)}
-              <li class="list-row" class:confirming={deviceConfirmId === device.deviceId}>
-                {#if deviceConfirmId === device.deviceId}
-                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this Sesame desktop'}?</p> <p class="row-meta">{removeDesktopNote}</p></div>
-                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={devicesPasswordInput} disabled={deviceRowBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeDevice(device)} disabled={deviceRowBusy}>{revokingDeviceId === device.deviceId ? 'Removing…' : 'Remove desktop'}</button><button class="button button-secondary" type="button" on:click={keepDevice} disabled={deviceRowBusy}>Cancel</button></div>
-                  {#if deviceRowError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{deviceRowError}</p>{/if}
+              {@const update = newerVersion(device, capabilityConfig?.latestDesktopVersion)}
+              <li class="list-row" class:confirming={form === 'remove-device' && formId === device.deviceId} class:renaming={form === 'rename' && formId === device.deviceId} transition:fold {@attach grow}>
+                {#if form === 'remove-device' && formId === device.deviceId}
+                  <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this device'}?</p> <p class="row-meta">{removeDeviceNote}</p></div>
+                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeDevice(device)}>{busy === 'remove-device' ? 'Removing…' : 'Remove device'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 {:else}
+                  <DeviceIcon kind={kindOfDevice(device)} />
                   <div class="row-text">
-                    {#if renameDraftId === device.deviceId}<label class="row-rename-label" for="device-rename-{device.deviceId}">Desktop name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={renameDraftValue} maxlength="64" disabled={deviceRowBusy} />{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} disabled={deviceRowBusy} /></label>{/if}{#if deviceError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{deviceError}</p>{/if}{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame desktop'}</strong></p>{/if}
-                    <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}</span>{/if}{#if device.appVersion}<span class="version">{device.appVersion}</span>{/if}<span>connected {formatDate(device.connectedAt)}</span><span>authorization expires {formatDate(device.expiresAt)}</span></p>
+                    {#if form === 'rename' && formId === device.deviceId}<div class="row-fields"><label class="row-rename-label" for="device-rename-{device.deviceId}">Device name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={draft} maxlength="64" />{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} /></label>{/if}{#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}</div>{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame'}</strong></p>
+                    <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}{#if device.appVersion}&nbsp;<span class="version">{device.appVersion}</span>{/if}</span><span>Last active {when(device.lastSeenAt)}</span>{:else}<span>Connected {when(device.connectedAt)}</span>{/if}{#if update}<a class="row-link" href={`${siteOrigin}/releases`}>Update to {update}</a>{/if}</p>
+                    {#if endsSoon(device, now)}<p class="row-meta row-warn">Open Sesame on it before {when(device.expiresAt)} to keep it connected.</p>{/if}{/if}
                   </div>
-                  <div class="row-actions">{#if renameDraftId === device.deviceId}<button class="button button-text" type="button" on:click={() => renameDevice(device)} disabled={deviceRowBusy}>{renamingDeviceId === device.deviceId ? 'Saving…' : 'Save name'}</button><button class="button button-text" type="button" on:click={cancelRename} disabled={deviceRowBusy}>Cancel</button>{:else}<button class="button button-text" type="button" on:click={() => startRename(device)} disabled={deviceRowBusy}>Rename</button><button class="button button-danger-text" type="button" on:click={() => askRemoveDevice(device)} disabled={deviceRowBusy}>Remove</button>{/if}</div>
+                  <div class="row-actions">{#if form === 'rename' && formId === device.deviceId}<button class="button button-text" type="button" on:click={() => renameDevice(device)}>{busy === 'rename' ? 'Saving…' : 'Save name'}</button><button class="button button-text" type="button" on:click={closeForm}>Cancel</button>{:else}<button class="button button-text" type="button" aria-label={`Rename ${device.deviceName || 'this device'}`} on:click={() => openForm('rename', device.deviceId, device.deviceName)}>Rename</button><button class="button button-danger-text" type="button" aria-label={`Remove ${device.deviceName || 'this device'}`} on:click={() => openForm('remove-device', device.deviceId)}>Remove</button>{/if}</div>
                 {/if}
               </li>
             {/each}
           </ul>
-        {:else if devicesLoaded}
-          <p class="rows-empty">No desktops yet.</p>
-        {/if}
-      </section>
-      {#if syncVault?.available && syncVault.hasVault}
-        <section class="group" aria-labelledby="sync-vault-title">
-          <h2 class="section-title" id="sync-vault-title">Synced vault</h2>
+        </section>
+      {:else if !devicesLoaded && !deviceError}
+        <div class="page-loading" role="status" transition:fold><span class="session-spinner" aria-hidden="true"></span><p>Loading your devices</p></div>
+      {/if}
+      {#if form === 'vault' || (syncVault?.available && syncVault.hasVault)}
+        <section class="group" aria-labelledby="sync-vault-title" transition:fold>
+          <h2 class="visually-hidden" id="sync-vault-title">Synced vault</h2>
           <div class="rows">
-            <div class="list-row" class:confirming={syncVaultConfirm} role="group" aria-labelledby="sync-vault-row-title">
-              {#if syncVaultConfirm}
+            <div class="list-row" class:confirming={form === 'vault'} {@attach grow} role="group" aria-labelledby="sync-vault-row-title">
+              {#if form === 'vault'}
                 <div class="row-text"><p class="row-title" id="sync-vault-row-title">Delete the synced vault?</p> <p class="row-meta">The vault on each device stays.</p></div>
-                <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={devicesPassword} bind:this={syncVaultPasswordInput} disabled={deviceRowBusy} /></label>{/if}<button class="button button-danger" type="button" on:click={removeSyncVault} disabled={deviceRowBusy}>{syncVaultDeleting ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={keepSyncVault} disabled={deviceRowBusy}>Cancel</button></div>
-                {#if syncVaultError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{syncVaultError}</p>{/if}
-              {:else}
-                <div class="row-text"><p class="row-name" id="sync-vault-row-title"><strong>Encrypted copy kept by Sesame</strong></p><p class="row-meta row-facts"><span>{plural(syncVault.approvedDevices, 'approved device')}</span><span>changed {formatDate(syncVault.updatedAt)}</span></p></div>
-                <div class="row-actions"><button class="button button-danger-text" type="button" on:click={askDeleteSyncVault} disabled={deviceRowBusy}>Delete synced vault</button></div>
+                <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={removeSyncVault}>{busy === 'vault' ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+              {:else if syncVault}
+                <DeviceIcon kind="vault" />
+                <div class="row-text"><p class="row-name" id="sync-vault-row-title"><strong>Synced vault</strong></p><p class="row-meta row-facts"><span>Encrypted copy for {plural(syncVault.approvedDevices, 'device')}</span>{#if syncVault.updatedAt}<span>Changed {when(syncVault.updatedAt)}</span>{/if}</p></div>
+                <div class="row-actions"><button class="button button-danger-text" type="button" aria-label="Delete synced vault" on:click={() => openForm('vault')}>Delete</button></div>
               {/if}
             </div>
           </div>
@@ -1101,59 +1012,6 @@
         </section>
       {/if}
 
-    {:else if tab === 'notifications'}
-      <section class="group" aria-labelledby="notices-title">
-        <div class="group-head"><div><h2 class="section-title" id="notices-title">Notices</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadNotices} disabled={noticesLoading}>{noticesLoading ? 'Checking…' : 'Refresh'}</button></div>
-        {#if noticesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{noticesError}</p>{/if}
-        {#if notices.length > 0}
-          <ul class="rows notice-list">
-            {#each notices as item (item.id)}
-              <li class="list-row">
-                <details class="notice-item">
-                  <summary><span class="row-title">{item.subject}</span><span class="row-meta">{formatDate(item.createdAt)}</span></summary>
-                  <p class="notice-item-body">{item.body}</p>
-                </details>
-              </li>
-            {/each}
-          </ul>
-        {:else if noticesLoaded}
-          <p class="group-note">No notices yet.</p>
-        {/if}
-      </section>
-      <section class="group" aria-labelledby="notifications-title">
-        <h2 class="section-title" id="notifications-title">Email</h2>
-        {#if notificationPreferencesError}<p class="inline-notice inline-danger group-alert" role="alert"><Icon name="error" size={15} />{notificationPreferencesError}</p>{/if}
-        <div class="check-rows" role="group" aria-label="Optional email notifications">
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.betaReleases} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>New beta releases</span></label>
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.supportReplies} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Support replies</span></label>
-          <label class="check-row"><input class="check-input" type="checkbox" bind:checked={notificationPreferences.productAnnouncements} disabled={!notificationPreferencesLoaded} /><span class="check-box" aria-hidden="true"><Icon name="check" size={12} /></span><span>Product announcements</span></label>
-        </div>
-        {#if account.username && !(account.email && account.emailVerified)}
-          <p class="field-hint">These go to your recovery email. <a href="/account/security">Add one in Security</a>.</p>
-        {:else}
-          <p class="field-hint">Sign-in and security emails are always sent.</p>
-        {/if}
-        {#if supportReplyNoticeVisible}
-          <Notice title="Support reply emails are on." role="status">
-            <button slot="action" class="button button-secondary button-sm" type="button" on:click={dismissSupportReplyNotice}>Got it</button>
-          </Notice>
-        {/if}
-        <div class="button-row"><button class="button button-sm" type="button" on:click={saveNotificationPreferences} disabled={notificationPreferencesSaving || !notificationPreferencesLoaded}>{notificationPreferencesSaving ? 'Saving…' : 'Save preferences'}</button></div>
-      </section>
-
-    {:else if tab === 'activity'}
-      <section class="group" aria-labelledby="activity-title">
-        <div class="group-head"><div><h2 class="section-title" id="activity-title">Security events</h2></div><button class="button button-secondary button-sm" type="button" on:click={loadActivity} disabled={activityLoading}>{activityLoading ? 'Checking…' : 'Refresh'}</button></div>
-        {#if activityError}<Notice kind="danger" title={activityError} role="alert" />{/if}
-        {#if activity.length > 0}
-          <ul class="rows">
-            {#each activity as event (event.id)}
-              {@const described = describeActivity(event)}
-              <li class="list-row activity-row"><div class="row-text"><p class="row-name"><strong>{described.title}</strong></p>{#if described.detail}<p class="row-meta">{described.detail}</p>{/if}</div><time class="row-time" datetime={event.createdAt}>{formatDate(event.createdAt)}</time></li>
-            {/each}
-          </ul>
-        {:else if activityLoaded}<p class="rows-empty">No security events yet.</p>{/if}
-      </section>
     {/if}
   {:else if authState.state === 'loading'}
     <div class="page-loading" role="status"><span class="session-spinner" aria-hidden="true"></span><p>Loading your account</p></div>
@@ -1165,3 +1023,5 @@
     <section class="group"><h2 class="section-title">You are signed out</h2><div class="button-row"><a class="button" href="/login">Sign in</a></div></section>
   {/if}
 </div>
+</fieldset>
+<Toast bind:notice bind:error />

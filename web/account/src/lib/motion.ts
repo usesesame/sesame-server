@@ -1,3 +1,8 @@
+import { quintOut } from 'svelte/easing'
+import type { TransitionConfig } from 'svelte/transition'
+
+const glide = 'cubic-bezier(.22, 1, .36, 1)'
+
 /**
  * Scroll motion for the public site.
  *
@@ -102,4 +107,54 @@ export function watchScroll(onChange: (scrolled: boolean) => void) {
   measure()
   window.addEventListener('scroll', onScroll, { passive: true })
   return () => window.removeEventListener('scroll', onScroll)
+}
+
+export function arrive(key: unknown) {
+  return (container: HTMLElement) => {
+    void key
+    const page = container.querySelector('.page') ?? container.firstElementChild
+    if (!page?.animate || prefersReducedMotion()) return
+    const motion = page.animate(
+      [{ opacity: 0.3, transform: 'translateY(1.5rem)' }, { opacity: 1, offset: 0.2 }, { opacity: 1, transform: 'none' }],
+      { duration: 540, easing: glide },
+    )
+    return () => motion.cancel()
+  }
+}
+
+export function grow(row: HTMLElement) {
+  if (typeof ResizeObserver === 'undefined') return
+  let { width, height } = row.getBoundingClientRect()
+  const watch = new ResizeObserver(() => {
+    const before = { width, height }
+    ;({ width, height } = row.getBoundingClientRect())
+    const settled = Math.abs(height - before.height) < 3 || width !== before.width
+    if (settled || prefersReducedMotion() || row.getAnimations().length > 0) return
+    const held = { overflowY: 'clip', alignContent: 'start' }
+    row.animate([{ ...held, height: `${before.height}px` }, { ...held, height: `${height}px` }], { duration: 360, easing: glide })
+  })
+  watch.observe(row)
+  return () => watch.disconnect()
+}
+
+export function fold(node: HTMLElement): TransitionConfig {
+  if (!node.animate || prefersReducedMotion()) return { duration: 0 }
+  const { paddingTop, paddingBottom } = getComputedStyle(node)
+  const gap = parseFloat(getComputedStyle(node.parentElement ?? node).rowGap) || 0
+  const [height, top, bottom] = [node.offsetHeight, parseFloat(paddingTop), parseFloat(paddingBottom)]
+  return {
+    duration: 420,
+    easing: quintOut,
+    css: (t) => `overflow-y: clip; opacity: ${t}; height: ${t * height}px; padding-top: ${t * top}px; padding-bottom: ${t * bottom}px; margin-bottom: ${(t - 1) * gap}px`,
+  }
+}
+
+export function slip(node: HTMLElement, { duration, easing }: { duration: number; easing: (t: number) => number }): TransitionConfig {
+  if (!node.animate || prefersReducedMotion()) return { duration: 0 }
+  return { duration, easing, css: (t) => `transform: translateY(calc(${1 - t} * (100% + 2rem)))` }
+}
+
+export function rise(node: HTMLElement): TransitionConfig {
+  if (!node.animate || prefersReducedMotion()) return { duration: 0 }
+  return { duration: 540, easing: quintOut, css: (t) => `opacity: ${Math.min(1, 0.3 + t * 3)}; transform: translateY(${(1 - t) * 1.5}rem)` }
 }

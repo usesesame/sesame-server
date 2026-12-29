@@ -5,7 +5,7 @@ import { SUPPORT_CATEGORIES } from '../src/lib/support'
 
 const everyText = () => [
   ...HELP_ENTRIES.flatMap((entry) => [entry.title, entry.answer, entry.link?.label ?? '']),
-  ...Object.values(CATEGORY_GUIDANCE).flatMap((item) => [item.placeholder, ...item.include]),
+  ...Object.values(CATEGORY_GUIDANCE).map((item) => item.placeholder),
 ]
 
 test('every answer is complete, has its own id and keywords, and links to a real kind of address', () => {
@@ -38,9 +38,8 @@ test('the answer about an unlockable vault says never to send the secrets', () =
   expect(unlock?.answer).toMatch(/never send your master password or recovery kit/i)
 })
 
-test('every topic has guidance, and it says what to include and what to ask', () => {
+test('every topic asks its own question in the message box', () => {
   for (const option of SUPPORT_CATEGORIES) {
-    expect(CATEGORY_GUIDANCE[option.value].include.length, option.value).toBeGreaterThan(1)
     expect(CATEGORY_GUIDANCE[option.value].placeholder.endsWith('?') || CATEGORY_GUIDANCE[option.value].placeholder.endsWith('.'), option.value).toBe(true)
   }
 })
@@ -79,18 +78,16 @@ test('the Sync answer separates Sync you run yourself from Sesame Sync, which is
 
 test('desktop code help leads straight to Desktops for username accounts too', () => {
   const entry = HELP_ENTRIES.find((item) => item.id === 'desktop-link-code')
-  expect(entry?.link?.path).toBe('/account/desktops')
-  expect(entry?.answer).toContain('Settings, then Account')
+  expect(entry?.link?.path).toBe('/account/devices')
+  expect(entry?.answer).toContain('On a computer, open Settings in Sesame, then Account. On a phone, open Settings, then Sync.')
   expect(entry?.answer).not.toContain('verified email')
 })
 
 test('account and billing guidance asks about the issue without requesting personal identifiers', () => {
   expect(CATEGORY_GUIDANCE.account).toEqual({
-    include: ['What you need help with', 'Which page you were on', 'The exact message shown'],
     placeholder: 'How can we help with your account?',
   })
   expect(CATEGORY_GUIDANCE.billing).toEqual({
-    include: ['What you tried to buy or activate', 'What the plan page shows'],
     placeholder: 'What did you try to buy or activate?',
   })
 })

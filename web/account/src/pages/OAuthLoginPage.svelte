@@ -9,6 +9,7 @@
     type OIDCAuthRequest,
   } from '../lib/oidc'
   import Icon from '../lib/Icon.svelte'
+  import BrandMark from '../lib/BrandMark.svelte'
   import Notice from '../lib/Notice.svelte'
   import { accountLabel } from '../lib/usernames'
 
@@ -104,7 +105,7 @@
 
 <section class="auth-page">
   <div class="auth-column">
-    <img class="auth-mark" src="/favicon.svg" alt="" width="48" height="48" />
+    <BrandMark kind="auth-mark" />
 
     {#if !validId}
       <h1>Sign-in link expired</h1>
@@ -124,7 +125,6 @@
       </div>
     {:else if !account}
       <h1>Continue with Sesame</h1>
-      <p class="auth-lede">Sign in or create a Sesame account to finish signing in.</p>
       <div class="auth-form">
         <a class="button auth-submit" href={loginHref}>Sign in</a>
         <a class="button button-secondary" href={registerHref}>Create account</a>
@@ -133,7 +133,6 @@
       <h1>Verify your email first</h1>
       <p class="auth-lede">Signed in as {accountLabel(account)}.</p>
       <div class="auth-form">
-        <p>Verify your email address before signing in to Sesame apps.</p>
         {#if verificationSent}
           <Notice title="A fresh verification link is on its way to your email." role="status" />
         {/if}

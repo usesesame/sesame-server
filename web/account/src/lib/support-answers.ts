@@ -2,37 +2,29 @@ import type { SupportCategory } from './support'
 import type { HelpEntry } from './support-help'
 
 export interface CategoryGuidance {
-  include: string[]
   placeholder: string
 }
 
 export const CATEGORY_GUIDANCE: Record<SupportCategory, CategoryGuidance> = {
   general: {
-    include: ['What you were trying to do', 'What happened instead', 'Your Sesame version and system, Windows or Linux'],
     placeholder: 'What were you trying to do, and what happened instead?',
   },
   account: {
-    include: ['What you need help with', 'Which page you were on', 'The exact message shown'],
     placeholder: 'How can we help with your account?',
   },
   import: {
-    include: ['Which app you exported from', 'The file type, such as CSV or JSON, and not the file itself', 'The message Sesame showed'],
     placeholder: 'Which app did you export from, and what did Sesame say when you imported it?',
   },
   sync: {
-    include: ['Your Sesame version on each device', 'What the Sync panel says on each device', 'What you did just before it went wrong'],
     placeholder: 'Which devices are involved, and what does the Sync panel say on each?',
   },
   browser_helper: {
-    include: ['Your browser and its version', 'The status under Settings, Browser, then Browser autofill setup', 'Whether pairing, filling or saving failed'],
     placeholder: 'Which browser are you using? What happened when you tried to pair, fill or save?',
   },
   billing: {
-    include: ['What you tried to buy or activate', 'What the plan page shows'],
     placeholder: 'What did you try to buy or activate?',
   },
   bug: {
-    include: ['The steps to make it happen again', 'What you expected', 'Your Sesame version and system'],
     placeholder: 'What did you do, what did you expect, and what happened?',
   },
 }
@@ -58,9 +50,9 @@ export const HELP_ENTRIES: HelpEntry[] = [
     id: 'desktop-link-code',
     categories: ['account', 'general'],
     keywords: ['link code', 'desktop link', 'link my desktop', 'link desktop', 'connect desktop', 'code expired', 'code does not work'],
-    title: 'Linking a desktop with a code',
-    answer: 'Create a one-time code on the Desktops page. In the desktop app, open Settings, then Account, and enter the code before it expires. You need beta access to link a desktop.',
-    link: { label: 'Open Desktops', path: '/account/desktops' },
+    title: 'Connecting a device with a code',
+    answer: 'Get a one-time code on the Devices page. On a computer, open Settings in Sesame, then Account. On a phone, open Settings, then Sync. Enter the code before it expires. You need beta access for this.',
+    link: { label: 'Open Devices', path: '/account/devices' },
   },
   {
     id: 'unlock-vault',

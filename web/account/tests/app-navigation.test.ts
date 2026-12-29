@@ -51,7 +51,7 @@ test('hides the support count when it is zero', async () => {
   support.getSupportTickets.mockResolvedValue([])
   support.getSupportMetadata.mockResolvedValue({ receiptEmail: true })
   render(App, { initialPath: '/support' })
-  expect(await screen.findByRole('heading', { level: 2, name: 'Your requests' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { level: 2, name: 'New request' })).toBeTruthy()
   expect(screen.queryByLabelText(/unread support/)).toBeNull()
 })
 

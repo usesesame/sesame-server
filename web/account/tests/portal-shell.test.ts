@@ -9,7 +9,11 @@ const auth = vi.hoisted(() => ({
   listDesktopDevices: vi.fn(),
   getDesktopLink: vi.fn(),
   getAccountActivity: vi.fn(),
+  getSyncVault: vi.fn(),
+  listNotices: vi.fn(),
   signOut: vi.fn(),
+  reauthenticate: vi.fn(),
+  deleteAccount: vi.fn(),
 }))
 
 const capabilities = vi.hoisted(() => ({
@@ -23,6 +27,7 @@ vi.mock('../src/lib/passkey', () => ({ passkeysSupported: () => false, listPassk
 vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.invalid', apiBaseURL: 'https://api.test.invalid' }))
 
 import App from '../src/App.svelte'
+import * as support from '../src/lib/support'
 
 const account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 
@@ -42,11 +47,15 @@ beforeEach(() => {
   auth.listDesktopDevices.mockResolvedValue([])
   auth.getDesktopLink.mockResolvedValue({ state: 'none' })
   auth.getAccountActivity.mockResolvedValue([])
+  auth.getSyncVault.mockResolvedValue({ available: true, hasVault: false, approvedDevices: 0 })
+  auth.listNotices.mockResolvedValue([])
   capabilities.capabilities.mockResolvedValue({ schemaVersion: 1, minimumDesktopVersion: '0.1.0', latestDesktopVersion: '0.1.0', features: { desktopLinking: true }, serviceStatus: {}, expiresAt: '2099-01-01T00:00:00Z' })
 })
 
 afterEach(() => {
   cleanup()
+  sessionStorage.clear()
+  vi.restoreAllMocks()
   Object.values(auth).forEach((mock) => mock.mockReset())
   capabilities.capabilities.mockReset()
   vi.unstubAllGlobals()
@@ -73,10 +82,7 @@ test('the sidebar lists every account page and Support, with the unread count on
   expect(links.map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual([
     ['Overview', '/account'],
     ['Security', '/account/security'],
-    ['Sessions', '/account/sessions'],
-    ['Desktops', '/account/desktops'],
-    ['Notifications', '/account/notifications'],
-    ['Activity', '/account/activity'],
+    ['Devices', '/account/devices'],
     [expect.stringMatching(/^Support/), '/support'],
   ])
   expect(await sidebar().findByLabelText('2 unread support replies')).toBeTruthy()
@@ -88,10 +94,12 @@ test.each([
   ['/', 'Overview'],
   ['/account', 'Overview'],
   ['/account/security', 'Security'],
-  ['/account/sessions', 'Sessions'],
-  ['/account/desktops', 'Desktops'],
-  ['/account/activity', 'Activity'],
-  ['/account/activity/', 'Activity'],
+  ['/account/devices', 'Devices'],
+  ['/account/sessions', 'Security'],
+  ['/account/desktops', 'Devices'],
+  ['/account/activity', 'Security'],
+  ['/account/activity/', 'Security'],
+  ['/account/notifications', 'Overview'],
 ])('%s opens the %s page and marks it in the sidebar', async (path, name) => {
   openAt(path)
   expect(await screen.findByRole('heading', { level: 1, name })).toBeTruthy()
@@ -110,11 +118,11 @@ test('the old security link with a hash opens Security and moves to its own addr
 test('choosing a page in the sidebar changes the address, focuses the title, and the back button returns', async () => {
   openAt('/account')
   await screen.findByRole('heading', { level: 1, name: 'Overview' })
-  await fireEvent.click(sidebar().getByRole('link', { name: 'Sessions' }))
-  const title = await screen.findByRole('heading', { level: 1, name: 'Sessions' })
-  expect(window.location.pathname).toBe('/account/sessions')
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
+  const title = await screen.findByRole('heading', { level: 1, name: 'Security' })
+  expect(window.location.pathname).toBe('/account/security')
   await waitFor(() => expect(document.activeElement).toBe(title))
-  expect(sidebar().getByRole('link', { name: 'Sessions' }).getAttribute('aria-current')).toBe('page')
+  expect(sidebar().getByRole('link', { name: 'Security' }).getAttribute('aria-current')).toBe('page')
   expect(auth.listSessions).toHaveBeenCalledOnce()
 
   window.history.back()
@@ -155,9 +163,9 @@ test('choosing a link in the phone menu closes it, opens the page and returns fo
   openAt('/account')
   const menu = await screen.findByRole('button', { name: 'Menu' })
   await fireEvent.click(menu)
-  await fireEvent.click(sidebar().getByRole('link', { name: 'Desktops' }))
-  expect(await screen.findByRole('heading', { level: 1, name: 'Desktops' })).toBeTruthy()
-  expect(window.location.pathname).toBe('/account/desktops')
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Devices' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
+  expect(window.location.pathname).toBe('/account/devices')
   expect(menu.getAttribute('aria-expanded')).toBe('false')
   await waitFor(() => expect(document.activeElement).toBe(menu))
 })
@@ -199,12 +207,11 @@ test('the signed-in shell has a skip link to the main content and no marketing f
   expect(screen.queryByRole('tab')).toBeNull()
 })
 
-test('/account/notifications opens the email preferences with Notifications marked in the sidebar', async () => {
+test('the earlier Notifications address opens the email preferences on Overview', async () => {
   openAt('/account/notifications')
-  expect(await screen.findByRole('heading', { level: 1, name: 'Notifications' })).toBeTruthy()
-  expect(sidebar().getByRole('link', { name: 'Notifications' }).getAttribute('aria-current')).toBe('page')
   const group = await screen.findByRole('group', { name: 'Optional email notifications' })
   expect(within(group).getAllByRole('checkbox')).toHaveLength(3)
+  expect(window.location.pathname).toBe('/account')
   await waitFor(() => expect(auth.getNotificationPreferences).toHaveBeenCalled())
 })
 
@@ -237,9 +244,9 @@ test('an account with a mailbox gets Open Sesame Mail in the menu and on Overvie
   bootstrapWithMail({ url: 'https://mail.test.invalid/', hasMailbox: true })
   openAt('/account')
   await screen.findByRole('heading', { level: 1, name: 'Overview' })
-  const row = (await screen.findByText('Sesame Mail', { selector: 'dt' })).parentElement as HTMLElement
+  const row = (await screen.findByRole('heading', { name: 'Sesame Mail' })).closest('.settings-row') as HTMLElement
   expect(within(row).getByText('Mailbox ready')).toBeTruthy()
-  expect(within(row).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('https://mail.test.invalid/')
+  expect(within(row).getByRole('link', { name: 'Open Sesame Mail' }).getAttribute('href')).toBe('https://mail.test.invalid/')
   await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
   expect(screen.getByRole('menuitem', { name: 'Open Sesame Mail' }).getAttribute('href')).toBe('https://mail.test.invalid/')
 })
@@ -247,8 +254,8 @@ test('an account with a mailbox gets Open Sesame Mail in the menu and on Overvie
 test('an account without a mailbox sees Set up on Overview and no Open Sesame Mail', async () => {
   bootstrapWithMail({ url: 'https://mail.test.invalid/', hasMailbox: false })
   openAt('/account')
-  const row = (await screen.findByText('Sesame Mail', { selector: 'dt' })).parentElement as HTMLElement
-  expect(within(row).getByRole('link', { name: 'Set up' }).getAttribute('href')).toBe('https://mail.test.invalid/')
+  const row = (await screen.findByRole('heading', { name: 'Sesame Mail' })).closest('.settings-row') as HTMLElement
+  expect(within(row).getByRole('link', { name: 'Set up Sesame Mail' }).getAttribute('href')).toBe('https://mail.test.invalid/')
   await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
   expect(screen.queryByRole('menuitem', { name: 'Open Sesame Mail' })).toBeNull()
 })
@@ -257,8 +264,10 @@ test('a missing or unsafe mail link shows no Sesame Mail entry', async () => {
   for (const mail of [undefined, { url: 'http://mail.test.invalid/', hasMailbox: true }]) {
     bootstrapWithMail(mail)
     const view = openAt('/account')
-    await screen.findByText('Licences', { selector: 'dt' })
-    expect(screen.queryByText('Sesame Mail', { selector: 'dt' })).toBeNull()
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    await waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('heading', { name: 'Sesame Mail' })).toBeNull()
     await fireEvent.click(await screen.findByRole('button', { name: /^Account menu for / }))
     expect(screen.queryByRole('menuitem', { name: 'Open Sesame Mail' })).toBeNull()
     view.unmount()
@@ -299,4 +308,179 @@ test('the recovery code page has its own address', async () => {
   auth.loadAuthState.mockResolvedValue({ state: 'anonymous' })
   openAt('/recover')
   expect(await screen.findByRole('heading', { name: 'Use your recovery code' })).toBeTruthy()
+})
+
+test('the earlier Sessions address opens Security at the signed-in browsers', async () => {
+  auth.listSessions.mockResolvedValue([{ id: 's', label: 'Firefox on Linux', current: true, createdAt: '2026-11-01T10:00:00Z', lastSeenAt: '2026-11-01T10:00:00Z', authenticatedAt: '2026-11-01T10:00:00Z', expiresAt: '2099-01-01T00:00:00Z' }])
+  auth.loadAuthState.mockReturnValue(new Promise((resolve) => setTimeout(() => resolve({ state: 'authenticated', account }), 30)))
+  openAt('/account/sessions')
+  const heading = await screen.findByRole('heading', { level: 2, name: 'Signed-in browsers' })
+  await waitFor(() => expect(document.activeElement).toBe(heading))
+  expect(window.location.pathname).toBe('/account/security')
+  expect(window.location.hash).toBe('')
+})
+
+test('the earlier Desktops address moves to Devices', async () => {
+  openAt('/account/desktops')
+  expect(await screen.findByRole('heading', { level: 1, name: 'Devices' })).toBeTruthy()
+  expect(window.location.pathname).toBe('/account/devices')
+})
+
+test('a page opened from the sidebar or with the back button starts at its top', async () => {
+  openAt('/account')
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  const sheet = document.getElementById('top') as HTMLElement
+  sheet.scrollTop = 229
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
+  await screen.findByRole('heading', { level: 1, name: 'Security' })
+  await waitFor(() => expect(sheet.scrollTop).toBe(0))
+  sheet.scrollTop = 370
+  window.history.back()
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  await waitFor(() => expect(sheet.scrollTop).toBe(0))
+})
+
+test('while a deletion is being sent no link or Back leaves or moves the page, and a refusal is shown', async () => {
+  let refuse!: (reason: unknown) => void
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.deleteAccount.mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+  const bootstrap = await auth.getAccountBootstrap()
+  auth.getAccountBootstrap.mockResolvedValue({ ...bootstrap, capabilities: { ...bootstrap.capabilities, billing: true }, mail: { url: 'https://mail.test.invalid/', hasMailbox: true } })
+  openAt('/account/security')
+  await screen.findByRole('heading', { level: 1, name: 'Security' })
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Overview' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+  const form = screen.getByRole('button', { name: 'Delete permanently' }).closest('form') as HTMLElement
+  await fireEvent.input(within(form).getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.input(screen.getByLabelText('Type DELETE'), { target: { value: 'DELETE' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
+  await waitFor(() => expect(auth.deleteAccount).toHaveBeenCalledOnce())
+  const sheet = document.getElementById('top') as HTMLElement
+  sheet.scrollTop = 370
+  ;(document.activeElement as HTMLElement | null)?.blur()
+  for (const link of [screen.getByRole('link', { name: 'Open Sesame Mail' }), sidebar().getByRole('link', { name: 'Sync plan' }), sidebar().getByRole('link', { name: /Support/ })]) expect(await fireEvent.click(link)).toBe(false)
+  await fireEvent.click(screen.getByRole('button', { name: /^Account menu for / }))
+  const signOut = screen.getByRole('menuitem', { name: 'Sign out' })
+  expect(signOut.matches(':disabled')).toBe(true)
+  signOut.click()
+  expect(auth.signOut).not.toHaveBeenCalled()
+  const warned = vi.fn()
+  Element.prototype.scrollIntoView = function () { warned(this.textContent) }
+  expect(window.location.pathname).toBe('/account')
+  const wentBack = new Promise((done) => window.addEventListener('popstate', done, { once: true }))
+  window.history.back()
+  await wentBack
+  expect(window.location.pathname).toBe('/account')
+  expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeTruthy()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(sheet.scrollTop).toBe(370)
+  expect(document.activeElement?.id).not.toBe('page-title')
+  expect(screen.getByRole('button', { name: 'Deleting…' }).matches(':disabled')).toBe(true)
+  refuse(new Error('Your synced vault may already be deleted. Try again.'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Your synced vault may already be deleted. Try again.')
+  await waitFor(() => expect(warned).toHaveBeenCalledWith('Your synced vault may already be deleted. Try again.'))
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'Security' })).toBeTruthy()
+})
+
+function mockSupport() {
+  const request = { id: 'r', subject: 'Cannot sign in', status: 'open', category: 'account', messageCount: 1, unreadCount: 0, createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-01T10:00:00Z', autoClosed: false, canClose: true, canReopen: false, appVersion: '', diagnosticCode: '', browserIntegration: '', requestId: '' } as const
+  vi.spyOn(support, 'getSupportTickets').mockResolvedValue([request])
+  vi.spyOn(support, 'getSupportTicket').mockResolvedValue({ ...request, messages: [] })
+  vi.spyOn(support, 'getSupportMetadata').mockRejectedValue(new Error('offline'))
+}
+
+test('Support in the sidebar waits while a new request is being sent', async () => {
+  let refuse!: (reason: Error) => void
+  mockSupport()
+  vi.spyOn(support, 'submitSupportRequest').mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+  openAt('/support#new-request')
+  await screen.findByRole('button', { name: 'All requests' })
+  await fireEvent.input(screen.getByLabelText('Short title'), { target: { value: 'Import fails' } })
+  await fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'The import stops after three entries.' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+  expect(await fireEvent.click(sidebar().getByRole('link', { name: /Support/ }))).toBe(false)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe('Import fails')
+  refuse(new Error('Try later.'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Try later.')
+})
+
+test('Support in the sidebar returns to the list and keeps the reply, and waits while one is being sent', async () => {
+  let refuse!: (reason: Error) => void
+  mockSupport()
+  vi.spyOn(support, 'replyToSupportTicket').mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+  openAt('/support')
+  await fireEvent.click(await screen.findByRole('button', { name: /Cannot sign in/ }))
+  await fireEvent.input(await screen.findByLabelText('Reply'), { target: { value: 'One more detail' } })
+  const link = sidebar().getByRole('link', { name: /Support/ })
+  expect(await fireEvent.click(link, { ctrlKey: true })).toBe(true)
+  await fireEvent.click(screen.getByRole('button', { name: 'Send reply' }))
+  expect(await fireEvent.click(link)).toBe(false)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.getByLabelText('Reply')).toBeTruthy()
+  refuse(new Error('Your reply could not be sent.'))
+  await screen.findByText('Your reply could not be sent.')
+  expect(await fireEvent.click(link)).toBe(false)
+  await fireEvent.click(await screen.findByRole('button', { name: /Cannot sign in/ }))
+  expect((await screen.findByLabelText('Reply') as HTMLTextAreaElement).value).toBe('One more detail')
+})
+
+test('the back button moves focus to the new title when the focused control is gone', async () => {
+  auth.listSessions.mockResolvedValue([{ id: 's', label: 'Firefox on Linux', current: true, createdAt: '2026-11-01T10:00:00Z', lastSeenAt: '2026-11-01T10:00:00Z', authenticatedAt: '2026-11-01T10:00:00Z', expiresAt: '2099-01-01T00:00:00Z' }])
+  openAt('/account')
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Sign out this browser' }))
+  screen.getByLabelText('Account password').focus()
+  window.history.back()
+  const title = await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  await waitFor(() => expect(document.activeElement).toBe(title))
+})
+
+test('Page Down scrolls the open page before anything in it has focus', async () => {
+  openAt('/account')
+  await screen.findByRole('heading', { level: 1, name: 'Overview' })
+  const sheet = document.getElementById('top') as HTMLElement
+  sheet.style.overflowY = 'auto'
+  Object.defineProperties(sheet, { clientHeight: { value: 400 }, scrollHeight: { value: 1200 } })
+  ;(document.activeElement as HTMLElement | null)?.blur()
+  await fireEvent.keyDown(document.body, { key: 'PageDown' })
+  expect(sheet.scrollTop).toBe(350)
+})
+
+test('the marker follows the open page in the sidebar', async () => {
+  const spots = ['offsetTop', 'offsetLeft', 'offsetWidth', 'offsetHeight'] as const
+  const before = spots.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)!)
+  Object.defineProperty(HTMLElement.prototype, 'offsetTop', { configurable: true, get(this: HTMLElement) { return this.textContent?.includes('Security') ? 40 : 0 } })
+  for (const [name, value] of [['offsetLeft', 0], ['offsetWidth', 200], ['offsetHeight', 38]] as const) Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get: () => value })
+  try {
+    openAt('/account')
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    const marker = document.querySelector('.sidebar-nav .marker') as HTMLElement
+    await waitFor(() => expect(marker.hidden).toBe(false))
+    await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
+    await waitFor(() => expect(marker.style.transform).toBe('translate(0px, 40px)'))
+    expect(marker.style.width).toBe('200px')
+  } finally { spots.forEach((name, index) => Object.defineProperty(HTMLElement.prototype, name, before[index])) }
+})
+
+test('the earlier Sessions address leads to the browsers also when they could not be loaded', async () => {
+  auth.listSessions.mockRejectedValue(new Error('Your signed-in browsers could not be loaded.'))
+  openAt('/account/sessions')
+  const heading = await screen.findByRole('heading', { level: 2, name: 'Signed-in browsers' })
+  await waitFor(() => expect(document.activeElement).toBe(heading))
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+})
+
+test('the phone menu closes when focus moves to the page behind it', async () => {
+  openAt('/account')
+  const menu = await screen.findByRole('button', { name: 'Menu' })
+  await fireEvent.click(menu)
+  const link = sidebar().getByRole('link', { name: 'Security' })
+  await fireEvent.focusOut(link, { relatedTarget: sidebar().getByRole('link', { name: 'Devices' }) })
+  expect(menu.getAttribute('aria-expanded')).toBe('true')
+  await fireEvent.focusOut(link, { relatedTarget: document.getElementById('top') })
+  expect(menu.getAttribute('aria-expanded')).toBe('false')
 })
