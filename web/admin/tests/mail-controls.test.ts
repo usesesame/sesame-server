@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from '../src/App.svelte'
@@ -10,7 +10,7 @@ import { minuteValue } from '../src/lib/withheld'
 import { MailState } from '../src/pages/mailState.svelte'
 import type { SessionState } from '../src/session/session.svelte'
 import { FakeAdminServer, account, lookUp, openSection, press, refusal } from './fakeAdminServer'
-import { choose } from './choices'
+import { choose, pick } from './choices'
 
 const PAUSE = '/v1/admin/mail/outgoing-pause'
 const usual = { hour: 30, day: 150 }
@@ -350,6 +350,9 @@ test.each([
 const CHANGED = /^This changed while you were confirming, so nothing was done/
 const withheld = (ends: string): Partial<UserMailbox> => ({ outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedAt: later(-1), outboundPausedUntil: ends })
 const group = () => within(screen.getByRole('group', { name: 'Confirm the change' }))
+const row = (name: string) => screen.getByRole('row', { name: new RegExp(`^${name}`) }).textContent?.trim()
+const DONE = 'User account updated and the action was audited.'
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve)))
 const dialog = () => screen.queryByRole('dialog', { name: 'Confirm it is you' })
 
 async function show(server: FakeAdminServer, user: ReturnType<typeof account>) {
@@ -367,36 +370,37 @@ async function confirmPassword() {
 const OUTBOUND = '/v1/admin/users/mira/mail-outbound'
 const limited = (ends: string): Sending => ({ usual, limit: { hour: 100, day: 600 }, sent: { hour: 12, day: 64 }, endsAt: ends })
 const ENDING = [
-  ['the pause for everyone', PAUSE, 'Resume now', null],
-  ['a limit', LIMIT, 'Use usual limit', () => withMail({ sending: limited(soon(60_000)) })],
-  ['a pause of one person', OUTBOUND, 'Resume outgoing mail', () => withMail(withheld(soon(60_000)))],
+  ['the pause for everyone', 'DELETE', PAUSE, 'Resume now', 'Resume now', null],
+  ['another end of the pause for everyone', 'POST', PAUSE, 'Change end', 'Change end', null],
+  ['a limit', 'DELETE', LIMIT, 'Use usual limit', 'Use usual limit', () => withMail({ sending: limited(soon(60_000)) })],
+  ['a pause of one person', 'DELETE', OUTBOUND, 'Resume outgoing mail', 'Resume outgoing mail', () => withMail(withheld(soon(60_000)))],
 ] as const
 
-async function askAboutTheEnd(path: string, action: string, user: (() => ReturnType<typeof account>) | null) {
+async function askAboutTheEnd(path: string, action: string, user: (() => ReturnType<typeof account>) | null, method = 'DELETE') {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const server = start()
   const pause = { startedAt: later(-1), endsAt: soon(60_000) }
   server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: pause })
-  server.routes[`DELETE ${path}`] = stepUp
+  server.routes[`${method} ${path}`] = stepUp
   if (user) await show(server, user())
   else await openSection('Mail')
   await press(action)
   return server
 }
 
-test.each(ENDING)('after a sleep past the end, %s is not lifted by the password', async (_name, path, action, user) => {
-  const server = await askAboutTheEnd(path, action, user)
+test.each(ENDING)('after a sleep past the end, %s is not confirmed by the password', async (_name, method, path, question, action, user) => {
+  const server = await askAboutTheEnd(path, question, user, method)
   await userEvent.click(group().getByRole('button', { name: action }))
   await screen.findByRole('dialog', { name: 'Confirm it is you' })
   vi.setSystemTime(Date.now() + 180_000)
   await confirmPassword()
   await screen.findByText(CHANGED)
-  expect(server.sent('DELETE', path)).toHaveLength(1)
+  expect(server.sent(method, path)).toHaveLength(1)
   expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
 })
 
-test.each(ENDING)('after a sleep past the end, a question about %s sends nothing', async (_name, path, action, user) => {
-  const server = await askAboutTheEnd(path, action, user)
+test.each(ENDING)('after a sleep past the end, a question about %s sends nothing', async (_name, method, path, question, action, user) => {
+  const server = await askAboutTheEnd(path, question, user, method)
   vi.setSystemTime(Date.now() + 180_000)
   await userEvent.click(group().getByRole('button', { name: action }))
   await screen.findByText(CHANGED)
@@ -427,6 +431,29 @@ test('a question about a pause does not survive a server that stops reporting it
   expect(outside().queryByRole('button', { name: 'Resume now' })).toBeNull()
 })
 
+test('a pause waiting for the password outlasts the same answer and is dropped when the server stops reporting pauses', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start()
+  const report = { configured: true, current: { sampledAt: later(0), freshForMs: 900_000, problems: [] }, deletions: { waiting: 0 }, hours: [] }
+  let pause: null | undefined = null
+  server.routes['GET /v1/admin/mail/health'] = () => ({ ...report, outgoingPause: pause })
+  server.routes[`POST ${PAUSE}`] = stepUp
+  await openSection('Mail')
+  await press('Pause for everyone')
+  await userEvent.click(group().getByRole('button', { name: 'Pause for everyone' }))
+  await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  const checks = () => server.sent('GET', '/v1/admin/mail/health').length
+  const first = checks()
+  await vi.advanceTimersByTimeAsync(31_000)
+  await waitFor(() => expect(checks()).toBeGreaterThan(first))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(dialog()).toBeTruthy()
+  pause = undefined
+  await vi.advanceTimersByTimeAsync(31_000)
+  await waitFor(() => expect(dialog()).toBeNull())
+  expect(server.sent('POST', PAUSE)).toHaveLength(1)
+})
+
 test('a resume waiting for the password is dropped when Mail cannot be checked', async () => {
   const server = await askAboutTheEnd(PAUSE, 'Resume now', null)
   await userEvent.click(group().getByRole('button', { name: 'Resume now' }))
@@ -455,19 +482,166 @@ test('a question closes when its limit is replaced while the request is on its w
   expect(server.sent('DELETE', LIMIT)).toHaveLength(1)
 })
 
-test('an account closed while its change is on its way stays closed', async () => {
+test('an account closed while its change is on its way stays closed, and its row follows', async () => {
+  const server = start()
+  await openAccount(server)
+  const change = hold<unknown>()
+  const read = hold<unknown>()
+  server.routes['POST /v1/admin/users/mira/suspend'] = () => change.answer
+  server.routes['GET /v1/admin/users/mira'] = () => read.answer
+  await press('Suspend')
+  await choose('Reason', 'Abuse of the service')
+  await press('Suspend account')
+  await press('Close details')
+  change.release({})
+  await screen.findByText(DONE)
+  read.release({ user: { ...withMail({}), suspendedAt: later(0), suspendedReason: 'abuse' } })
+  await waitFor(() => expect(row('mira')).toMatch(/Suspended$/))
+  expect(screen.queryByText('Laptop of mira')).toBeNull()
+})
+
+test.each(['the first read', 'the read after a change'])('an account closed during %s stays closed', async (which) => {
   const server = start()
   await openAccount(server, limited(later(5)))
-  const answer = hold<unknown>()
-  server.routes[`DELETE ${LIMIT}`] = () => answer.answer
+  const read = hold<unknown>()
+  if (which === 'the first read') await press('Close details')
+  server.routes['GET /v1/admin/users/mira'] = () => read.answer
+  if (which === 'the first read') {
+    await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
+    await lookUp('nobody@example.invalid')
+    await screen.findByText('No account has that username, email address or id.')
+  } else {
+    await press('Use usual limit')
+    await userEvent.click(group().getByRole('button', { name: 'Use usual limit' }))
+    await screen.findByText(DONE)
+    await press('Close details')
+  }
+  read.release({ user: withMail({}) })
+  await settled()
+  expect(screen.queryByText('Laptop of mira')).toBeNull()
+})
+
+test('a change that was saved cannot be sent again when the account cannot be read afterwards', async () => {
+  const server = start()
+  await openAccount(server, limited(later(5)))
+  const read = hold<unknown>()
+  server.routes['GET /v1/admin/users/mira'] = () => read.answer
   await press('Use usual limit')
   await userEvent.click(group().getByRole('button', { name: 'Use usual limit' }))
-  await press('Close details')
-  answer.release({})
-  await screen.findByText('User account updated and the action was audited.')
-  await waitFor(() => expect(server.reads().at(-1)).toMatch(/^\/v1\/admin\/users\?query=/))
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await screen.findByText(DONE)
+  expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+  read.release(refusal(503, 'x', 'Down'))
+  await screen.findByText(`${DONE} The account could not be loaded again, so it was closed. Open it to see how it is now.`)
+  expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
+  server.routes['GET /v1/admin/users/mira'] = () => ({ user: withMail({ sending: { ...limited(later(9)), limit: { hour: 80, day: 700 } } }) })
+  await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
+  await screen.findByText(/^Sent to 12 of 80/)
+  expect(server.sent('DELETE', LIMIT)).toHaveLength(1)
+})
+
+test('a refund that went through still says so when the account cannot be read afterwards', async () => {
+  const server = start()
+  await openAccount(server)
+  await press('Refund the latest payment')
+  await fireEvent.click(await screen.findByRole('radio', { name: 'End the plan now' }))
+  await pick(screen.getByLabelText('Reason, shown only to staff'), 'goodwill')
+  server.routes['GET /v1/admin/users/mira'] = () => refusal(503, 'x', 'Down')
+  await press('Refund payment')
+  await screen.findByText(/^Refunded 10\.00 EUR\..* The account could not be loaded again, so it was closed\./)
   expect(screen.queryByText('Laptop of mira')).toBeNull()
+})
+
+test('an account opened again during its change still shows what the change did', async () => {
+  const server = start()
+  await openAccount(server, limited(later(5)))
+  const change = hold<unknown>()
+  server.routes[`DELETE ${LIMIT}`] = () => change.answer
+  await press('Use usual limit')
+  await userEvent.click(group().getByRole('button', { name: 'Use usual limit' }))
+  const [before, after] = [hold<unknown>(), hold<unknown>()]
+  const reads = [before, after]
+  server.routes['GET /v1/admin/users/mira'] = () => reads.shift()!.answer
+  await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
+  change.release({})
+  await screen.findByText(DONE)
+  before.release({ user: withMail({ sending: limited(later(5)) }) })
+  await settled()
+  after.release({ user: withMail({}) })
+  await screen.findByText(/^Sent to 12 of 30/)
+})
+
+test('only the last try to open an account reports that it failed', async () => {
+  const server = start()
+  await openAccount(server)
+  await press('Close details')
+  const [first, second] = [hold<unknown>(), hold<unknown>()]
+  const reads = [first, second]
+  server.routes['GET /v1/admin/users/mira'] = () => reads.shift()!.answer
+  const line = screen.getByRole('row', { name: /^mira/ })
+  await fireEvent.click(line)
+  await fireEvent.click(line)
+  first.release(refusal(503, 'x', 'The first try failed.'))
+  await settled()
+  expect(screen.queryByText('The first try failed.')).toBeNull()
+  second.release({ user: withMail({}) })
+  await screen.findByText('Laptop of mira')
+})
+
+async function openJonasAsMiraEnds() {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start()
+  const suspended = { ...withMail({}), suspendedAt: later(-1), suspendedReason: 'reason_withheld', suspendedUntil: soon(60_000) }
+  server.accounts = [suspended, account('jonas')]
+  await lookUp('both')
+  await screen.findByRole('row', { name: /^jonas/ })
+  await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
+  await screen.findByText('Laptop of mira')
+  const jonas = hold<unknown>()
+  server.routes['GET /v1/admin/users/jonas'] = () => jonas.answer
+  await fireEvent.click(screen.getByRole('row', { name: /^jonas/ }))
+  server.accounts = [withMail({}), account('jonas')]
+  await vi.advanceTimersByTimeAsync(60_000)
+  await waitFor(() => expect(row('mira')).toMatch(/Active$/))
+  return { server, jonas }
+}
+
+test('the account chosen last opens, also when the one before it is read again meanwhile', async () => {
+  const { jonas } = await openJonasAsMiraEnds()
+  jonas.release({ user: account('jonas') })
+  await screen.findByText('Laptop of jonas')
+  expect(screen.queryByText('Laptop of mira')).toBeNull()
+})
+
+test('an account that cannot be opened leaves the one before it up to date', async () => {
+  const { server, jonas } = await openJonasAsMiraEnds()
+  jonas.release(refusal(503, 'x', 'Jonas could not be read.'))
+  await screen.findByText('Jonas could not be read.')
+  expect(screen.getByRole('button', { name: 'Suspend' })).toBeTruthy()
+  server.accounts = [withMail({ sending: limited(later(5)) }), account('jonas')]
+  await press('Grant beta')
+  await screen.findByText(/^Sent to 12 of 100/)
+})
+
+test('deleting an account leaves the one that is being opened alone', async () => {
+  const server = start()
+  server.accounts = [withMail({}), account('jonas')]
+  await lookUp('both')
+  await screen.findByRole('row', { name: /^jonas/ })
+  await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
+  await screen.findByText('Laptop of mira')
+  const gone = hold<unknown>()
+  const jonas = hold<unknown>()
+  server.routes['DELETE /v1/admin/users/mira'] = () => gone.answer
+  server.routes['GET /v1/admin/users/jonas'] = () => jonas.answer
+  await press('Delete account')
+  await press('Delete permanently')
+  await waitFor(() => expect(server.sent('DELETE', '/v1/admin/users/mira')).toHaveLength(1))
+  await fireEvent.click(screen.getByRole('row', { name: /^jonas/ }))
+  gone.release({})
+  await waitFor(() => expect(screen.queryByRole('row', { name: /^mira/ })).toBeNull())
+  expect(screen.queryByText('Laptop of mira')).toBeNull()
+  jonas.release({ user: account('jonas') })
+  await screen.findByText('Laptop of jonas')
 })
 
 test('an older answer about the open account does not replace a newer one', async () => {
@@ -506,6 +680,26 @@ test('an overdue pause cannot be extended, also while the password is asked', as
   expect(server.sent('POST', `${OUTBOUND}/extend`)).toHaveLength(1)
 })
 
+test('an overdue suspension cannot be extended and can still be lifted', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const server = start()
+  await show(server, { ...withMail({}), suspendedAt: later(-1), suspendedReason: 'reason_withheld', suspendedUntil: soon(60_000) })
+  expect(screen.getByRole('button', { name: 'Extend suspension' })).toBeTruthy()
+  const reads = () => server.sent('GET', '/v1/admin/users/mira').length
+  const before = reads()
+  await vi.advanceTimersByTimeAsync(60_000)
+  await waitFor(() => expect(reads()).toBe(before + 1))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(screen.queryByRole('button', { name: 'Extend suspension' })).toBeNull()
+  server.routes['DELETE /v1/admin/users/mira/suspend'] = () => {
+    server.accounts = [withMail({})]
+    return {}
+  }
+  await press('Unsuspend')
+  await screen.findByRole('button', { name: 'Suspend' })
+  expect(server.sent('DELETE', '/v1/admin/users/mira/suspend')).toHaveLength(1)
+})
+
 test('an open question about extending closes at the end', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const server = start()
@@ -520,12 +714,11 @@ test('the search result follows the open account when a suspension ends', async 
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const server = start()
   await show(server, { ...withMail({}), suspendedAt: later(-1), suspendedReason: 'reason_withheld', suspendedUntil: soon(60_000) })
-  const row = () => screen.getByRole('row', { name: /^mira/ }).textContent
-  expect(row()).toMatch(/Suspended$/)
+  expect(row('mira')).toMatch(/Suspended$/)
   server.accounts = [withMail({})]
   await vi.advanceTimersByTimeAsync(60_000)
   await screen.findByRole('button', { name: 'Suspend' })
-  expect(row()).toMatch(/Active$/)
+  expect(row('mira')).toMatch(/Active$/)
 })
 
 test.each([

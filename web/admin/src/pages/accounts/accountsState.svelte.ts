@@ -28,6 +28,10 @@ const QUESTIONS_ABOUT: Record<Subject, string[]> = {
 const SUBJECTS = Object.keys(STATE_OF) as Subject[]
 const ALSO_AFTER_THE_END = 'user-resume-mail'
 const LEFT = 'You left this account before confirming, so nothing was done.'
+const CHANGED = 'User account updated and the action was audited.'
+const UNREAD = 'The account could not be loaded again, so it was closed. Open it to see how it is now.'
+
+type Visit = { readonly id: string }
 
 export class AccountsState implements PageState {
   query = $state('')
@@ -41,11 +45,13 @@ export class AccountsState implements PageState {
   readonly inviteCreation = writable<InviteCreation>({ pending: false })
 
   readonly #session: SessionState
-  #term = ''
   #turn = 0
   #attempt: Attempt | undefined
+  #opening: Visit | null = null
+  #onScreen: Visit | null = null
+  #opens = 0
   #asked = 0
-  #shown = 0
+  readonly #newest = new Map<string, number>()
   #readAt = 0
 
   constructor(session: SessionState) {
@@ -57,7 +63,6 @@ export class AccountsState implements PageState {
     this.#turn++
     this.users = []
     this.query = ''
-    this.#term = ''
     this.lookup = 'idle'
   }
 
@@ -67,8 +72,14 @@ export class AccountsState implements PageState {
 
   #close() {
     this.#attempt?.stop(LEFT)
-    this.selected = null
+    this.#forget()
     this.#clearForm()
+  }
+
+  #forget() {
+    this.selected = null
+    this.#opening = null
+    this.#onScreen = null
   }
 
   #clearForm() {
@@ -88,8 +99,17 @@ export class AccountsState implements PageState {
   }
 
   closeDetails() {
+    this.#forget()
+    this.#drop()
+  }
+
+  #closeVisit(visit: Visit) {
+    if (this.#opening === visit) this.#opening = null
+    if (this.#onScreen !== visit) return false
+    this.#onScreen = null
     this.selected = null
     this.#drop()
+    return true
   }
 
   #drop(subject?: Subject) {
@@ -103,14 +123,28 @@ export class AccountsState implements PageState {
     if (before?.id !== user.id) this.#drop()
     else for (const subject of SUBJECTS) if (JSON.stringify(STATE_OF[subject](before)) !== JSON.stringify(STATE_OF[subject](user))) this.#drop(subject)
     this.selected = user
-    this.users = this.users.map((row) => row.id === user.id ? user : row)
   }
 
-  #accept(user: User, asked: number, readAt: number) {
-    if (asked < this.#shown) return
-    this.#shown = asked
-    this.#readAt = readAt
+  async #read(visit: Visit, readAt = Date.now()) {
+    const turn = this.#turn
+    const asked = ++this.#asked
+    const { user } = await request<{ user: User }>(`/v1/admin/users/${visit.id}`)
+    if (asked < (this.#newest.get(visit.id) ?? 0)) return
+    this.#newest.set(visit.id, asked)
+    if (turn === this.#turn) this.users = this.users.map((row) => row.id === visit.id ? user : row)
+    if (visit !== this.#opening && visit !== this.#onScreen) return
     this.#show(user)
+    this.#onScreen = visit
+    this.#readAt = readAt
+  }
+
+  async #readAfter(visit: Visit, done: string) {
+    this.#session.showNotice(done)
+    try {
+      await this.#read(visit)
+    } catch {
+      if (this.#closeVisit(visit)) this.#session.showError(new Error(`${done} ${UNREAD}`))
+    }
   }
 
   #deadline(user: User, action: string) {
@@ -122,14 +156,14 @@ export class AccountsState implements PageState {
     const term = this.query.trim()
     if (!term) return
     const turn = ++this.#turn
-    this.#term = term
     this.users = []
     this.closeDetails()
     this.#session.error = ''
     this.lookup = 'loading'
     try {
-      await this.#loadUsers(turn)
+      const { users } = await request<{ users: User[] }>(`/v1/admin/users?query=${encodeURIComponent(term)}`)
       if (turn !== this.#turn) return
+      this.users = users
       this.lookup = 'done'
       if (this.users.length === 1) await this.open(this.users[0].id)
     } catch (reason) {
@@ -144,56 +178,40 @@ export class AccountsState implements PageState {
     if (this.#session.page === 'users') await this.open(id)
   }
 
-  async #loadUsers(turn = this.#turn) {
-    if (!this.#term) {
-      this.users = []
-      return
-    }
-    const found = (await request<{ users: User[] }>(`/v1/admin/users?query=${encodeURIComponent(this.#term)}`)).users
-    if (turn === this.#turn) this.users = found
-  }
-
   async open(id: string) {
     if (this.selected?.id !== id) this.#drop()
-    const turn = ++this.#turn
-    const asked = ++this.#asked
-    const readAt = Date.now()
+    const visit = [this.#opening, this.#onScreen].find((known) => known?.id === id) ?? { id }
+    this.#opening = visit
+    const open = ++this.#opens
     try {
-      const { user } = await request<{ user: User }>(`/v1/admin/users/${id}`)
-      if (turn === this.#turn) this.#accept(user, asked, readAt)
+      await this.#read(visit)
     } catch (reason) {
-      if (turn === this.#turn) this.#session.showError(reason)
+      if (open === this.#opens && visit === this.#opening) this.#session.showError(reason)
     }
   }
 
   async recheck(now: number) {
-    if (!this.selected) return
-    const { id } = this.selected
+    if (!this.selected || !this.#onScreen) return
     if (this.#attempt && this.#attempt.guard.deadline <= now) this.#attempt.stop()
     for (const subject of SUBJECTS) {
       if (over(END_OF[subject](this.selected), now) && QUESTIONS_ABOUT[subject].includes(this.#session.pending) && this.#session.pending !== ALSO_AFTER_THE_END) this.cancel()
     }
-    const turn = this.#turn
-    const asked = ++this.#asked
-    const answer = await request<{ user: User }>(`/v1/admin/users/${id}`).catch(() => null)
-    if (answer && turn === this.#turn && this.selected?.id === id) this.#accept(answer.user, asked, now)
+    await this.#read(this.#onScreen, now).catch(() => undefined)
   }
 
-  async change(action: string, method: 'POST' | 'DELETE', body?: unknown) {
+  async change(action: string, method: 'POST' | 'DELETE', body?: unknown, settle = () => {}) {
     const session = this.#session
-    if (!this.selected || session.busy) return false
-    const id = this.selected.id
+    const visit = this.#onScreen
+    if (!this.selected || !visit || session.busy) return
     session.busy = true
     const attempt = new Attempt(this.#deadline(this.selected, action), action.split('/')[0])
     this.#attempt = attempt
     try {
-      await mutate(`/v1/admin/users/${id}/${action}`, method, body, attempt.guard)
-      session.showNotice('User account updated and the action was audited.')
-      await this.#loadUsers()
-      if (this.selected?.id === id) await this.open(id)
-      return true
+      await mutate(`/v1/admin/users/${visit.id}/${action}`, method, body, attempt.guard)
+      settle()
+      await this.#readAfter(visit, CHANGED)
     } catch (reason) {
-      return this.#refused(reason, attempt)
+      if (this.#refused(reason, attempt)) settle()
     } finally {
       session.busy = false
     }
@@ -211,9 +229,10 @@ export class AccountsState implements PageState {
     if (session.busy || session.confirmBusy) return
     const question = session.pending
     session.confirmBusy = true
-    const settled = await this.change(action, method, body)
+    await this.change(action, method, body, () => {
+      if (session.pending === question) this.cancel()
+    })
     session.confirmBusy = false
-    if (settled && session.pending === question) this.cancel()
   }
 
   restrict(measure: Measure) {
@@ -253,16 +272,16 @@ export class AccountsState implements PageState {
 
   async remove() {
     const session = this.#session
-    if (!this.selected || session.busy || session.confirmBusy) return
-    const id = this.selected.id
+    const visit = this.#onScreen
+    if (!visit || session.busy || session.confirmBusy) return
     session.busy = true
     session.confirmBusy = true
     const attempt = new Attempt()
     this.#attempt = attempt
     try {
-      await mutate(`/v1/admin/users/${id}`, 'DELETE', undefined, attempt.guard)
-      this.closeDetails()
-      this.users = this.users.filter((user) => user.id !== id)
+      await mutate(`/v1/admin/users/${visit.id}`, 'DELETE', undefined, attempt.guard)
+      this.#closeVisit(visit)
+      this.users = this.users.filter((user) => user.id !== visit.id)
       session.showNotice('User account deleted.')
     } catch (reason) {
       this.#refused(reason, attempt)
@@ -298,16 +317,15 @@ export class AccountsState implements PageState {
   async refund() {
     const session = this.#session
     const { refundReason: reason, refundAction: action } = this.form
-    if (!this.selected || session.busy || session.confirmBusy || !reason || !action || !this.refundPreview) return
-    const id = this.selected.id
+    const visit = this.#onScreen
+    if (!visit || session.busy || session.confirmBusy || !reason || !action || !this.refundPreview) return
     session.confirmBusy = true
     session.busy = true
     try {
-      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action, reason, invoiceId: this.refundPreview.payment.invoiceId })
+      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${visit.id}/billing/refund`, 'POST', { action, reason, invoiceId: this.refundPreview.payment.invoiceId })
       this.cancel()
-      session.showNotice(refundSentence(answer.refund))
       this.billingRefresh += 1
-      await this.open(id)
+      await this.#readAfter(visit, refundSentence(answer.refund))
     } catch (failure) {
       session.showError(failure)
       if (failure instanceof APIError && failure.code === 'refund_payment_changed') {

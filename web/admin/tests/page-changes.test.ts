@@ -799,5 +799,5 @@ test('a change on a page reads that page once more', async () => {
   await press('Grant beta')
   await screen.findByText('User account updated and the action was audited.')
   await settled()
-  expect(server.reads()).toEqual(['/v1/admin/users?query=account-one%40example.invalid', '/v1/admin/users/account-one'])
+  expect(server.reads()).toEqual(['/v1/admin/users/account-one'])
 })

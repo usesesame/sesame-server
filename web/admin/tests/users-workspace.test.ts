@@ -60,6 +60,12 @@ async function findUser(term = 'tester@example.invalid') {
 
 const lookupPath = '/v1/admin/users?query=tester%40example.invalid'
 
+async function enabled(name: string) {
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name })
+  await waitFor(() => expect(button.disabled).toBe(false))
+  return button
+}
+
 function lookups() {
   return api.request.mock.calls.filter(([path]) => String(path).startsWith('/v1/admin/users?'))
 }
@@ -143,9 +149,8 @@ test('grants and revokes beta access', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Grant beta' }))
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/beta', 'POST', undefined, guarded)
   expect(await screen.findByText('User account updated and the action was audited.')).toBeTruthy()
-  expect(lookups()).toEqual([[lookupPath], [lookupPath]])
-  expect(await screen.findByRole('button', { name: 'Revoke beta' })).toBeTruthy()
-  await fireEvent.click(await screen.findByRole('button', { name: 'Revoke beta' }))
+  expect(lookups()).toEqual([[lookupPath]])
+  await fireEvent.click(await enabled('Revoke beta'))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/beta', 'DELETE', undefined, guarded)
 })
 
@@ -177,7 +182,7 @@ test('suspends with a reason from the list after the inline confirmation and uns
   await fireEvent.click(confirm)
   expect(promptMock).not.toHaveBeenCalled()
   expect(api.mutate).toHaveBeenCalledWith('/v1/admin/users/user-test/suspend', 'POST', { reason: 'payment_fraud' }, guarded)
-  await fireEvent.click(await screen.findByRole('button', { name: 'Unsuspend' }))
+  await fireEvent.click(await enabled('Unsuspend'))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 
@@ -608,7 +613,7 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
   expect(screen.getByText('Extended twice')).toBeTruthy()
   expect(screen.getByText('Not extended')).toBeTruthy()
   for (const [name, path, tooEarly] of [['Extend suspension', 'suspend', 23], ['Extend mail pause', 'mail-outbound', 29]] as const) {
-    await fireEvent.click(screen.getByRole('button', { name }))
+    await fireEvent.click(await enabled(name))
     expect(screen.getByText(/It now ends .+\. The person will be told the new end\./)).toBeTruthy()
     const confirm = () => screen.getAllByRole('button', { name }).at(-1) as HTMLButtonElement
     const end = screen.getByLabelText('Ends')
@@ -622,7 +627,7 @@ test('the owner sees when a withheld restriction ends, extends it and lifts it',
     expect(api.mutate).toHaveBeenLastCalledWith(`/v1/admin/users/user-test/${path}/extend`, 'POST', { endsAt: chosen.iso }, guarded)
     await waitFor(() => expect(screen.queryByLabelText('Ends')).toBeNull())
   }
-  await fireEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
+  await fireEvent.click(await enabled('Unsuspend'))
   expect(api.mutate).toHaveBeenLastCalledWith('/v1/admin/users/user-test/suspend', 'DELETE', undefined, guarded)
 })
 

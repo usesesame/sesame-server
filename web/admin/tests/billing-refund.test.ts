@@ -78,7 +78,9 @@ test('a second click and a refund still waiting on Stripe each say so', async ()
     [{ action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: true, refundPending: true }, 'That payment is already being refunded, so nothing changed.'],
   ] as const) {
     api.mutate.mockResolvedValueOnce({ refund: answer })
-    await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
+    const refund = within(detail).getByRole<HTMLButtonElement>('button', { name: 'Refund the latest payment' })
+    await waitFor(() => expect(refund.disabled).toBe(false))
+    await fireEvent.click(refund)
     await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
     await fireEvent.change(within(detail).getByLabelText('Reason, shown only to staff'), { target: { value: 'goodwill' } })
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
