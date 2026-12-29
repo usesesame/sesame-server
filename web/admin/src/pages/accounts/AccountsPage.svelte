@@ -11,9 +11,14 @@
 </script>
 
 <form class="toolbar" onsubmit={(event) => { event.preventDefault(); void page.find() }}><input class="search" type="search" aria-label="Find a user" placeholder="Username, full email address or account id" autocomplete="off" bind:value={page.query} /><button class="primary" type="submit" disabled={!page.query.trim()}>Find</button></form>
-{#each page.unread as { id, name, done } (id)}
-  <div class="health-failed account-unread"><span role="alert"><strong>{name}:</strong> {done} Its status could not be loaded again.</span><button type="button" aria-label={`Open ${name}`} onclick={() => page.open(id)}>Open</button></div>
+{#each page.unread as { id, name, done, failed } (id)}
+  {#if failed}
+    <div class="health-failed account-unread"><span role="alert"><strong>{name}:</strong> {done} Its status could not be loaded again.</span><button type="button" aria-label={`Open ${name}`} onclick={() => page.open(id)}>Open</button></div>
+  {:else}
+    <p class="account-unread" role="status"><strong>{name}:</strong> {done} Checking its status…</p>
+  {/if}
 {/each}
+{#if page.lookup === 'failed'}<p class="message error" role="alert">{page.lookupProblem}</p>{/if}
 {#if page.lookup === 'done' && page.users.length === 0}<p class="empty">No account has that username, email address or id.</p>{/if}
 <div class="split-view user-results">
   {#if page.users.length}

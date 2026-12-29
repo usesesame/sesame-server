@@ -33,7 +33,7 @@ export class SessionState {
   confirmBusy = $state(false)
 
   #pages: Record<Page, PageState> | undefined
-  #said = 0
+  #said = $state(0)
 
   connect(pages: Record<Page, PageState>) {
     this.#pages = pages
