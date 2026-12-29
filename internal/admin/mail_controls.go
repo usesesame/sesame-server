@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"usesesame.app/backend/internal/maildir"
@@ -14,7 +17,6 @@ const (
 	SendingLimitDayMax  = 2000
 	SendingLimitDaysMax = 90
 	heldBackPageSize    = 100
-	HeldBackPagesMax    = 1000
 )
 
 var OutgoingPauseHours = map[int]bool{1: true, 3: true, 12: true, 24: true}
@@ -51,6 +53,34 @@ type HeldBackPerson struct {
 	PausedReason string     `json:"pausedReason,omitempty"`
 	PausedUntil  *time.Time `json:"pausedUntil,omitempty"`
 	LimitUntil   *time.Time `json:"limitUntil,omitempty"`
+}
+
+type HeldBackPlace struct {
+	Paused    bool
+	Since     time.Time
+	AccountID string
+}
+
+var heldBackPlacePattern = regexp.MustCompile(`^([01])_([0-9]{1,16})_([A-Za-z0-9_-]{1,128})$`)
+
+func (p HeldBackPlace) String() string {
+	group := 1
+	if p.Paused {
+		group = 0
+	}
+	return fmt.Sprintf("%d_%d_%s", group, p.Since.UnixMicro(), p.AccountID)
+}
+
+func ParseHeldBackPlace(value string) (HeldBackPlace, bool) {
+	parts := heldBackPlacePattern.FindStringSubmatch(value)
+	if parts == nil {
+		return HeldBackPlace{}, false
+	}
+	since, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return HeldBackPlace{}, false
+	}
+	return HeldBackPlace{Paused: parts[1] == "0", Since: time.UnixMicro(since).UTC(), AccountID: parts[3]}, true
 }
 
 func (s *Store) SetSendingLimit(ctx context.Context, actor Account, accountID, ipHash string, mail *maildir.Service, change SendingLimitChange) error {
@@ -156,41 +186,53 @@ func (s *Store) ResumeOutgoingMail(ctx context.Context, actor Account, ipHash st
 	})
 }
 
-func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, page int, ipHash string) ([]HeldBackPerson, bool, error) {
+func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, after HeldBackPlace, ipHash string) ([]HeldBackPerson, string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, COALESCE(a.username, ''), COALESCE(a.email, ''), NOT m.outbound_enabled,
-			CASE WHEN m.outbound_enabled THEN '' ELSE COALESCE(m.outbound_paused_reason, '') END,
-			CASE WHEN m.outbound_paused_reason = $1 THEN m.outbound_paused_until END,
-			CASE WHEN m.outbound_limit_until > NOW() THEN m.outbound_limit_until END
-		FROM sesame_mail_mailboxes m
-		JOIN sesame_accounts a ON a.id = m.account_id
-		WHERE NOT m.outbound_enabled OR m.outbound_limit_until > NOW()
-		ORDER BY m.outbound_enabled, COALESCE(m.outbound_paused_at, m.outbound_limit_set_at) DESC NULLS LAST, a.id
-		LIMIT $2 OFFSET $3
-	`, staffReasonPrefix+ReasonWithheld, heldBackPageSize+1, (page-1)*heldBackPageSize)
+		SELECT held.id, held.username, held.email, NOT held.outbound_enabled, held.paused_reason, held.paused_until, held.limit_until, held.since
+		FROM (
+			SELECT a.id, COALESCE(a.username, '') AS username, COALESCE(a.email, '') AS email, m.outbound_enabled,
+				CASE WHEN m.outbound_enabled THEN '' ELSE COALESCE(m.outbound_paused_reason, '') END AS paused_reason,
+				CASE WHEN m.outbound_paused_reason = $1 THEN m.outbound_paused_until END AS paused_until,
+				CASE WHEN m.outbound_limit_until > NOW() THEN m.outbound_limit_until END AS limit_until,
+				COALESCE(m.outbound_paused_at, m.outbound_limit_set_at, 'epoch') AS since
+			FROM sesame_mail_mailboxes m
+			JOIN sesame_accounts a ON a.id = m.account_id
+			WHERE NOT m.outbound_enabled OR m.outbound_limit_until > NOW()
+		) held
+		WHERE $2 = '' OR held.outbound_enabled > $3
+			OR (held.outbound_enabled = $3 AND (held.since < $4 OR (held.since = $4 AND held.id > $2)))
+		ORDER BY held.outbound_enabled, held.since DESC, held.id
+		LIMIT $5
+	`, staffReasonPrefix+ReasonWithheld, after.AccountID, !after.Paused, after.Since, heldBackPageSize+1)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	defer rows.Close()
-	people := []HeldBackPerson{}
+	people, places := []HeldBackPerson{}, []HeldBackPlace{}
 	for rows.Next() {
 		var person HeldBackPerson
-		if err := rows.Scan(&person.AccountID, &person.Username, &person.Email, &person.Paused, &person.PausedReason, &person.PausedUntil, &person.LimitUntil); err != nil {
-			return nil, false, err
+		var since time.Time
+		if err := rows.Scan(&person.AccountID, &person.Username, &person.Email, &person.Paused, &person.PausedReason, &person.PausedUntil, &person.LimitUntil, &since); err != nil {
+			return nil, "", err
 		}
 		people = append(people, person)
+		places = append(places, HeldBackPlace{Paused: person.Paused, Since: since, AccountID: person.AccountID})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if err := rows.Close(); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	if err := s.recordSearch(ctx, actor, "mail.people.list", "account", map[string]any{"page": page}, ipHash); err != nil {
-		return nil, false, err
+	detail := map[string]any{}
+	if after.AccountID != "" {
+		detail["after"] = after.AccountID
+	}
+	if err := s.recordSearch(ctx, actor, "mail.people.list", "account", detail, ipHash); err != nil {
+		return nil, "", err
 	}
 	if len(people) > heldBackPageSize {
-		return people[:heldBackPageSize], true, nil
+		return people[:heldBackPageSize], places[heldBackPageSize-1].String(), nil
 	}
-	return people, false, nil
+	return people, "", nil
 }

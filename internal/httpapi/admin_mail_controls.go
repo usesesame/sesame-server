@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -153,21 +152,23 @@ func (a *api) adminPeopleHeldBack(response http.ResponseWriter, request *http.Re
 	if !ok || !a.requireMail(response) {
 		return
 	}
-	page := 1
-	if value := request.URL.Query().Get("page"); value != "" {
-		number, err := strconv.Atoi(value)
-		if err != nil || number < 1 || number > adminstore.HeldBackPagesMax {
-			writeError(response, http.StatusBadRequest, "invalid_page", "Choose a page from the list.")
+	var after adminstore.HeldBackPlace
+	if value := request.URL.Query().Get("after"); value != "" {
+		if after, ok = adminstore.ParseHeldBackPlace(value); !ok {
+			writeError(response, http.StatusBadRequest, "invalid_page", "Load the list again.")
 			return
 		}
-		page = number
 	}
-	people, more, err := a.config.Admin.PeopleHeldBack(request.Context(), actor, page, a.adminIPHash(request))
+	people, next, err := a.config.Admin.PeopleHeldBack(request.Context(), actor, after, a.adminIPHash(request))
 	if err != nil {
 		adminReadError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, map[string]any{"people": people, "more": more})
+	answer := map[string]any{"people": people}
+	if next != "" {
+		answer["next"] = next
+	}
+	writeJSON(response, http.StatusOK, answer)
 }
 
 func recipientsText(limit maildir.RecipientLimits) string {

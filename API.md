@@ -1329,12 +1329,14 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   pause, or answers `404` when none runs. Both need step-up and
   `mail:control`, exist only in the project profile and write
   `mail.outgoing.pause` or `mail.outgoing.resume`.
-- `GET /v1/admin/mail/people?page=` returns `{people,more}` for `users:read`,
+- `GET /v1/admin/mail/people?after=` returns `{people,next}` for `users:read`,
   100 people a page whose outgoing mail is paused or who have their own limit
   now, with the account ID, username, email, the pause reason and the ends.
-  `page` starts at 1 and is at most 1000, or the answer is `400 invalid_page`.
-  `more` says whether another page follows. It writes a `mail.people.list`
-  audit entry with the page.
+  `next` is there when more people follow. Send it back as `after` to read on
+  from the last person, even if somebody before them has left the list. Any
+  other `after` answers `400 invalid_page`. A read writes a `mail.people.list`
+  audit entry with the last account ID of the page before, and the same
+  administrator reading the same page again within a minute adds none.
 - `reason_withheld` is a suspension or pause whose reason the owner can't give
   yet. Only a `super` admin can set, change, extend or lift it, and anyone else
   gets `403 owner_only_restriction`. It needs `endsAt`, an RFC 3339 time at most

@@ -25,7 +25,7 @@ const queryParameters = {
     { name: 'query', required: true, schema: { type: 'string', minLength: 1, maxLength: 254 }, description: 'The username, full email address or account id of one account.' },
   ],
   'GET /v1/admin/mail/people': [
-    { name: 'page', schema: { type: 'integer', minimum: 1, maximum: 1000, default: 1 } },
+    { name: 'after', schema: { type: 'string', maxLength: 147 }, description: 'The `next` value of the answer before.' },
   ],
   'GET /v1/admin/audit': [
     { name: 'page', schema: { type: 'integer', minimum: 1, default: 1 } },

@@ -3576,13 +3576,12 @@
           {
             "in": "query",
             "required": false,
-            "name": "page",
+            "name": "after",
             "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000,
-              "default": 1
-            }
+              "type": "string",
+              "maxLength": 147
+            },
+            "description": "The `next` value of the answer before."
           }
         ],
         "responses": {

@@ -113,6 +113,35 @@ func TestAdminLoweredLimitSendsAStatementOfReasons(t *testing.T) {
 	}
 }
 
+func TestALimitWithOneLowerNumberStillGivesReasons(t *testing.T) {
+	for name, options := range map[string][]func(*Config){"mixed-emailed": nil, "mixed-stored": {func(config *Config) { config.EmailSender = nil }}} {
+		t.Run(name, func(t *testing.T) {
+			w := newMailControlsEnv(t, name, options...)
+			usual, emails := w.sending().Usual, len(w.outboxRows(w.email))
+			w.must(w.owner, http.MethodPost, "mail-limit", limitBody(int(usual.Hour)-1, 600, 7, "person_asked"))
+			notices, err := w.accounts.ListNotices(context.Background(), w.account)
+			if err != nil || len(notices) != 1 {
+				t.Fatalf("notices = %+v %v", notices, err)
+			}
+			if notices[0].Subject != "Statement of reasons: your Sesame sending limit" {
+				t.Fatalf("subject = %q", notices[0].Subject)
+			}
+			for _, want := range []string{fmt.Sprintf("%d recipients outside Sesame in 60 minutes and 600 in 24 hours", usual.Hour-1), "Ground: account holder request.", "How to contest this decision"} {
+				if !strings.Contains(notices[0].Body, want) {
+					t.Errorf("the notice lacks %q: %s", want, notices[0].Body)
+				}
+			}
+			emailed := options == nil
+			if sent := len(w.outboxRows(w.email)) - emails; (sent == 1) != emailed || sent > 1 {
+				t.Fatalf("%d emails", sent)
+			}
+			if w.audited("mail.limit.set", fmt.Sprintf(`{"lowered":true,"statementEmailed":%t}`, emailed)) != 1 {
+				t.Fatal("the audit record is wrong")
+			}
+		})
+	}
+}
+
 func TestAdminLimitRefusals(t *testing.T) {
 	w := newMailControlsEnv(t, "limit-refusals")
 	usual := w.sending().Usual
@@ -159,25 +188,37 @@ func TestLimitFailsWhenThePersonCannotBeTold(t *testing.T) {
 	}
 }
 
-type breakingSender struct{ transactionalRecordingSender }
+type breakingSender struct {
+	supportQueuedEmail
+	noticed []int
+}
 
 func (s *breakingSender) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
-	if err := s.transactionalRecordingSender.SendAccountEmailTx(ctx, tx, message); err != nil {
+	if err := s.supportQueuedEmail.SendAccountEmailTx(ctx, tx, message); err != nil {
 		return err
 	}
+	var notices int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_account_notices WHERE account_id = $1`, message.AccountID).Scan(&notices); err != nil {
+		return err
+	}
+	s.noticed = append(s.noticed, notices)
 	return errors.New("fictional outbox outage")
 }
 
 func TestLimitIsUndoneWhenTheNoticeFailsHalfway(t *testing.T) {
 	sender := &breakingSender{}
 	w := newMailControlsEnv(t, "limit-halfway", func(config *Config) { config.EmailSender = sender })
+	sender.db = w.db
 	for _, body := range []map[string]any{limitBody(5, 10, 1, "abuse"), limitBody(100, 800, 1, "person_asked")} {
-		audits, tried := w.audits(), len(sender.sent)
+		audits, tried := w.audits(), len(sender.noticed)
 		if recorder := w.call(w.owner, http.MethodPost, "mail-limit", body); recorder.Code < http.StatusInternalServerError {
 			t.Fatalf("a limit without a notice = %d %s", recorder.Code, recorder.Body)
 		}
-		if len(sender.sent) != tried+1 {
-			t.Fatal("the notice was not tried inside the change")
+		if len(sender.noticed) != tried+1 || sender.noticed[tried] != 1 {
+			t.Fatalf("the notice was not stored inside the change: %v", sender.noticed)
+		}
+		if notices, err := w.accounts.ListNotices(context.Background(), w.account); err != nil || len(notices) != 0 {
+			t.Fatalf("an account notice stayed after the change failed: %+v %v", notices, err)
 		}
 		if emails, records := len(w.outboxRows(w.email)), w.audits()-audits; emails != 0 || records != 0 {
 			t.Fatalf("%d emails and %d records stayed after the notice failed", emails, records)
@@ -273,6 +314,10 @@ func TestAdminPausesOutgoingMailForEveryone(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	ops := w.seedAdmin("pause-all-ops", adminstore.RoleOps)
+	records := func(actor adminstore.Account) int {
+		t.Helper()
+		return w.countSince(w.started, `SELECT COUNT(*) FROM sesame_admin_audit_log WHERE created_at >= $1 AND action LIKE 'mail.outgoing.%' AND admin_id = $2`, actor.ID)
+	}
 	call(ops, now, http.MethodPost, map[string]any{"hours": 1}, http.StatusForbidden, "admin_forbidden")
 	call(w.support, now, http.MethodPost, map[string]any{"hours": 1}, http.StatusForbidden, "admin_forbidden")
 	call(w.owner, now.Add(-time.Hour), http.MethodPost, map[string]any{"hours": 1}, http.StatusForbidden, "admin_step_up_required")
@@ -282,13 +327,22 @@ func TestAdminPausesOutgoingMailForEveryone(t *testing.T) {
 	if w.pauseAnswer(ops) != nil {
 		t.Fatal("a refused pause was stored")
 	}
+	for _, actor := range []adminstore.Account{ops, w.support, w.owner} {
+		if count := records(actor); count != 0 {
+			t.Fatalf("refused pauses left %d audit records for %s", count, actor.Role)
+		}
+	}
 	call(w.owner, now, http.MethodPost, map[string]any{"hours": 24}, http.StatusNoContent, "")
 	first := w.pauseAnswer(ops)
 	if first == nil || time.Until(first.EndsAt).Round(time.Minute) != 24*time.Hour {
 		t.Fatalf("pause = %+v", first)
 	}
 	for _, role := range []adminstore.Role{adminstore.RoleOps, adminstore.RoleSupport, adminstore.RoleBilling, adminstore.RoleReadonly} {
-		call(w.seedAdmin("pause-all-end-"+string(role), role), now, http.MethodDelete, nil, http.StatusForbidden, "admin_forbidden")
+		actor := w.seedAdmin("pause-all-end-"+string(role), role)
+		call(actor, now, http.MethodDelete, nil, http.StatusForbidden, "admin_forbidden")
+		if count := records(actor); count != 0 {
+			t.Fatalf("a refused %s left %d audit records", role, count)
+		}
 	}
 	call(w.owner, now.Add(-time.Hour), http.MethodDelete, nil, http.StatusForbidden, "admin_step_up_required")
 	if kept := w.pauseAnswer(ops); kept == nil || !kept.EndsAt.Equal(first.EndsAt) {
@@ -360,6 +414,22 @@ func TestPeopleHeldBackNeedsPeoplePermission(t *testing.T) {
 	}
 }
 
+func (w *withheldEnv) heldPage(after string) ([]adminstore.HeldBackPerson, string) {
+	w.t.Helper()
+	recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, "/v1/admin/mail/people?after="+after, nil)
+	var answer struct {
+		People []adminstore.HeldBackPerson `json:"people"`
+		Next   string                      `json:"next"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
+		w.t.Fatalf("page after %q = %d %s %v", after, recorder.Code, recorder.Body, err)
+	}
+	if len(answer.People) > 100 || (answer.Next != "" && len(answer.People) != 100) {
+		w.t.Fatalf("page after %q has %d people, next %q", after, len(answer.People), answer.Next)
+	}
+	return answer.People, answer.Next
+}
+
 func TestPeopleHeldBackComeInPages(t *testing.T) {
 	w := newMailControlsEnv(t, "held-pages")
 	const more = 101
@@ -368,35 +438,65 @@ func TestPeopleHeldBackComeInPages(t *testing.T) {
 		w.seedAccount(id, false)
 		w.seedMailbox(id)
 	}
-	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = 'staff_abuse', outbound_paused_at = NOW() WHERE account_id LIKE 'held-pages-___'`)
-	seen := map[string]int{}
-	for page := 1; ; page++ {
-		recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, fmt.Sprintf("/v1/admin/mail/people?page=%d", page), nil)
-		var answer struct {
-			People []adminstore.HeldBackPerson `json:"people"`
-			More   bool                        `json:"more"`
+	setups := map[string]string{
+		"paused at one time":               `UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = 'staff_abuse', outbound_paused_at = NOW() WHERE account_id LIKE 'held-pages-___'`,
+		"paused without a time":            `UPDATE sesame_mail_mailboxes SET outbound_enabled = FALSE, outbound_paused_reason = 'staff_abuse', outbound_paused_at = NULL WHERE account_id LIKE 'held-pages-___'`,
+		"one lower after a hundred paused": `UPDATE sesame_mail_mailboxes SET outbound_enabled = account_id > 'held-pages-099', outbound_paused_reason = CASE WHEN account_id > 'held-pages-099' THEN NULL ELSE 'staff_abuse' END, outbound_paused_at = CASE WHEN account_id > 'held-pages-099' THEN NULL ELSE NOW() END, outbound_limit_hour = 5, outbound_limit_day = 10, outbound_limit_set_at = NOW() - RIGHT(account_id, 3)::int * INTERVAL '1 microsecond', outbound_limit_until = NOW() + INTERVAL '1 day' WHERE account_id LIKE 'held-pages-___'`,
+	}
+	for name, setup := range setups {
+		w.exec(setup)
+		seen, pages := map[string]int{}, 0
+		for after := ""; pages == 0 || after != ""; pages++ {
+			var people []adminstore.HeldBackPerson
+			people, after = w.heldPage(after)
+			for _, person := range people {
+				seen[person.AccountID]++
+			}
 		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
-			t.Fatalf("page %d = %d %s %v", page, recorder.Code, recorder.Body, err)
+		if pages < 2 {
+			t.Fatalf("%s: %d pages", name, pages)
 		}
-		if len(answer.People) > 100 || (answer.More && len(answer.People) != 100) {
-			t.Fatalf("page %d has %d people, more %t", page, len(answer.People), answer.More)
+		for index := range more {
+			if id := fmt.Sprintf("held-pages-%03d", index); seen[id] != 1 {
+				t.Errorf("%s: %s was listed %d times", name, id, seen[id])
+			}
 		}
-		for _, person := range answer.People {
-			seen[person.AccountID]++
+	}
+	for _, after := range []string{"0", "2_1_held", "0__held", "0_1_", "0_-1_held", "0_1_held%20back", "0_99999999999999999_held", "0_1_%ff", "two"} {
+		if recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, "/v1/admin/mail/people?after="+after, nil); recorder.Code != http.StatusBadRequest || errorCode(t, recorder) != "invalid_page" {
+			t.Errorf("after %s = %d %s", after, recorder.Code, recorder.Body)
 		}
-		if !answer.More {
-			break
+	}
+	w.heldPage("1_9999999999999999_held")
+}
+
+func TestNobodyIsSkippedWhenALimitEndsBetweenPages(t *testing.T) {
+	w := newMailControlsEnv(t, "held-ending")
+	const more = 101
+	for index := range more {
+		id := fmt.Sprintf("held-ending-%03d", index)
+		w.seedAccount(id, false)
+		w.seedMailbox(id)
+	}
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_enabled = TRUE, outbound_paused_reason = NULL, outbound_paused_at = NULL, outbound_limit_hour = 5, outbound_limit_day = 10, outbound_limit_set_at = NOW(), outbound_limit_until = NOW() + INTERVAL '1 day' WHERE account_id LIKE 'held-ending-___'`)
+	seen := map[string]bool{}
+	people, after := w.heldPage("")
+	for _, person := range people {
+		seen[person.AccountID] = true
+	}
+	if after == "" {
+		t.Fatal("there is no second page")
+	}
+	w.exec(`UPDATE sesame_mail_mailboxes SET outbound_limit_set_at = NOW() - INTERVAL '2 days', outbound_limit_until = NOW() - INTERVAL '1 day' WHERE account_id = 'held-ending-000'`)
+	for after != "" {
+		people, after = w.heldPage(after)
+		for _, person := range people {
+			seen[person.AccountID] = true
 		}
 	}
 	for index := range more {
-		if id := fmt.Sprintf("held-pages-%03d", index); seen[id] != 1 {
-			t.Errorf("%s was listed %d times", id, seen[id])
-		}
-	}
-	for _, page := range []string{"0", "-1", "1001", "two", "1.5"} {
-		if recorder := w.adminCall(w.support, time.Now().UTC(), http.MethodGet, "/v1/admin/mail/people?page="+page, nil); recorder.Code != http.StatusBadRequest || errorCode(t, recorder) != "invalid_page" {
-			t.Errorf("page %s = %d %s", page, recorder.Code, recorder.Body)
+		if id := fmt.Sprintf("held-ending-%03d", index); !seen[id] {
+			t.Errorf("%s was skipped", id)
 		}
 	}
 }

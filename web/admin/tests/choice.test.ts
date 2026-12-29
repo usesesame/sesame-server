@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import Choice from '../src/lib/Choice.svelte'
 
@@ -53,4 +54,22 @@ test('Escape and a click outside close it without a choice', async () => {
   await fireEvent.pointerDown(document.body)
   expect(screen.queryByRole('menu')).toBeNull()
   expect(trigger().textContent).toContain('Spam')
+})
+
+test('works from the keyboard and reads back the choice', async () => {
+  const onPick = vi.fn()
+  const { rerender } = render(Choice, { label: 'What happened', options, value: '', placeholder: 'Choose a reason', onPick })
+  await userEvent.tab()
+  expect(document.activeElement).toBe(trigger())
+  expect(screen.getByRole('button', { name: 'What happened', description: 'Choose a reason' })).toBeTruthy()
+  await userEvent.keyboard('{ArrowDown}')
+  expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'Spam' }))
+  await userEvent.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}')
+  expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'Phishing' }))
+  await userEvent.keyboard('{Enter}')
+  expect(onPick).toHaveBeenCalledExactlyOnceWith('phishing')
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(document.activeElement).toBe(trigger())
+  await rerender({ value: 'phishing' })
+  expect(screen.getByRole('button', { name: 'What happened', description: 'Phishing' })).toBeTruthy()
 })

@@ -41,10 +41,11 @@ const PROBLEMS: Record<MailProblem, (current: MailReading) => News> = {
 }
 const ORDER = Object.keys(PROBLEMS) as MailProblem[]
 
-type LiveMailState = { report: LiveMailReport | null; failed: boolean }
+type LiveMailState = { report: LiveMailReport | null; failed: boolean; changing?: boolean }
 
 export function liveMailNews(live: LiveMailState): News[] | null {
   const readings = readingNews(live)
+  if (live.changing) return (readings ?? []).filter((news) => news.level !== 'ok')
   const pause = !live.failed && live.report?.outgoingPause
   if (!pause) return readings
   const others = (readings ?? []).filter((news) => news.level !== 'ok')

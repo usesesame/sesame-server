@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import Choice from '../lib/Choice.svelte'
   import ConfirmRow from '../lib/ConfirmRow.svelte'
-  import { heldBackNow, runningPause, wakeAtNextEnd } from '../lib/mail/ending'
   import { PAUSE_LENGTHS, heldBackState } from '../lib/mail/limits'
   import { moment } from '../lib/mail/readings'
   import type { SessionState } from '../session/session.svelte'
@@ -10,12 +10,17 @@
   const { session, page, onOpenAccount }: { session: SessionState; page: MailState; onOpenAccount: (id: string) => void } = $props()
 
   const LENGTHS = PAUSE_LENGTHS.map(({ hours, name }) => ({ value: hours, label: name }))
-  let now = $state(Date.now())
-  const pause = $derived(runningPause(page.live.report?.outgoingPause, now))
-  const people = $derived(page.held && heldBackNow(page.held.people, now))
-  $effect(() => wakeAtNextEnd([pause?.endsAt, ...(people ?? []).map((person) => person.limitUntil)], now, (time) => { now = time }))
+  const pause = $derived(page.live.report?.outgoingPause)
+  const people = $derived(page.held?.people)
   const invitation = $derived(session.canControlMail ? ' Find a person to pause or limit their mail.' : '')
   const asking = $derived(session.pending === 'mail-pause' || session.pending === 'mail-resume')
+  const started = $derived(pause?.startedAt)
+  let askedAbout: string | undefined
+  $effect(() => {
+    if (started === askedAbout) return
+    askedAbout = started
+    if (untrack(() => asking)) session.pending = ''
+  })
 </script>
 
 {#if pause !== undefined}
@@ -26,6 +31,8 @@
         <h3 id="mail-outside">Mail to outside addresses</h3>
         {#if page.live.failed}
           <div class="health-failed"><span role="alert">Could not be checked.</span><button type="button" onclick={page.live.check}>Try again</button></div>
+        {:else if page.live.changing}
+          <p class="mail-outside-state" role="status">Checking…</p>
         {:else}
           <p class="mail-outside-state"><i class="state {pause ? 'warn' : ''}" aria-hidden="true"></i>{pause ? `Paused for everyone until ${moment(pause.endsAt)}` : 'Goes out as usual'}</p>
           {#if session.canControlMail}
@@ -61,7 +68,7 @@
             {:else}
               <p class="empty">Nobody right now.{invitation}</p>
             {/each}
-            {#if page.held?.more}<div class="confirm-actions"><button type="button" class="quiet-button" onclick={page.loadMoreHeld} disabled={page.heldLoading}>Show more</button></div>{/if}
+            {#if page.held?.next}<div class="confirm-actions"><button type="button" class="quiet-button" onclick={page.loadMoreHeld} disabled={page.heldLoading}>Show more</button></div>{/if}
           {:else if page.heldFailed}
             <div class="health-failed"><span role="alert">The list could not be loaded.</span><button type="button" onclick={page.loadHeld}>Try again</button></div>
           {:else}

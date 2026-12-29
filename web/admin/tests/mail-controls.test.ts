@@ -6,6 +6,8 @@ import { heldBackNow, runningPause, wakeAtNextEnd, withLimitOfNow } from '../src
 import { heldBackState, isHigher, isLower, limitProblem } from '../src/lib/mail/limits'
 import { liveMailNews } from '../src/lib/mail/readings'
 import type { HeldBackPerson, LiveMailReport, OutgoingPause, Role, Sending } from '../src/lib/types'
+import { MailState } from '../src/pages/mailState.svelte'
+import type { SessionState } from '../src/session/session.svelte'
 import { FakeAdminServer, account, lookUp, openSection, press, refusal } from './fakeAdminServer'
 import { choose } from './choices'
 
@@ -19,7 +21,7 @@ function start(role: Role = 'super', people: HeldBackPerson[] = []) {
   server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: pause })
   server.routes[`POST ${PAUSE}`] = (call) => { pause = { startedAt: later(0), endsAt: later((call.body as { hours: number }).hours) } }
   server.routes[`DELETE ${PAUSE}`] = () => { pause = null }
-  server.routes['GET /v1/admin/mail/people'] = () => ({ people, more: false })
+  server.routes['GET /v1/admin/mail/people'] = () => ({ people })
   render(App)
   return server
 }
@@ -74,7 +76,7 @@ test('cancelling changes nothing, and a refused pause is not shown as active', a
   await press('Pause for everyone')
   await press('Pause for everyone')
   await screen.findByText('No change was committed.')
-  expect(outside().getByText('Goes out as usual')).toBeTruthy()
+  await outside().findByText('Goes out as usual')
 })
 
 test('ops sees the pause without controls or names, and a server without Mail shows neither', async () => {
@@ -116,7 +118,7 @@ test('does not call mail as usual when the state could not be checked', async ()
 test('shows more people and does not repeat somebody who moved between pages', async () => {
   const server = start()
   const person = (name: string): HeldBackPerson => ({ accountId: name, username: name, paused: true, pausedReason: 'staff_abuse' })
-  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.endsWith('?page=2') ? { people: [person('second'), person('third')], more: false } : { people: [person('first'), person('second')], more: true }
+  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.endsWith('?after=0_5_second') ? { people: [person('second'), person('third')] } : { people: [person('first'), person('second')], next: '0_5_second' }
   await openSection('Mail')
   await press('Show more')
   await screen.findByRole('button', { name: /^third/ })
@@ -126,7 +128,7 @@ test('shows more people and does not repeat somebody who moved between pages', a
 
 test('a failed next page keeps the people already shown', async () => {
   const server = start()
-  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.endsWith('?page=2') ? refusal(503, 'x', 'The next people could not be loaded.') : { people: [{ accountId: 'first', username: 'first', paused: true, pausedReason: 'staff_abuse' }], more: true }
+  server.routes['GET /v1/admin/mail/people'] = (call) => call.path.includes('?after=') ? refusal(503, 'x', 'The next people could not be loaded.') : { people: [{ accountId: 'first', username: 'first', paused: true, pausedReason: 'staff_abuse' }], next: '0_5_first' }
   await openSection('Mail')
   await press('Show more')
   await screen.findByText('The next people could not be loaded.')
@@ -182,12 +184,106 @@ test('the open account and the list drop a limit when it ends', async () => {
   expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
 })
 
+function hold<T>() {
+  let release: (value: T) => void = () => {}
+  const answer = new Promise<T>((resolve) => { release = resolve })
+  return { answer, release }
+}
+
+test('neither the old state nor its buttons stay while a change is being checked', async () => {
+  const server = start()
+  await openSection('Mail')
+  await screen.findByText('Goes out as usual')
+  const health = hold<unknown>()
+  server.routes['GET /v1/admin/mail/health'] = () => health.answer
+  await press('Pause for everyone')
+  await press('Pause for everyone')
+  await outside().findByText('Checking…')
+  expect(outside().queryByText('Goes out as usual')).toBeNull()
+  expect(outside().queryByRole('button')).toBeNull()
+  health.release({ configured: false, outgoingPause: { startedAt: later(0), endsAt: later(24) } })
+  await outside().findByText(/^Paused for everyone until/)
+  expect(outside().getByRole('button', { name: 'Resume now' })).toBeTruthy()
+  const resumed = hold<unknown>()
+  server.routes['GET /v1/admin/mail/health'] = () => resumed.answer
+  await press('Resume now')
+  await press('Resume now')
+  await outside().findByText('Checking…')
+  expect(within(screen.getByRole('list', { name: 'Mail status' })).queryByText(/Sending is paused/)).toBeNull()
+  resumed.release({ configured: false, outgoingPause: null })
+  await outside().findByText('Goes out as usual')
+})
+
+test('when the pause ends, the header, the card and an open question about it change together', async () => {
+  const server = start()
+  server.routes['GET /v1/admin/mail/health'] = () => ({ configured: false, outgoingPause: { startedAt: later(-1), endsAt: new Date(Date.now() + 1200).toISOString() } })
+  await openSection('Mail')
+  await press('Resume now')
+  const status = within(screen.getByRole('list', { name: 'Mail status' }))
+  expect(status.getByText(/^Sending is paused until/)).toBeTruthy()
+  await outside().findByText('Goes out as usual', undefined, { timeout: 3000 })
+  expect(status.queryByText(/^Sending is paused until/)).toBeNull()
+  expect(outside().queryByRole('button', { name: 'Resume now' })).toBeNull()
+  expect(outside().queryByText('Let everyone send to outside addresses again?')).toBeNull()
+  expect(outside().getByRole('button', { name: 'Pause for everyone' })).toBeTruthy()
+  expect(server.changes()).toEqual([])
+})
+
+test('an open account is read again when its limit ends, because the usual limit may have changed', async () => {
+  const server = start()
+  await openAccount(server, { usual: { hour: 15, day: 50 }, limit: { hour: 100, day: 600 }, endsAt: new Date(Date.now() + 1200).toISOString() })
+  await press('Use usual limit')
+  expect(screen.getByText(/to the usual limit of 15 people an hour and 50 a day/)).toBeTruthy()
+  server.accounts = [account('mira', { mailbox: { address: 'mira@mail.example.invalid', outboundEnabled: true, sending: { usual, limit: usual, sent: { hour: 12, day: 64 } } } })]
+  await screen.findByText(/^Sent to 12 of 30 people in the last hour, 64 of 150/, undefined, { timeout: 3000 })
+  expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
+  await press('Change sending limit')
+  expect((screen.getByLabelText('An hour') as HTMLInputElement).value).toBe('30')
+  expect((screen.getByLabelText('A day') as HTMLInputElement).value).toBe('150')
+  expect(server.changes()).toEqual([])
+})
+
+test('the list is read again when a timed pause should end, until the server has lifted it', async () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-29T12:00:00Z') })
+  const answers: { people: HeldBackPerson[]; next?: string }[] = []
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path.includes('/mail/people')) {
+      paths.push(path)
+      return Response.json(answers.shift())
+    }
+    return Response.json({ configured: false, outgoingPause: null })
+  })
+  const timed: HeldBackPerson = { accountId: 'jonas', paused: true, pausedReason: 'staff_reason_withheld', pausedUntil: '2026-12-29T12:01:00Z' }
+  const other: HeldBackPerson = { accountId: 'mira', paused: true, pausedReason: 'staff_abuse' }
+  const page = new MailState({ canUsers: true, page: 'mail', showError: vi.fn() } as unknown as SessionState)
+  answers.push({ people: [timed], next: '0_1_jonas' }, { people: [other] })
+  await page.enter()
+  await page.loadMoreHeld()
+  expect(page.held?.people.map((person) => person.accountId)).toEqual(['jonas', 'mira'])
+  answers.push({ people: [timed], next: '0_1_jonas' }, { people: [other] })
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(paths).toHaveLength(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(paths).toHaveLength(4)
+  expect(page.held?.people.map((person) => person.accountId)).toEqual(['jonas', 'mira'])
+  answers.push({ people: [other] })
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(paths).toHaveLength(5)
+  expect(page.held?.people.map((person) => person.accountId)).toEqual(['mira'])
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(paths).toHaveLength(5)
+  page.leave()
+  expect(vi.getTimerCount()).toBe(0)
+  vi.useRealTimers()
+})
+
 test('says when the list of people could not be loaded', async () => {
   const server = start()
   server.routes['GET /v1/admin/mail/people'] = () => refusal(503, 'x', 'Down')
   await openSection('Mail')
   await screen.findByText('The list could not be loaded.')
-  server.routes['GET /v1/admin/mail/people'] = () => ({ people: [], more: false })
+  server.routes['GET /v1/admin/mail/people'] = () => ({ people: [] })
   await press('Try again')
   await screen.findByText(/^Nobody right now/)
 })

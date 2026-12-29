@@ -1,9 +1,27 @@
 import { mutate, request } from '../lib/api'
+import { RECHECK, heldBackNow, wakeAtNextEnd } from '../lib/mail/ending'
 import { LiveMail } from '../lib/mail/liveMail.svelte'
 import type { HeldBackPerson } from '../lib/types'
 import type { PageState, SessionState } from '../session/session.svelte'
 
-type HeldBack = { people: HeldBackPerson[]; more: boolean }
+type HeldBack = { people: HeldBackPerson[]; next?: string }
+
+const PEOPLE = '/v1/admin/mail/people'
+
+function nextPeople(next: string) {
+  return request<HeldBack>(`${PEOPLE}?after=${encodeURIComponent(next)}`)
+}
+
+function joined(held: HeldBack, more: HeldBack): HeldBack {
+  const known = new Set(held.people.map((person) => person.accountId))
+  return { people: [...held.people, ...more.people.filter((person) => !known.has(person.accountId))], next: more.next }
+}
+
+async function readPeople(atLeast: number) {
+  let held = await request<HeldBack>(PEOPLE)
+  while (held.next && held.people.length < atLeast) held = joined(held, await nextPeople(held.next))
+  return held
+}
 
 export class MailState implements PageState {
   readonly live = new LiveMail()
@@ -14,7 +32,7 @@ export class MailState implements PageState {
 
   readonly #session: SessionState
   #turn = 0
-  #page = 1
+  #stopClock: (() => void) | undefined
 
   constructor(session: SessionState) {
     this.#session = session
@@ -26,6 +44,7 @@ export class MailState implements PageState {
 
   leave() {
     this.live.stop()
+    this.#stopClock?.()
     this.#turn++
     this.held = null
     this.heldLoading = false
@@ -35,28 +54,39 @@ export class MailState implements PageState {
   loadHeld = async () => {
     if (!this.#session.canUsers) return
     const turn = ++this.#turn
-    const answer = await request<HeldBack>('/v1/admin/mail/people').catch(() => null)
+    const answer = await readPeople(0).catch(() => null)
     if (turn !== this.#turn) return
-    this.held = answer
     this.heldFailed = !answer
-    this.heldLoading = false
-    this.#page = 1
+    this.#show(answer)
   }
 
   loadMoreHeld = async () => {
-    if (!this.held?.more || this.heldLoading) return
+    if (!this.held?.next || this.heldLoading) return
     const turn = this.#turn
     this.heldLoading = true
-    const answer = await request<HeldBack>(`/v1/admin/mail/people?page=${this.#page + 1}`).catch((reason) => {
+    const answer = await nextPeople(this.held.next).catch((reason) => {
       if (turn === this.#turn) this.#session.showError(reason)
       return null
     })
     if (turn !== this.#turn) return
+    this.#show(answer ? joined(this.held, answer) : this.held)
+  }
+
+  #show(held: HeldBack | null) {
+    this.held = held
     this.heldLoading = false
-    if (!answer) return
-    this.#page++
-    const known = new Set(this.held.people.map((person) => person.accountId))
-    this.held = { people: [...this.held.people, ...answer.people.filter((person) => !known.has(person.accountId))], more: answer.more }
+    this.#stopClock?.()
+    this.#stopClock = held ? wakeAtNextEnd(held.people.map((person) => person.paused ? person.pausedUntil : person.limitUntil), Date.now(), (now) => void this.#dropEnded(now), RECHECK) : undefined
+  }
+
+  async #dropEnded(now: number) {
+    if (!this.held) return
+    const wanted = this.held.people.length + (this.heldLoading ? 1 : 0)
+    const kept = { ...this.held, people: heldBackNow(this.held.people, now) }
+    this.held = kept
+    const turn = ++this.#turn
+    const answer = await readPeople(wanted).catch(() => null)
+    if (turn === this.#turn) this.#show(answer ?? kept)
   }
 
   ask(confirmation: 'mail-pause' | 'mail-resume') {
@@ -84,7 +114,7 @@ export class MailState implements PageState {
       session.showError(reason)
     } finally {
       session.confirmBusy = false
-      if (session.page === 'mail') await this.live.check()
+      if (session.page === 'mail') await this.live.checkAfterChange()
     }
   }
 }

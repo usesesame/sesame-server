@@ -3,7 +3,7 @@
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
   import { date } from '../../lib/format'
   import { SUSPEND_REASON_LABELS, accountName, outboundState } from '../../lib/labels'
-  import { wakeAtNextEnd, withLimitOfNow } from '../../lib/mail/ending'
+  import { RECHECK, wakeAtNextEnd, withLimitOfNow } from '../../lib/mail/ending'
   import { sendingUse } from '../../lib/mail/limits'
   import type { User } from '../../lib/types'
   import { REASON_WITHHELD, extensionCount, withheldEnd } from '../../lib/withheld'
@@ -17,7 +17,10 @@
 
   let now = $state(Date.now())
   const user = $derived(withLimitOfNow(loaded, now))
-  $effect(() => wakeAtNextEnd([loaded.mailbox?.sending?.endsAt], now, (time) => { now = time }))
+  $effect(() => wakeAtNextEnd([loaded.mailbox?.sending?.endsAt], now, (time) => {
+    now = time
+    void page.limitEnded()
+  }, RECHECK))
 </script>
 
 <aside class="detail"><div class="detail-head"><h2>{accountName(user)}</h2><button aria-label="Close details" onclick={() => page.closeDetails()}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div><dl><div><dt>Created</dt><dd>{date(user.createdAt)}</dd></div>{#if user.username}<div><dt>Username</dt><dd>{user.username}</dd></div><div><dt>Recovery email</dt><dd>{user.email ? `${user.email}${user.emailVerified ? '' : ', not confirmed'}` : 'None'}</dd></div>{:else}<div><dt>Email</dt><dd>{user.emailVerified ? 'Verified' : 'Not verified'}</dd></div>{/if}</dl>

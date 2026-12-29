@@ -117,6 +117,15 @@ export class AccountsState implements PageState {
     }
   }
 
+  async limitEnded() {
+    const id = this.selected?.id
+    if (!id) return
+    if (this.#session.pending === 'user-usual-limit') this.cancel()
+    const turn = this.#turn
+    const answer = await request<{ user: User }>(`/v1/admin/users/${id}`).catch(() => null)
+    if (answer && turn === this.#turn && this.selected?.id === id) this.selected = answer.user
+  }
+
   async change(action: string, method: 'POST' | 'DELETE', body?: unknown) {
     const session = this.#session
     if (!this.selected || session.busy) return

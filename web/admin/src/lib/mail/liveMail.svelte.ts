@@ -1,5 +1,6 @@
 import { request } from '../api'
 import type { LiveMailReport } from '../types'
+import { runningPause, wakeAtNextEnd } from './ending'
 
 const EVERY = 30_000
 
@@ -11,9 +12,11 @@ function silent(report: LiveMailReport): LiveMailReport {
 export class LiveMail {
   report = $state.raw<LiveMailReport | null>(null)
   failed = $state(false)
+  changing = $state(false)
   #turn = 0
   #timer: ReturnType<typeof setTimeout> | undefined
   #expiry: ReturnType<typeof setTimeout> | undefined
+  #stopPauseClock: (() => void) | undefined
 
   get known() {
     return !!this.report || this.failed
@@ -29,21 +32,37 @@ export class LiveMail {
     const fresh = answer?.configured && answer.current?.freshForMs
     const left = fresh ? asked + fresh - performance.now() : EVERY
     this.failed = !answer
-    if (answer) this.report = left > 0 ? answer : silent(answer)
+    this.changing = false
+    if (answer) {
+      this.report = left > 0 ? answer : silent(answer)
+      this.#stopPauseClock?.()
+      this.#stopPauseClock = wakeAtNextEnd([answer.outgoingPause?.endsAt], Date.now(), this.#endPause)
+    }
     if (fresh && left > 0) this.#expiry = setTimeout(this.#expire, left)
     this.#timer = setTimeout(this.#again, Math.min(EVERY, Math.max(0, left) + 250))
   }
 
+  checkAfterChange() {
+    this.changing = true
+    return this.check()
+  }
+
   stop() {
     this.#rest()
+    this.#stopPauseClock?.()
     clearTimeout(this.#expiry)
     this.#turn++
     this.report = null
     this.failed = false
+    this.changing = false
   }
 
   #expire = () => {
     if (this.report) this.report = silent(this.report)
+  }
+
+  #endPause = (now: number) => {
+    if (this.report) this.report = { ...this.report, outgoingPause: runningPause(this.report.outgoingPause, now) }
   }
 
   #again = () => {

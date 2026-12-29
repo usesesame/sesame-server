@@ -153,7 +153,7 @@ export class FakeAdminServer {
     if (path === 'audit' || path === 'audit/me') return { entries: [{ id: 1, adminEmail: this.signedIn.email, action: 'user.suspend', targetType: 'account', targetId: 'account-one', detail: {}, createdAt: '2026-11-01T00:00:00Z' }] }
     if (path === 'system/health') return health
     if (path === 'mail/health') return { configured: false } satisfies LiveMailReport
-    if (path === 'mail/people') return { people: [], more: false }
+    if (path === 'mail/people') return { people: [] }
     if (path === 'system/config') return { supportNotifyEmailConfigured: true, emailDeliveryConfigured: true }
     return refusal(404, 'not_found', 'Not found.')
   }
