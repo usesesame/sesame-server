@@ -38,7 +38,7 @@ func seedEmailAccount(t *testing.T, db *sql.DB, id, email string, verified bool)
 func seedUsernameSession(t *testing.T, store *PostgresStore, accountID string, marker byte) []byte {
 	t.Helper()
 	tokenHash := bytes.Repeat([]byte{marker}, 32)
-	if err := store.CreateSession(context.Background(), accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(context.Background(), accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour), "Browser"); err != nil {
 		t.Fatalf("create session for %s: %v", accountID, err)
 	}
 	return tokenHash

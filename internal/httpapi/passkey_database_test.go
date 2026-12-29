@@ -51,7 +51,11 @@ func TestPasskeyVerificationWithDatabaseSessions(t *testing.T) {
 				}
 			})
 			c := newPasskeyTestClient(t)
-			c.handler = New(Config{AllowedOrigin: passkeyTestOrigin, Accounts: store, Passkeys: wa})
+			service := New(Config{AllowedOrigin: passkeyTestOrigin, Accounts: store, Passkeys: wa})
+			c.handler = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				request.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36")
+				service.ServeHTTP(response, request)
+			})
 			c.store.credential.ID = handle
 			credential, err := json.Marshal(c.store.credential)
 			if err != nil {
@@ -125,6 +129,9 @@ func TestPasskeyVerificationWithDatabaseSessions(t *testing.T) {
 			}
 			if sessions != want {
 				t.Fatalf("stored %d account sessions, want %d", sessions, want)
+			}
+			if want == 1 {
+				assertSessionLabel(t, store, accountID, "Chrome on Android")
 			}
 			if tc.status != http.StatusOK && c.cookies["sesame_session"] != nil {
 				t.Fatal("rejected login set a session cookie")
@@ -287,7 +294,7 @@ func addTestPasskey(t *testing.T, store *accounts.PostgresStore, accountID strin
 	if _, err := rand.Read(sessionHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), sessionHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, sessionGeneration(t, store, accountID), sessionHash, time.Now().UTC().Add(time.Hour), "Browser"); err != nil {
 		t.Fatalf("create the session that adds the passkey: %v", err)
 	}
 	if err := store.AddCredential(ctx, accountID, sessionHash, credentialID, credential, "Fictional passkey"); err != nil {

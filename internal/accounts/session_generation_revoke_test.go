@@ -64,7 +64,7 @@ func TestEveryWayToRevokeAllSessionsRaisesTheSecurityGeneration(t *testing.T) {
 				t.Fatalf("seed account: %v", err)
 			}
 			before := securityGenerationOf(t, db, accountID)
-			if err := store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{byte(90 + index)}, 32), now.Add(time.Hour)); err != nil {
+			if err := store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{byte(90 + index)}, 32), now.Add(time.Hour), "Browser"); err != nil {
 				t.Fatalf("seed session: %v", err)
 			}
 			if err := path.run(accountID); err != nil {
@@ -73,7 +73,7 @@ func TestEveryWayToRevokeAllSessionsRaisesTheSecurityGeneration(t *testing.T) {
 			if after := securityGenerationOf(t, db, accountID); after <= before {
 				t.Fatalf("%s left the security generation at %d", path.name, after)
 			}
-			if err := store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{byte(120 + index)}, 32), now.Add(time.Hour)); err == nil {
+			if err := store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{byte(120 + index)}, 32), now.Add(time.Hour), "Browser"); err == nil {
 				t.Fatalf("a sign-in that read the generation before %s still got a session", path.name)
 			}
 		})

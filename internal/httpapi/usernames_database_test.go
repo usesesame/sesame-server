@@ -37,7 +37,7 @@ func (e *preHijackEnv) usernameClient(t *testing.T, username, email string) (*pr
 	if err != nil {
 		t.Fatalf("session token: %v", err)
 	}
-	if err := e.store.CreateSession(ctx, accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := e.store.CreateSession(ctx, accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour), "Browser"); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	client := newPreHijackClient(t, e)
@@ -148,7 +148,7 @@ func oidcBrowserSession(t *testing.T, handler http.Handler, store *accounts.Post
 	if err != nil {
 		t.Fatalf("session token: %v", err)
 	}
-	if err := store.CreateSession(ctx, accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour)); err != nil {
+	if err := store.CreateSession(ctx, accountID, 0, tokenHash, time.Now().UTC().Add(time.Hour), "Browser"); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	csrfRequest := httptest.NewRequest(http.MethodGet, "/v1/auth/csrf", nil)
