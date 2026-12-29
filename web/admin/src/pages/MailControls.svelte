@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
   import Choice from '../lib/Choice.svelte'
   import ConfirmRow from '../lib/ConfirmRow.svelte'
   import { PAUSE_LENGTHS, heldBackState } from '../lib/mail/limits'
@@ -14,13 +13,6 @@
   const people = $derived(page.held?.people)
   const invitation = $derived(session.canControlMail ? ' Find a person to pause or limit their mail.' : '')
   const asking = $derived(session.pending === 'mail-pause' || session.pending === 'mail-resume')
-  const shown = $derived(pause ? `${pause.startedAt} ${pause.endsAt}` : '')
-  let askedAbout = ''
-  $effect(() => {
-    if (shown === askedAbout) return
-    askedAbout = shown
-    untrack(() => page.pauseChanged())
-  })
 </script>
 
 {#if pause !== undefined}

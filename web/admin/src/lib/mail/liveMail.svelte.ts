@@ -17,6 +17,11 @@ export class LiveMail {
   #timer: ReturnType<typeof setTimeout> | undefined
   #expiry: ReturnType<typeof setTimeout> | undefined
   #stopPauseClock: (() => void) | undefined
+  readonly #onChange: () => void
+
+  constructor(onChange = () => {}) {
+    this.#onChange = onChange
+  }
 
   get known() {
     return !!this.report || this.failed
@@ -40,6 +45,7 @@ export class LiveMail {
       this.#stopPauseClock?.()
       this.#stopPauseClock = wakeAtNextEnd([outgoingPause?.endsAt], now, this.#endPause)
     }
+    this.#onChange()
     if (fresh && left > 0) this.#expiry = setTimeout(this.#expire, left)
     this.#timer = setTimeout(this.#again, Math.min(EVERY, Math.max(0, left) + 250))
   }
@@ -65,6 +71,7 @@ export class LiveMail {
 
   #endPause = (now: number) => {
     if (this.report) this.report = { ...this.report, outgoingPause: runningPause(this.report.outgoingPause, now) }
+    this.#onChange()
   }
 
   #again = () => {

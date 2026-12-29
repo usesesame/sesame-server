@@ -4,16 +4,22 @@
   import EndField from '../../lib/EndField.svelte'
   import { date } from '../../lib/format'
   import { OUTBOUND_PAUSE_REASON_LABELS, STATEMENT_SOURCE_LABELS, SUSPEND_REASON_LABELS, WARNING_REASON_LABELS, accountHasMail, accountName, outboundState, statementDelivery } from '../../lib/labels'
+  import { over } from '../../lib/mail/ending'
   import type { User } from '../../lib/types'
   import { EXTEND_LIMIT, FIRST_LIMIT, REASON_WITHHELD, choosableReasons, endInRange, withheldEnd, type Measure } from '../../lib/withheld'
   import type { SessionState } from '../../session/session.svelte'
   import type { AccountsState } from './accountsState.svelte'
   import LimitForm from './LimitForm.svelte'
 
-  const { session, page, user }: { session: SessionState; page: AccountsState; user: User } = $props()
+  const { session, page, user, now }: { session: SessionState; page: AccountsState; user: User; now: number } = $props()
 
   const working = $derived(session.confirmBusy || session.busy)
   const restrictionReady = $derived(page.form.reason !== '' && (page.form.reason !== REASON_WITHHELD || endInRange(page.form.restrictionEnd, FIRST_LIMIT)))
+
+  function mayExtend(measure: Measure) {
+    const end = withheldEnd(user, measure)
+    return end !== '' && !over(end, now)
+  }
 
   function mayLift(measure: Measure) {
     return session.isSuper || !withheldEnd(user, measure)
@@ -30,7 +36,7 @@
   {/if}
 {/snippet}
 
-<div class="action-grid"><button onclick={() => page.change('beta', user.betaAccess ? 'DELETE' : 'POST')} disabled={session.busy}>{user.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => page.ask('user-sessions')} disabled={session.busy || session.pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => page.ask('user-warn')} disabled={session.busy || session.pending === 'user-warn'}>Warn</button>{#if user.mailbox}{#if user.mailbox.outboundEnabled}<button onclick={() => page.ask('user-pause-mail')} disabled={session.busy || session.pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else if mayLift('mail-outbound')}<button onclick={() => page.ask('user-resume-mail')} disabled={session.busy || session.pending === 'user-resume-mail'}>Resume outgoing mail</button>{#if withheldEnd(user, 'mail-outbound')}<button onclick={() => page.ask('extend-mail-outbound')} disabled={session.busy || session.pending === 'extend-mail-outbound'}>Extend mail pause</button>{/if}{/if}{#if session.canControlMail && user.mailbox.sending}{@const sending = user.mailbox.sending}<button onclick={() => page.askLimit(sending.limit)} disabled={session.busy || session.pending === 'user-limit-mail'}>Change sending limit</button>{#if sending.endsAt}<button onclick={() => page.ask('user-usual-limit')} disabled={session.busy || session.pending === 'user-usual-limit'}>Use usual limit</button>{/if}{/if}{/if}{#if mayLift('suspend')}<button onclick={() => user.suspendedAt ? page.change('suspend', 'DELETE') : page.ask('user-suspend')} disabled={session.busy || session.pending === 'user-suspend'}>{user.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if withheldEnd(user, 'suspend')}<button onclick={() => page.ask('extend-suspend')} disabled={session.busy || session.pending === 'extend-suspend'}>Extend suspension</button>{/if}{/if}{#if session.isSuper}<button class="danger" onclick={() => page.ask('user-delete')} disabled={session.busy || session.pending === 'user-delete'}>Delete account</button>{/if}</div>
+<div class="action-grid"><button onclick={() => page.change('beta', user.betaAccess ? 'DELETE' : 'POST')} disabled={session.busy}>{user.betaAccess ? 'Revoke beta' : 'Grant beta'}</button><button onclick={() => page.ask('user-sessions')} disabled={session.busy || session.pending === 'user-sessions'}>Revoke sessions</button><button onclick={() => page.ask('user-warn')} disabled={session.busy || session.pending === 'user-warn'}>Warn</button>{#if user.mailbox}{#if user.mailbox.outboundEnabled}<button onclick={() => page.ask('user-pause-mail')} disabled={session.busy || session.pending === 'user-pause-mail'}>Pause outgoing mail</button>{:else if mayLift('mail-outbound')}<button onclick={() => page.ask('user-resume-mail')} disabled={session.busy || session.pending === 'user-resume-mail'}>Resume outgoing mail</button>{#if mayExtend('mail-outbound')}<button onclick={() => page.ask('extend-mail-outbound')} disabled={session.busy || session.pending === 'extend-mail-outbound'}>Extend mail pause</button>{/if}{/if}{#if session.canControlMail && user.mailbox.sending}{@const sending = user.mailbox.sending}<button onclick={() => page.askLimit(sending.limit)} disabled={session.busy || session.pending === 'user-limit-mail'}>Change sending limit</button>{#if sending.endsAt}<button onclick={() => page.ask('user-usual-limit')} disabled={session.busy || session.pending === 'user-usual-limit'}>Use usual limit</button>{/if}{/if}{/if}{#if mayLift('suspend')}<button onclick={() => user.suspendedAt ? page.change('suspend', 'DELETE') : page.ask('user-suspend')} disabled={session.busy || session.pending === 'user-suspend'}>{user.suspendedAt ? 'Unsuspend' : 'Suspend'}</button>{#if mayExtend('suspend')}<button onclick={() => page.ask('extend-suspend')} disabled={session.busy || session.pending === 'extend-suspend'}>Extend suspension</button>{/if}{/if}{#if session.isSuper}<button class="danger" onclick={() => page.ask('user-delete')} disabled={session.busy || session.pending === 'user-delete'}>Delete account</button>{/if}</div>
 {#if session.pending === 'user-sessions'}
   <ConfirmRow message={`Sign ${accountName(user)} out of every website session? They can sign in again.`} action="Revoke all sessions" busy={working} onConfirm={() => page.confirm('sessions', 'DELETE')} onCancel={() => page.cancel()} />
 {:else if session.pending === 'user-suspend'}

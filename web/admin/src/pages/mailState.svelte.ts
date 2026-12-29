@@ -1,5 +1,5 @@
 import { mutate, request } from '../lib/api'
-import { Attempt, CHANGED_MEANWHILE, wasStopped } from '../lib/attempt'
+import { Attempt, wasStopped } from '../lib/attempt'
 import { RECHECK, heldBackNow, wakeAtNextEnd } from '../lib/mail/ending'
 import { LiveMail } from '../lib/mail/liveMail.svelte'
 import type { HeldBackPerson } from '../lib/types'
@@ -7,6 +7,7 @@ import type { PageState, SessionState } from '../session/session.svelte'
 
 type HeldBack = { people: HeldBackPerson[]; next?: string }
 
+const UNKNOWN = 'Mail could not be checked while you were confirming, so nothing was done.'
 const PEOPLE = '/v1/admin/mail/people'
 
 function nextPeople(next: string) {
@@ -25,7 +26,7 @@ async function readPeople(atLeast: number) {
 }
 
 export class MailState implements PageState {
-  readonly live = new LiveMail()
+  readonly live = new LiveMail(() => this.#comparePause())
   held = $state.raw<HeldBack | null>(null)
   heldFailed = $state(false)
   heldLoading = $state(false)
@@ -36,6 +37,7 @@ export class MailState implements PageState {
   #reading: Promise<void> = Promise.resolve()
   #stopClock: (() => void) | undefined
   #attempt: Attempt | undefined
+  #seenPause = ''
 
   constructor(session: SessionState) {
     this.#session = session
@@ -107,8 +109,12 @@ export class MailState implements PageState {
     this.#session.pending = confirmation
   }
 
-  pauseChanged() {
-    this.#attempt?.stop()
+  #comparePause() {
+    const pause = this.live.report?.outgoingPause
+    const seen = this.live.failed ? 'failed' : pause ? `${pause.startedAt} ${pause.endsAt}` : String(pause)
+    if (seen === this.#seenPause) return
+    this.#seenPause = seen
+    this.#attempt?.stop(this.live.failed ? UNKNOWN : undefined)
     if (this.#session.pending === 'mail-pause' || this.#session.pending === 'mail-resume') this.#session.pending = ''
   }
 
@@ -124,7 +130,8 @@ export class MailState implements PageState {
     const session = this.#session
     if (session.confirmBusy) return
     session.confirmBusy = true
-    const attempt = new Attempt()
+    const end = this.live.report?.outgoingPause?.endsAt
+    const attempt = new Attempt(end ? Date.parse(end) : Infinity)
     this.#attempt = attempt
     try {
       await mutate('/v1/admin/mail/outgoing-pause', method, body, attempt.guard)
@@ -132,7 +139,7 @@ export class MailState implements PageState {
       session.showNotice(done)
     } catch (reason) {
       if (!wasStopped(reason)) session.showError(reason)
-      else if (session.page === 'mail') session.showError(CHANGED_MEANWHILE)
+      else if (session.page === 'mail') session.showError(new Error(attempt.why))
     } finally {
       session.confirmBusy = false
       if (session.page === 'mail') await this.live.checkAfterChange()

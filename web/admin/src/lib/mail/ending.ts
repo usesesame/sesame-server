@@ -3,7 +3,7 @@ import type { HeldBackPerson, OutgoingPause, User } from '../types'
 const LONGEST_WAIT = 2 ** 31 - 1
 export const RECHECK = 30_000
 
-function over(end: string | undefined, now: number): boolean {
+export function over(end: string | undefined, now: number): boolean {
   return !!end && Date.parse(end) <= now
 }
 
@@ -28,8 +28,14 @@ export function withoutLimit(user: User): User {
   return user.mailbox ? { ...user, mailbox: { ...user.mailbox, sending: undefined } } : user
 }
 
-export function endsOf({ mailbox, suspendedAt, suspendedUntil }: User) {
-  return [mailbox?.sending?.endsAt, mailbox?.outboundEnabled ? undefined : mailbox?.outboundPausedUntil, suspendedAt && suspendedUntil]
+export const END_OF = {
+  'mail-limit': ({ mailbox }: User) => mailbox?.sending?.endsAt,
+  'mail-outbound': ({ mailbox }: User) => mailbox?.outboundEnabled ? undefined : mailbox?.outboundPausedUntil,
+  suspend: ({ suspendedAt, suspendedUntil }: User) => suspendedAt ? suspendedUntil : undefined,
+}
+
+export function endsOf(user: User) {
+  return Object.values(END_OF).map((endOf) => endOf(user))
 }
 
 export function heldBackNow(people: HeldBackPerson[], now: number): HeldBackPerson[] {
