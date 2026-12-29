@@ -531,7 +531,7 @@ test('a change that was saved cannot be sent again when the account cannot be re
   await screen.findByText(DONE)
   expect(screen.queryByRole('group', { name: 'Confirm the change' })).toBeNull()
   read.release(refusal(503, 'x', 'Down'))
-  await screen.findByText(`${DONE} The account could not be loaded again, so it was closed. Open it to see how it is now.`)
+  await screen.findByText(`${DONE} Its status could not be loaded again.`)
   expect(screen.queryByRole('button', { name: 'Use usual limit' })).toBeNull()
   server.routes['GET /v1/admin/users/mira'] = () => ({ user: withMail({ sending: { ...limited(later(9)), limit: { hour: 80, day: 700 } } }) })
   await fireEvent.click(screen.getByRole('row', { name: /^mira/ }))
@@ -547,7 +547,7 @@ test('a refund that went through still says so when the account cannot be read a
   await pick(screen.getByLabelText('Reason, shown only to staff'), 'goodwill')
   server.routes['GET /v1/admin/users/mira'] = () => refusal(503, 'x', 'Down')
   await press('Refund payment')
-  await screen.findByText(/^Refunded 10\.00 EUR\..* The account could not be loaded again, so it was closed\./)
+  await screen.findByText(/^Refunded 10\.00 EUR\..* Its status could not be loaded again\./)
   expect(screen.queryByText('Laptop of mira')).toBeNull()
 })
 

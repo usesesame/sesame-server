@@ -513,6 +513,8 @@ code, dd, td small { overflow-wrap: anywhere; }
 .services .warn { color: var(--warn-text); }
 .services .bad { color: var(--danger); font-weight: var(--weight-bold); }
 .health-failed { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: .75rem; color: var(--danger); }
+.account-unread { margin-bottom: 1rem; padding-top: 0; }
+.account-unread strong { color: inherit; }
 .overview-three dl { padding-top: .5rem; }
 .overview-three dl div { min-height: 1.875rem; align-items: center; border: 0; padding: 0; font-size: var(--type-3); }
 .overview-three dd { font-weight: var(--weight-bold); }

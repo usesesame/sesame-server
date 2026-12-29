@@ -2,9 +2,10 @@ import { writable } from 'svelte/store'
 import { APIError, mutate, request } from '../../lib/api'
 import { Attempt, wasStopped } from '../../lib/attempt'
 import { END_OF, over } from '../../lib/mail/ending'
+import { accountName } from '../../lib/labels'
 import type { InviteCreation, SendingLimit, User } from '../../lib/types'
 import { REASON_WITHHELD, type Measure } from '../../lib/withheld'
-import type { PageState, SessionState } from '../../session/session.svelte'
+import type { Message, PageState, SessionState } from '../../session/session.svelte'
 import { refundSentence, type RefundAction, type RefundAnswer, type RefundPreview } from './refund'
 
 type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; licenceEnd: string; refundReason: string; refundAction: '' | RefundAction; limitHour: number | null; limitDay: number | null; limitDays: number }
@@ -29,17 +30,17 @@ const SUBJECTS = Object.keys(STATE_OF) as Subject[]
 const ALSO_AFTER_THE_END = 'user-resume-mail'
 const LEFT = 'You left this account before confirming, so nothing was done.'
 const CHANGED = 'User account updated and the action was audited.'
-const CLOSED = 'The account could not be loaded again, so it was closed. Open it to see how it is now.'
-const NOT_REFRESHED = 'Its status could not be loaded again. Open it to see how it is now.'
 const INCOMPLETE = 'The server sent an incomplete answer. Try again.'
 
-type Answers = { asked: number; settled: number; written: number; done: string; warning: string; newest: Promise<void> }
+export type Saved = { id: string; name: string; done: string }
+type Answers = { asked: number; settled: number; written: number; saved: Saved | null; said: Message | null; known: User | null; newest: Promise<void> }
 
 export class AccountsState implements PageState {
   query = $state('')
   lookup = $state<'idle' | 'loading' | 'done' | 'failed'>('idle')
   users = $state.raw<User[]>([])
   outdated = $state.raw<readonly string[]>([])
+  unread = $state.raw<readonly Saved[]>([])
   selected = $state.raw<User | null>(null)
   form = $state(emptyForm())
   refundPreview = $state.raw<RefundPreview | null>(null)
@@ -51,6 +52,7 @@ export class AccountsState implements PageState {
   #turn = 0
   #attempt: Attempt | undefined
   #opening = ''
+  #refusal: Message | null = null
   #moment = 0
   readonly #answers = new Map<string, Answers>()
   readonly #deleted = new Set<string>()
@@ -74,7 +76,8 @@ export class AccountsState implements PageState {
     this.outdated = []
     this.query = ''
     this.lookup = 'idle'
-    for (const answers of this.#answers.values()) answers.done = ''
+    this.unread = []
+    for (const answers of this.#answers.values()) answers.saved = answers.known = null
   }
 
   #clearForm() {
@@ -121,18 +124,18 @@ export class AccountsState implements PageState {
 
   #answersFor(id: string) {
     let answers = this.#answers.get(id)
-    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, written: 0, done: '', warning: '', newest: Promise.resolve() })
+    if (!answers) this.#answers.set(id, answers = { asked: 0, settled: 0, written: 0, saved: null, said: null, known: null, newest: Promise.resolve() })
     return answers
   }
 
-  #accept(id: string, asked: number) {
+  #accept(id: string, asked: number, user: User) {
     const answers = this.#answersFor(id)
     if (asked < answers.settled) return false
     answers.settled = asked
     if (asked < answers.written) return true
-    answers.done = ''
-    if (answers.warning && this.#session.error === answers.warning) this.#session.error = ''
-    answers.warning = ''
+    answers.known = user
+    answers.saved = null
+    this.unread = this.unread.filter((saved) => saved.id !== id)
     this.outdated = this.outdated.filter((known) => known !== id)
     return true
   }
@@ -148,7 +151,7 @@ export class AccountsState implements PageState {
       const { user } = await request<{ user?: User }>(`/v1/admin/users/${id}`)
       if (user?.id !== id) throw new Error(INCOMPLETE)
       if (asked < answers.asked) return answers.newest
-      if (!this.#accept(id, asked)) return
+      if (!this.#accept(id, asked, user)) return
       this.users = this.users.map((row) => row.id === id ? user : row)
       if (this.#opening !== id && this.selected?.id !== id) return
       this.#show(user)
@@ -162,29 +165,28 @@ export class AccountsState implements PageState {
   }
 
   #unread(id: string, answers: Answers, reason: unknown) {
-    const { done } = answers
+    const session = this.#session
+    const { saved, said } = answers
     const wanted = this.#opening === id
-    const listed = this.users.some((row) => row.id === id)
     if (wanted) this.#opening = ''
-    if (!done) {
-      if (wanted) this.#session.showError(reason)
-      return
+    if (session.page !== 'users') return
+    if (saved && !this.unread.includes(saved)) {
+      this.#closeAccount(id)
+      if (said?.showing()) session.clearMessages()
+      this.unread = [...this.unread, saved]
+      if (this.users.some((row) => row.id === id)) this.outdated = [...this.outdated, id]
+    } else if (wanted) {
+      const text = reason instanceof Error ? reason.message : 'The account could not be loaded.'
+      this.#refusal = session.showError(new Error(said?.showing() ? `${session.notice} ${text}` : text))
     }
-    const closed = this.#closeAccount(id)
-    if (!closed && !wanted && !listed && this.lookup === 'loading') return
-    answers.done = ''
-    if (listed) this.outdated = [...this.outdated, id]
-    if (!closed && !wanted && !listed) return
-    answers.warning = `${done} ${closed ? CLOSED : NOT_REFRESHED}`
-    this.#session.showError(new Error(answers.warning))
   }
 
-  #readAfter(id: string, done: string) {
-    this.#session.showNotice(done)
-    const answers = this.#answersFor(id)
+  #readAfter(user: User, done: string) {
+    const answers = this.#answersFor(user.id)
+    answers.said = this.#session.showNotice(done)
     answers.written = ++this.#moment
-    answers.done = done
-    return this.#read(id)
+    answers.saved = { id: user.id, name: accountName(user), done }
+    return this.#read(user.id)
   }
 
   #deadline(user: User, action: string) {
@@ -206,11 +208,9 @@ export class AccountsState implements PageState {
       const { users } = await request<{ users?: User[] }>(`/v1/admin/users?query=${encodeURIComponent(term)}`)
       if (turn !== this.#turn) return
       if (!Array.isArray(users) || users.some((user) => !user?.id)) throw new Error(INCOMPLETE)
-      this.users = users.filter((user) => !this.#deleted.has(user.id))
+      this.users = users.filter((user) => !this.#deleted.has(user.id)).map((user) => this.#accept(user.id, asked, user) ? user : this.#answersFor(user.id).known ?? user)
       this.lookup = 'done'
-      const ids = this.users.map(({ id }) => id)
-      for (const id of ids) this.#accept(id, asked)
-      this.outdated = ids.filter((id) => asked < this.#answersFor(id).written)
+      this.outdated = this.users.map(({ id }) => id).filter((id) => this.#answersFor(id).settled < this.#answersFor(id).written)
       if (this.users.length === 1) await this.open(this.users[0].id)
       else for (const id of this.outdated) void this.#read(id)
     } catch (reason) {
@@ -227,6 +227,7 @@ export class AccountsState implements PageState {
 
   async open(id: string) {
     if (this.selected?.id !== id) this.#drop()
+    if (this.#refusal?.showing()) this.#session.clearMessages()
     this.#opening = id
     await this.#read(id)
   }
@@ -243,14 +244,14 @@ export class AccountsState implements PageState {
   async change(action: string, method: 'POST' | 'DELETE', body?: unknown, settle = () => {}) {
     const session = this.#session
     if (!this.selected || session.busy) return
-    const { id } = this.selected
+    const user = this.selected
     session.busy = true
-    const attempt = new Attempt(this.#deadline(this.selected, action), action.split('/')[0])
+    const attempt = new Attempt(this.#deadline(user, action), action.split('/')[0])
     this.#attempt = attempt
     try {
-      await mutate(`/v1/admin/users/${id}/${action}`, method, body, attempt.guard)
+      await mutate(`/v1/admin/users/${user.id}/${action}`, method, body, attempt.guard)
       settle()
-      await this.#readAfter(id, CHANGED)
+      await this.#readAfter(user, CHANGED)
     } catch (reason) {
       if (this.#refused(reason, attempt)) settle()
     } finally {
@@ -366,7 +367,8 @@ export class AccountsState implements PageState {
     const session = this.#session
     const { refundReason: reason, refundAction: action } = this.form
     if (!this.selected || session.busy || session.confirmBusy || !reason || !action || !this.refundPreview) return
-    const { id } = this.selected
+    const user = this.selected
+    const { id } = user
     const settle = this.#settleQuestion()
     session.confirmBusy = true
     session.busy = true
@@ -374,7 +376,7 @@ export class AccountsState implements PageState {
       const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action, reason, invoiceId: this.refundPreview.payment.invoiceId })
       settle()
       this.billingRefresh += 1
-      await this.#readAfter(id, refundSentence(answer.refund))
+      await this.#readAfter(user, refundSentence(answer.refund))
     } catch (failure) {
       session.showError(failure)
       if (failure instanceof APIError && failure.code === 'refund_payment_changed' && this.selected?.id === id) {
