@@ -624,6 +624,19 @@ test('a search answered after a change was saved replaces the answer that is sti
   expect([screen.queryByText(DONE), screen.queryByText(CHECKING), screen.queryByText(NOT_REFRESHED)]).toEqual([null, null, null])
 })
 
+test('an account answer from before a search does not replace what the search found', async () => {
+  await open(withLimit(100))
+  const [refresh] = hold(`GET ${MIRA}`)
+  await sendUsualLimit()
+  await screen.findByText(DONE)
+  server.accounts = [suspended(), account('jonas')]
+  await lookUp('both')
+  await screen.findByRole('row', { name: /^mira/ })
+  expect([status('mira'), details('mira')]).toEqual(['Suspended', null])
+  await refresh({ user: account('mira') })
+  expect([status('mira'), details('mira')]).toEqual(['Suspended', null])
+})
+
 test('an account that could not be opened does not take over the page later', async () => {
   await open(withLimit(100))
   const [change] = hold(`POST ${MIRA}/suspend`)

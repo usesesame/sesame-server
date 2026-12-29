@@ -142,7 +142,6 @@ export class AccountsState implements PageState {
     const answers = this.#answersFor(id)
     if (asked < answers.settled || asked < answers.asked) return false
     answers.settled = asked
-    if (asked < answers.written) return true
     answers.known = user
     this.#saved = this.#saved.filter((saved) => saved.id !== id)
     this.outdated = this.outdated.filter((known) => known !== id)
