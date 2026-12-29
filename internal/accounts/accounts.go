@@ -67,7 +67,7 @@ type Store interface {
 	Register(context.Context, string, string, []byte, time.Time) (User, error)
 	FindByEmail(context.Context, string) (User, string, error)
 	FindByID(context.Context, string) (User, string, error)
-	CreateSession(context.Context, string, int64, []byte, time.Time) error
+	CreateSession(context.Context, string, int64, []byte, time.Time, string) error
 	UserBySession(context.Context, []byte) (User, error)
 	DeleteSession(context.Context, []byte) error
 	UpdatePassword(context.Context, string, int64, string) error
@@ -295,7 +295,7 @@ func (s *PostgresStore) FindByID(ctx context.Context, accountID string) (User, s
 	return user, passwordHash, err
 }
 
-func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, expectedGeneration int64, tokenHash []byte, expiresAt time.Time) error {
+func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, expectedGeneration int64, tokenHash []byte, expiresAt time.Time, label string) error {
 	sessionID, err := newID()
 	if err != nil {
 		return err
@@ -303,10 +303,10 @@ func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, exp
 	now := time.Now().UTC()
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
-		SELECT $1, $2, id, $4, 'Browser', $5, $5 FROM sesame_accounts
+		SELECT $1, $2, id, $4, $7, $5, $5 FROM sesame_accounts
 		WHERE id = $3 AND security_generation = $6 AND suspended_at IS NULL
 		FOR SHARE
-	`, sessionID, tokenHash, accountID, expiresAt, now, expectedGeneration)
+	`, sessionID, tokenHash, accountID, expiresAt, now, expectedGeneration, sessionLabel(label))
 	if err != nil {
 		return err
 	}

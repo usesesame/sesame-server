@@ -20,7 +20,7 @@ func TestASignInFinishingDuringARecoveryWaitsForItAndIsRefused(t *testing.T) {
 	recovery := holdAccountLock(t, db, accountID, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`)
 	finished := make(chan error, 1)
 	go func() {
-		finished <- store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{191}, 32), time.Now().UTC().Add(time.Hour))
+		finished <- store.CreateSession(ctx, accountID, before, bytes.Repeat([]byte{191}, 32), time.Now().UTC().Add(time.Hour), "Browser")
 	}()
 	waitForBlockedCount(t, db, 1)
 	if _, err := recovery.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
