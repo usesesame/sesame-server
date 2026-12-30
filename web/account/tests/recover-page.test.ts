@@ -51,6 +51,15 @@ test('a recovery code sets a new password and shows the replacement code once', 
   expect(assign).toHaveBeenCalledWith('/account')
 })
 
+test('a common password keeps the recovery code, so only the password has to be typed again', async () => {
+  auth.recoverWithCode.mockRejectedValue(new ApiError('That password is easy to guess.', { code: 'common_password', status: 400 }))
+  render(RecoverPage, { onAuthenticated: vi.fn() })
+  await fill('ada', 'abcde-fghjk-mnpqr-stvwx-yz012', 'password1234')
+  expect((await screen.findByRole('alert')).textContent).toContain('That password is easy to guess.')
+  expect((screen.getByLabelText('Recovery code') as HTMLInputElement).value).toBe('abcde-fghjk-mnpqr-stvwx-yz012')
+  expect((screen.getAllByLabelText(/new password/i)[0] as HTMLInputElement).value).toBe('')
+})
+
 test('a wrong code shows the server message and clears the code and passwords', async () => {
   auth.recoverWithCode.mockRejectedValue(new ApiError('The username or recovery code is incorrect.', { code: 'invalid_recovery_code', status: 401 }))
   render(RecoverPage, { onAuthenticated: vi.fn() })

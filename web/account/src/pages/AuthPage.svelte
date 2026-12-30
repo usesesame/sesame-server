@@ -235,6 +235,9 @@
     } else if (failure instanceof ApiError && failure.code === 'invalid_email') {
       fieldErrors = { recoveryEmail: failure.message }
       await focusFirstProblem()
+    } else if (failure instanceof ApiError && failure.code === 'common_password') {
+      fieldErrors = { password: failure.message }
+      await focusFirstProblem()
     } else {
       await showError(failure, 'The account service is temporarily unavailable.')
     }
