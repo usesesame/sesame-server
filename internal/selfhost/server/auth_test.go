@@ -333,6 +333,7 @@ func TestSetupRejectsBadTokensExpiredTokensAndBadInput(t *testing.T) {
 		{"unknown token", map[string]string{"token": strings.Repeat("a", 43), "name": "Dana", "password": testPassword, "code": "123456"}, "setup_token_invalid"},
 		{"short token", map[string]string{"token": "short", "name": "Dana", "password": testPassword, "code": "123456"}, "invalid_setup"},
 		{"short password", map[string]string{"token": issue.Token, "name": "Dana", "password": "short", "code": "123456"}, "invalid_setup"},
+		{"common password", map[string]string{"token": issue.Token, "name": "Dana", "password": "Password2024!", "code": "123456"}, "common_password"},
 		{"blank name", map[string]string{"token": issue.Token, "name": "  ", "password": testPassword, "code": "123456"}, "invalid_setup"},
 		{"letters in code", map[string]string{"token": issue.Token, "name": "Dana", "password": testPassword, "code": "abcdef"}, "invalid_setup"},
 		{"wrong code", map[string]string{"token": issue.Token, "name": "Dana", "password": testPassword, "code": "000000"}, "invalid_setup"},

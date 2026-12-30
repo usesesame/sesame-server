@@ -136,6 +136,10 @@ func (s *server) setupComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_setup", "Use a name of up to 64 characters, a password of 12 to 1024 characters and the current six digit code.")
 		return
 	}
+	if authkit.CommonPassword(input.Password) {
+		writeError(w, http.StatusBadRequest, "common_password", "That password is easy to guess. Choose a less common one.")
+		return
+	}
 	login, err := s.cfg.Store.CompleteSetup(r.Context(), selfhost.CompleteSetupInput{
 		Token: input.Token, Name: name, Password: input.Password, Code: input.Code, UserAgent: userAgent(r), UpdateChecks: input.UpdateChecks,
 	})
