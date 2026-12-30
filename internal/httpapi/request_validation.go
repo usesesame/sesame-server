@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"net/http"
 	"net/mail"
 	"strings"
+
+	"usesesame.app/backend/internal/authkit"
 )
 
 // Returns nothing on rejection, so a caller cannot put attacker-controlled
@@ -20,6 +23,14 @@ func normalizedEmail(value string) (string, bool) {
 }
 
 func validPassword(value string) bool { return len(value) >= 12 && len(value) <= 1024 }
+
+func refuseCommonPassword(response http.ResponseWriter, password string) bool {
+	if !authkit.CommonPassword(password) {
+		return false
+	}
+	writeError(response, http.StatusBadRequest, "common_password", "That password is easy to guess. Choose a less common one.")
+	return true
+}
 
 func validDeviceName(value string) bool {
 	name := strings.TrimSpace(value)

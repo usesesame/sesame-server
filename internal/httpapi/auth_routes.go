@@ -92,6 +92,9 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 		writeError(response, http.StatusBadRequest, "invalid_registration", "Use a valid email address and a password of 12 to 1024 characters.")
 		return
 	}
+	if refuseCommonPassword(response, input.Password) {
+		return
+	}
 	if !a.spendWorkProof(response, request, "register", input.Work) {
 		return
 	}
@@ -310,6 +313,9 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusBadRequest, "invalid_password", "Use a new password of 12 to 1024 characters.")
 		return
 	}
+	if refuseCommonPassword(response, input.NewPassword) {
+		return
+	}
 	unchanged, decided := checkPassword(response, request, passwordHash, input.NewPassword)
 	if !decided {
 		return
@@ -396,6 +402,9 @@ func (a *api) setupPassword(response http.ResponseWriter, request *http.Request)
 	}
 	if !validPassword(input.NewPassword) {
 		writeError(response, http.StatusBadRequest, "invalid_password", "Use a new password of 12 to 1024 characters.")
+		return
+	}
+	if refuseCommonPassword(response, input.NewPassword) {
 		return
 	}
 	needsConfirmation, ok := a.passwordSetupNeedsConfirmation(response, request, user)

@@ -273,6 +273,9 @@ func (a *api) adminSetupComplete(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusBadRequest, "invalid_admin_setup", "Use a password of 12 to 1024 characters and the current six-digit MFA code.")
 		return
 	}
+	if refuseCommonPassword(response, input.Password) {
+		return
+	}
 	_, secret, err := store.SetupDetails(request.Context(), adminstore.HashToken(input.Token), time.Now().UTC())
 	counter, totpOK := adminstore.VerifyTOTP(secret, input.Code, time.Now().UTC())
 	if err != nil || !totpOK {

@@ -75,6 +75,9 @@ func (a *api) registerUsername(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusBadRequest, "invalid_registration", "Use a password of 12 to 1024 characters.")
 		return
 	}
+	if refuseCommonPassword(response, input.Password) {
+		return
+	}
 	recoveryEmail := ""
 	if strings.TrimSpace(input.RecoveryEmail) != "" {
 		email, valid := normalizedEmail(input.RecoveryEmail)
@@ -184,6 +187,9 @@ func (a *api) confirmRecoveryCode(response http.ResponseWriter, request *http.Re
 	}
 	if !validPassword(input.NewPassword) {
 		writeError(response, http.StatusBadRequest, "invalid_password", "Use a new password of 12 to 1024 characters.")
+		return
+	}
+	if refuseCommonPassword(response, input.NewPassword) {
 		return
 	}
 	const refusal = "That username and recovery code do not match."
