@@ -749,7 +749,7 @@
         <RecoveryCodeStep code={newCode.code} username={newCode.username} reason={newCode.reason} continueLabel="Done" onDone={codeSaved} />
       </section>
     {:else if setup}
-      <TwoStepSetup {setup} onDone={twoStepTurnedOn} onCancel={() => { setup = null }} />
+      <TwoStepSetup {setup} bind:busy onDone={twoStepTurnedOn} onCancel={() => { setup = null }} />
     {:else if tab === 'overview'}
       {#if account.ready && !account.username}
         <section class="group" aria-labelledby="username-title" transition:fold>

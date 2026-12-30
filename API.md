@@ -448,9 +448,11 @@ that applies the account change. A password reset also revokes every linked
 desktop token in that transaction. A password reset and a completed email
 change both remove every passkey on the account in that transaction, including
 one added while the link was pending, except as described above for an account
-with two-step sign-in or passkey only sign-in. A passkey-only account signs in with the
-new password after a reset, and after an email change its account summary
-reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
+with two-step sign-in or passkey-only sign-in. An account without a password
+signs in with the new password after a reset. After an email change, one that
+removed its password signs in with a passkey it kept, and any other reports
+`credentialSetupRequired` in its account summary until it adds a password or a
+passkey. A completed email change also
 sends the security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of

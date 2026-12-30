@@ -302,3 +302,13 @@ test('an email change on a protected account leads to a new sign-in instead of t
   expect(screen.queryByRole('link', { name: 'Open account' })).toBeNull()
   expect(onAuthenticated).not.toHaveBeenCalled()
 })
+
+test('an account suspended before the reset code is sent shows the notice and how to appeal', async () => {
+  await askForReset('second_step_required')
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  await fireEvent.input(await screen.findByLabelText('Code from your authenticator app'), { target: { value: '333333' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect(await screen.findByText(statement.body)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'contact support' })).toBeTruthy()
+  expect((screen.getByLabelText('Confirm new password') as HTMLInputElement).value).toBe('')
+})

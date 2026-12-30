@@ -72,7 +72,7 @@ type Store interface {
 	DeleteSession(context.Context, []byte) error
 	UpdatePassword(context.Context, string, int64, string) error
 	DeleteAccountSessions(context.Context, string) error
-	DeleteAccount(context.Context, string) error
+	DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error
 	Ping(context.Context) error
 	Close() error
 }
@@ -350,12 +350,16 @@ func (s *PostgresStore) DeleteAccountSessions(ctx context.Context, accountID str
 	return tx.Commit()
 }
 
-func (s *PostgresStore) DeleteAccount(ctx context.Context, accountID string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+func (s *PostgresStore) DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1 AND security_generation = $2`, accountID, expectedGeneration)
 	if err != nil {
 		return err
 	}
-	return affectedOrNotFound(result)
+	err = affectedOrNotFound(result)
+	if errors.Is(err, ErrNotFound) {
+		return ErrSecurityStateChanged
+	}
+	return err
 }
 
 func affectedOrNotFound(result sql.Result) error {

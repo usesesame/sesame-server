@@ -1082,6 +1082,20 @@ func (a *api) sessionForRequest(response http.ResponseWriter, request *http.Requ
 	return user, session, tokenHash, true
 }
 
+func (a *api) sessionStillHolds(response http.ResponseWriter, request *http.Request, expectedGeneration int64) bool {
+	_, session, _, ok := a.sessionForRequest(response, request)
+	if ok && session.SecurityGeneration != expectedGeneration {
+		a.writeSessionExpired(response)
+		return false
+	}
+	return ok
+}
+
+func (a *api) writeSessionExpired(response http.ResponseWriter) {
+	a.clearSessionCookie(response)
+	writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
+}
+
 func (a *api) recentSessionForRequest(response http.ResponseWriter, request *http.Request) (accounts.User, accounts.SessionInfo, []byte, bool) {
 	user, session, tokenHash, ok := a.sessionForRequest(response, request)
 	if !ok {

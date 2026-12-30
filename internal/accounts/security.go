@@ -84,6 +84,7 @@ type SessionInfo struct {
 
 type PasswordRotation struct {
 	AccountID            string
+	ExpectedGeneration   int64
 	ExpectedPasswordHash string
 	PasswordHash         string
 	SessionTokenHash     []byte
@@ -411,6 +412,9 @@ func (s *PostgresStore) ChangePasswordAndRotateSession(ctx context.Context, inpu
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockSecurityGenerationTx(ctx, tx, input.AccountID, input.ExpectedGeneration); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $2 WHERE id = $1 AND password_hash = $3`, input.AccountID, input.PasswordHash, input.ExpectedPasswordHash)
 	if err != nil {
 		return err

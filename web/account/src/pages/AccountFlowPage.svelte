@@ -90,10 +90,11 @@
     complete = true
   }
 
-  function startRecoveryAgain(message: string) {
+  function startRecoveryAgain(reason: ApiError) {
     newPassword = ''
     proofNeeded = ''
-    void showError(message)
+    if (reason.statement) statement = reason.statement
+    else void showError(reason.message)
   }
 
   async function submit(chooseNewPassword = false) {

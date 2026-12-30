@@ -561,3 +561,122 @@ func TestAnEmailLinkAloneNeverOpensAProtectedAccount(t *testing.T) {
 	}
 	expectAnswer(t, "an old verification link", reader.request(http.MethodPost, "/v1/auth/email/verification/confirm", map[string]any{"token": token}), http.StatusBadRequest, "verification_expired")
 }
+
+type accountsChangedMidway struct {
+	*accounts.PostgresStore
+	afterGate, beforePasswordChange, beforeDeletion func()
+	gateReads                                       *int
+}
+
+func (s accountsChangedMidway) TwoStepMethod(ctx context.Context, accountID string) (string, error) {
+	method, err := s.PostgresStore.TwoStepMethod(ctx, accountID)
+	if *s.gateReads++; *s.gateReads == 2 && s.afterGate != nil {
+		s.afterGate()
+	}
+	return method, err
+}
+
+func (s accountsChangedMidway) ChangePasswordAndRotateSession(ctx context.Context, input accounts.PasswordRotation) error {
+	s.beforePasswordChange()
+	return s.PostgresStore.ChangePasswordAndRotateSession(ctx, input)
+}
+
+func (s accountsChangedMidway) DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error {
+	if s.beforeDeletion != nil {
+		s.beforeDeletion()
+	}
+	return s.PostgresStore.DeleteAccount(ctx, accountID, expectedGeneration)
+}
+
+func TestAPasswordChangeStopsWhenTwoStepIsTurnedOnMeanwhile(t *testing.T) {
+	env := newPreHijackEnv(t)
+	client, accountID, email := env.verifiedOwner(t, "change-race")
+	owner := &protectedOwner{client: client, accountID: accountID, email: email}
+	other := newPreHijackClient(t, env)
+	expectAnswer(t, "sign in elsewhere", other.signIn(owner.signInBody(ownerPassword)), http.StatusOK, "")
+
+	untouched := env.handler
+	racing := env.config
+	racing.Accounts = accountsChangedMidway{PostgresStore: env.store, gateReads: new(int), beforePasswordChange: func() {
+		env.handler = untouched
+		env.turnOnTwoStep(t, owner)
+	}}
+	env.handler = New(racing)
+	change := map[string]any{"currentPassword": ownerPassword, "newPassword": ownerReplacementWord}
+	expectAnswer(t, "change the password while two-step starts", other.request(http.MethodPost, "/v1/account/password", change), http.StatusUnauthorized, "session_expired")
+
+	expectAnswer(t, "the new password", newPreHijackClient(t, env).signIn(owner.signInBody(ownerReplacementWord)), http.StatusUnauthorized, "invalid_credentials")
+	expectAnswer(t, "the old password", newPreHijackClient(t, env).signIn(owner.signInBody(ownerPassword)), http.StatusForbidden, "second_step_required")
+	expectAnswer(t, "the owner's browser", owner.client.request(http.MethodGet, "/v1/account/access", nil), http.StatusOK, "")
+}
+
+func (e *syncHostEnv) startTwoStep(t *testing.T, accountID string) {
+	t.Helper()
+	ctx := context.Background()
+	store := e.accounts
+	sealer := testTwoStepSealer(t, 7)
+	secret, err := authkit.NewTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sealer.Seal(accountID, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	generation := sessionGeneration(t, store, accountID)
+	if err := store.BeginTwoStep(ctx, accountID, generation, sealed, now); err != nil {
+		t.Fatal(err)
+	}
+	_, sessionHash, err := accounts.NewSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfirmTwoStep(ctx, sealer, codeNow(t, secret), accounts.ProtectionStart{
+		AccountID: accountID, ExpectedGeneration: generation, RecoveryCodeHash: bytes.Repeat([]byte{3}, 32),
+		SessionTokenHash: sessionHash, SessionExpiresAt: now.Add(time.Hour), SessionLabel: "Browser", AuthenticatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAccountDeletionStopsWhenTwoStepIsTurnedOnMeanwhile(t *testing.T) {
+	env := newSyncHostEnv(t)
+	for name, test := range map[string]struct {
+		account, vault, code string
+		status, vaultsLeft   int
+		midway               func(accountsChangedMidway, func()) accountsChangedMidway
+	}{
+		"before anything is deleted": {
+			account: "acct-delete-two-step-a", vault: "vault-two-step-race-01", status: http.StatusUnauthorized, code: "session_expired", vaultsLeft: 1,
+			midway: func(store accountsChangedMidway, turnOn func()) accountsChangedMidway {
+				store.afterGate = turnOn
+				return store
+			},
+		},
+		"before the account is deleted": {
+			account: "acct-delete-two-step-b", vault: "vault-two-step-race-02", status: http.StatusServiceUnavailable, code: "account_delete_unavailable", vaultsLeft: 0,
+			midway: func(store accountsChangedMidway, turnOn func()) accountsChangedMidway {
+				store.beforeDeletion = turnOn
+				return store
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			owner := env.newAccount(test.account, true)
+			if created := env.createVault(owner, test.vault); created.Code != http.StatusCreated {
+				t.Fatalf("create a vault = %d: %s", created.Code, created.Body.String())
+			}
+			response := env.deleteAccountWith(t, env.api.config.Sync, env.api.config.SyncOwnerPepper, owner.id, func(store accounts.Store) accounts.Store {
+				return test.midway(accountsChangedMidway{PostgresStore: store.(*accounts.PostgresStore), gateReads: new(int)}, func() { env.startTwoStep(t, owner.id) })
+			})
+			expectAnswer(t, "delete the account", response, test.status, test.code)
+			if accountCount(t, env.db, owner.id) != 1 {
+				t.Fatal("the account was deleted without the second step")
+			}
+			if left := vaultCount(t, env.db, owner.id); left != test.vaultsLeft {
+				t.Fatalf("vaults left = %d, want %d", left, test.vaultsLeft)
+			}
+		})
+	}
+}

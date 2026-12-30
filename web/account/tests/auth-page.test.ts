@@ -782,3 +782,30 @@ test('a passkey can stand in for the code', async () => {
   await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(account))
   expect(auth.finishSecondStep).not.toHaveBeenCalled()
 })
+
+test('nothing can restart a passkey request while a recovery code is being checked', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.conditionalPasskeysAvailable.mockResolvedValue(true)
+  passkey.signInWithPasskey.mockReturnValue(new Promise(() => {}))
+  const { user } = await reachSecondStep()
+  await user.click(screen.getByRole('button', { name: 'Use your recovery code' }))
+  let answer!: (result: unknown) => void
+  auth.finishSecondStep.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  await user.type(screen.getByLabelText('Recovery code'), 'OLDAA-BBBBB-CCCCC-DDDDD-EEEEE')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  const requests = passkey.signInWithPasskey.mock.calls.length
+  await user.click(screen.getByRole('button', { name: 'Back to sign in' }))
+  expect(passkey.signInWithPasskey).toHaveBeenCalledTimes(requests)
+  answer({ account: newAccount, twoStepTurnedOff: true, recoveryCode })
+  expect(await screen.findByText(recoveryCode)).toBeTruthy()
+})
+
+test('an account suspended before the code is sent shows the notice on the sign-in form', async () => {
+  const statement = { id: 'n-3', kind: 'statement-of-reasons', subject: 'Your Sesame account is suspended', body: 'Facts: bulk mail sent on 2026-12-01.', createdAt: '2026-12-13T10:00:00Z' }
+  const { user } = await reachSecondStep()
+  auth.finishSecondStep.mockRejectedValue(new ApiError('This Sesame account is suspended.', { code: 'account_suspended', status: 423, statement }))
+  await user.type(screen.getByLabelText('Code from your authenticator app'), '111111')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect(await screen.findByText(statement.body)).toBeTruthy()
+  expect(screen.getByLabelText('Username or email')).toBeTruthy()
+})

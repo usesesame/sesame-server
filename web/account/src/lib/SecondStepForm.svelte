@@ -5,16 +5,16 @@
   import Icon from './Icon.svelte'
 
   export let send: (proof: SecondStepProof) => Promise<void>
-  export let onStartAgain: (message: string) => void
+  export let onStartAgain: (reason: ApiError) => void
   export let usingRecoveryCode = false
   export let recoveryOnly = false
   export let recoveryWarning = ''
   export let submitLabel = 'Sign in'
   export let sendingLabel = 'Signing in…'
   export let startAgainCodes: string[] = []
+  export let sending = false
 
   let value = ''
-  let sending = false
   let error = ''
   let input: HTMLInputElement
 
@@ -31,7 +31,7 @@
     } catch (reason) {
       error = reason instanceof Error ? reason.message : 'The account service is temporarily unavailable.'
       if (reason instanceof ApiError && (reason.status === 423 || startAgainCodes.includes(reason.code))) {
-        onStartAgain(error)
+        onStartAgain(reason)
         return
       }
     } finally {
@@ -67,6 +67,6 @@
     {#if sending}<span class="spin" aria-hidden="true"><Icon name="spin" /></span>{/if}
     {sending ? sendingLabel : submitLabel}
   </button>
-  <slot {sending} />
+  <slot />
   {#if !recoveryOnly}<button class="button button-soft" type="button" on:click={switchKind} disabled={sending}>{usingRecoveryCode ? 'Use an authenticator code' : 'Use your recovery code'}</button>{/if}
 </form>

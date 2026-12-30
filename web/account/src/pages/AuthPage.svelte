@@ -37,6 +37,7 @@
   let registration: RegistrationStatus | null = null
   let step: 'form' | 'code' | 'email' | 'second' | 'unprotected' = 'form'
   let usingRecoveryCode = false
+  let provingSecondStep = false
   let unprotected: { account: Account; recoveryCode: string } | null = null
   let created: { account: Account; recoveryCode: string; recoveryEmail: string; recoveryEmailSent: boolean } | null = null
   let resendPassword = ''
@@ -164,12 +165,12 @@
     step = 'unprotected'
   }
 
-  function backToSignIn(message = '') {
+  function backToSignIn(reason?: ApiError) {
     step = 'form'
     usingRecoveryCode = false
     error = ''
     statement = null
-    if (message) void showError(new Error(message), message)
+    if (reason) void showError(reason, reason.message)
     if (quietPasskeyAvailable) void startQuietPasskey()
   }
 
@@ -325,13 +326,13 @@
       <BrandMark kind="auth-mark" />
       <h1>{usingRecoveryCode ? 'Use your recovery code' : 'Enter your code'}</h1>
       <div class="auth-form">
-        <SecondStepForm send={passSecondStep} onStartAgain={backToSignIn} startAgainCodes={['second_step_expired', 'two_step_changed']} recoveryWarning="This turns two-step sign-in off." bind:usingRecoveryCode let:sending>
+        <SecondStepForm send={passSecondStep} onStartAgain={backToSignIn} startAgainCodes={['second_step_expired', 'two_step_changed']} recoveryWarning="This turns two-step sign-in off." bind:usingRecoveryCode bind:sending={provingSecondStep}>
           {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}
-          {#if canUsePasskey && !usingRecoveryCode}<button class="button button-secondary" type="button" on:click={signInWithAPasskey} disabled={submitting || sending}>Sign in with a passkey</button>{/if}
+          {#if canUsePasskey && !usingRecoveryCode}<button class="button button-secondary" type="button" on:click={signInWithAPasskey} disabled={submitting || provingSecondStep}>Sign in with a passkey</button>{/if}
         </SecondStepForm>
       </div>
-      <p class="auth-switch"><button class="inline-action" type="button" on:click={() => backToSignIn()}>Back to sign in</button></p>
+      <p class="auth-switch"><button class="inline-action" type="button" on:click={() => backToSignIn()} disabled={submitting || provingSecondStep}>Back to sign in</button></p>
     {:else if step === 'unprotected' && unprotected}
       <BrandMark kind="auth-mark" />
       <h1>Two-step sign-in is off</h1>

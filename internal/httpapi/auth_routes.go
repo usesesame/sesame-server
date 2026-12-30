@@ -277,7 +277,7 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
-	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -331,10 +331,15 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 		return
 	}
 	now := time.Now().UTC()
-	if err := store.ChangePasswordAndRotateSession(request.Context(), accounts.PasswordRotation{
-		AccountID: user.ID, ExpectedPasswordHash: passwordHash, PasswordHash: newHash, SessionTokenHash: tokenHash,
+	err = store.ChangePasswordAndRotateSession(request.Context(), accounts.PasswordRotation{
+		AccountID: user.ID, ExpectedGeneration: session.SecurityGeneration, ExpectedPasswordHash: passwordHash, PasswordHash: newHash, SessionTokenHash: tokenHash,
 		SessionExpiresAt: now.Add(a.config.SessionDuration), SessionLabel: browserLabel(request), AuthenticatedAt: now,
-	}); err != nil {
+	})
+	if errors.Is(err, accounts.ErrSecurityStateChanged) {
+		a.writeSessionExpired(response)
+		return
+	}
+	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "password_update_unavailable", "Changing your password is temporarily unavailable.")
 		return
 	}
@@ -435,7 +440,7 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "delete") {
 		return
 	}
-	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -485,6 +490,9 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	defer resume()
+	if !a.sessionStillHolds(response, request, session.SecurityGeneration) {
+		return
+	}
 	if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
 		return
@@ -493,7 +501,7 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}
-	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID); err != nil {
+	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID, session.SecurityGeneration); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}

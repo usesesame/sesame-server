@@ -7,13 +7,14 @@
   export let setup: TwoStepSetup
   export let onDone: (recoveryCode: string) => void
   export let onCancel: () => void
+  export let busy = ''
 
   let code = ''
-  let sending = false
   let error = ''
   let heading: HTMLHeadingElement
   let codeInput: HTMLInputElement
 
+  $: sending = busy === 'two-step-confirm'
   $: matrix = encodeQr(setup.uri)
   $: size = qrViewSize(matrix)
   $: keyGroups = setup.secret.match(/.{1,4}/g) ?? []
@@ -21,9 +22,9 @@
   onMount(() => heading.focus())
 
   async function submit() {
-    if (sending) return
+    if (busy) return
     error = ''
-    sending = true
+    busy = 'two-step-confirm'
     try {
       onDone(await confirmTwoStep(code))
       return
@@ -31,7 +32,7 @@
       error = reason instanceof Error ? reason.message : 'Two-step sign-in could not be turned on.'
     } finally {
       code = ''
-      sending = false
+      busy = ''
     }
     await tick()
     codeInput?.focus()
