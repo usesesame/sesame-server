@@ -108,6 +108,15 @@ func seedAccount(t *testing.T, store *accounts.PostgresStore, label string, veri
 	return user.ID
 }
 
+func securityGeneration(t *testing.T, store *accounts.PostgresStore, accountID string) int64 {
+	t.Helper()
+	var generation int64
+	if err := store.DB().QueryRowContext(context.Background(), `SELECT security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&generation); err != nil {
+		t.Fatalf("read security generation: %v", err)
+	}
+	return generation
+}
+
 func newTestPGPKey(t *testing.T, created time.Time, expireAfter time.Duration) string {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -334,7 +343,7 @@ func TestSuspensionBlocksEveryPathWithNoSelfReactivation(t *testing.T) {
 	if _, err := svc.RegisterPublicKey(ctx, accountID, keyArmor); err != nil {
 		t.Fatalf("register pgp key: %v", err)
 	}
-	ap, err := svc.CreateAppPassword(ctx, accountID, "Thunderbird")
+	ap, err := svc.CreateAppPassword(ctx, accountID, securityGeneration(t, store, accountID), "Thunderbird")
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
@@ -738,7 +747,7 @@ func TestConcurrencyRacesAntiSquattingIDORAndAppPasswordLifecycle(t *testing.T) 
 		t.Fatalf("bob deleting alice domain got %v, want ErrNotFound", err)
 	}
 
-	ap, err := svc.CreateAppPassword(ctx, aliceID, "Apple Mail")
+	ap, err := svc.CreateAppPassword(ctx, aliceID, securityGeneration(t, store, aliceID), "Apple Mail")
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
@@ -766,7 +775,7 @@ func TestConcurrencyRacesAntiSquattingIDORAndAppPasswordLifecycle(t *testing.T) 
 		t.Fatalf("revoked app password should fail, got %v", err)
 	}
 
-	ap2, err := svc.CreateAppPassword(ctx, aliceID, "FairEmail")
+	ap2, err := svc.CreateAppPassword(ctx, aliceID, securityGeneration(t, store, aliceID), "FairEmail")
 	if err != nil {
 		t.Fatalf("create ap2: %v", err)
 	}
@@ -798,7 +807,7 @@ func TestSuspendedCustomDomainNullSenderAndUnknownStageHardening(t *testing.T) {
 	if _, err := svc.RegisterPublicKey(ctx, aliceID, newTestPGPKey(t, clock.Now().Add(-time.Hour), 365*24*time.Hour)); err != nil {
 		t.Fatalf("register key: %v", err)
 	}
-	ap, err := svc.CreateAppPassword(ctx, aliceID, "IMAP")
+	ap, err := svc.CreateAppPassword(ctx, aliceID, securityGeneration(t, store, aliceID), "IMAP")
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
@@ -1660,7 +1669,7 @@ func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
 		t.Fatalf("verify custom domain = %+v err=%v", domain, err)
 	}
 
-	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	ap, err := svc.CreateAppPassword(ctx, accountID, securityGeneration(t, store, accountID), "Fictional Client")
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
@@ -1704,7 +1713,7 @@ func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
 		t.Fatalf("claim custom domain: %v", err)
 	}
 	dns.Set("_sesame-verify.notready.example.test", claim.TXTValue)
-	ap, err := svc.CreateAppPassword(ctx, accountID, "Fictional Client")
+	ap, err := svc.CreateAppPassword(ctx, accountID, securityGeneration(t, store, accountID), "Fictional Client")
 	if err != nil {
 		t.Fatalf("create app password: %v", err)
 	}
@@ -1734,7 +1743,7 @@ func TestAccountsThatAreNotReadyAreRefusedOnEveryMailPath(t *testing.T) {
 	if _, err := svc.VerifyCustomDomain(ctx, accountID, claim.ID); !errors.Is(err, maildir.ErrEmailUnverified) {
 		t.Fatalf("verify custom domain = %v, want ErrEmailUnverified", err)
 	}
-	if _, err := svc.CreateAppPassword(ctx, accountID, "Second Client"); !errors.Is(err, maildir.ErrEmailUnverified) {
+	if _, err := svc.CreateAppPassword(ctx, accountID, securityGeneration(t, store, accountID), "Second Client"); !errors.Is(err, maildir.ErrEmailUnverified) {
 		t.Fatalf("create app password = %v, want ErrEmailUnverified", err)
 	}
 	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); !errors.Is(err, maildir.ErrAppPasswordInvalid) {
@@ -1845,5 +1854,25 @@ func TestAnOlderAccountWithAMailboxButNoUsernameKeepsIt(t *testing.T) {
 	mb, created, err := svc.ActivateMailbox(ctx, accountID, "")
 	if err != nil || created || mb.ID != opened.ID || mb.PrimaryAddress != "older-box@mail.example.test" {
 		t.Fatalf("activate for an older account = %+v created=%v err=%v, want its mailbox", mb, created, err)
+	}
+}
+
+func TestAnAppPasswordIsRefusedWhenTheAccountChangedMeanwhile(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	svc := newTestService(t, store, &fakeClock{now: time.Now().UTC()}, newFakeDNS())
+	ctx := context.Background()
+	accountID := seedAccount(t, store, "apchanged", true, true)
+	if _, _, err := openMailbox(t, svc, store, accountID, "apchanged"); err != nil {
+		t.Fatalf("open mailbox: %v", err)
+	}
+	confirmed := securityGeneration(t, store, accountID)
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET security_generation = security_generation + 1 WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("change account: %v", err)
+	}
+	if _, err := svc.CreateAppPassword(ctx, accountID, confirmed, "Fictional Client"); !errors.Is(err, maildir.ErrAccountChanged) {
+		t.Fatalf("create app password = %v, want ErrAccountChanged", err)
+	}
+	if left, err := svc.ListAppPasswords(ctx, accountID); err != nil || len(left) != 0 {
+		t.Fatalf("app passwords = %v err=%v", left, err)
 	}
 }

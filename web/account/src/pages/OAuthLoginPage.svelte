@@ -1,6 +1,7 @@
 <script lang="ts">
   import { requestEmailVerification, signOut, type Account, type AuthState } from '../lib/auth'
   import {
+    appAddress,
     approveOIDCRequest,
     describeOIDCScope,
     formatOIDCClientName,
@@ -10,6 +11,7 @@
   } from '../lib/oidc'
   import Icon from '../lib/Icon.svelte'
   import BrandMark from '../lib/BrandMark.svelte'
+  import ConfirmPersonForm from '../lib/ConfirmPersonForm.svelte'
   import Notice from '../lib/Notice.svelte'
   import { accountLabel } from '../lib/usernames'
 
@@ -33,6 +35,7 @@
   $: nextPath = validId ? `/oauth/login?id=${encodeURIComponent(requestId)}` : ''
   $: loginHref = nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'
   $: registerHref = nextPath ? `/register?next=${encodeURIComponent(nextPath)}` : '/register'
+  $: backToApp = oidcRequest ? appAddress(oidcRequest) : ''
   $: appName = oidcRequest ? formatOIDCClientName(oidcRequest.clientId) : 'Sesame'
 
   $: if (validId && authState.state === 'anonymous' && !account && !leaving) {
@@ -146,6 +149,11 @@
           Use a different account
         </button>
       </div>
+    {:else if oidcRequest?.signInAgain}
+      <h1>Confirm it's you</h1>
+      <p class="auth-lede">Signed in as {accountLabel(account)}.</p>
+      <ConfirmPersonForm onConfirmed={() => loadRequest(requestId)} />
+      {#if backToApp}<p class="auth-switch"><a href={backToApp}>Back to {appName}</a></p>{/if}
     {:else if loadingRequest}
       <h1>Continue with Sesame</h1>
       <div class="auth-form">

@@ -470,12 +470,14 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	var snapshot AccountSnapshot
 	var scopes string
 	var authReqID, sessionID sql.NullString
+	var authTime sql.NullTime
 	err := b.db.QueryRowContext(ctx, `
 		SELECT t.id, t.family_id, t.auth_request_id, t.account_id, t.session_id, t.client_id,
-		       t.security_generation, t.scopes, t.expires_at,
+		       t.security_generation, t.scopes, r.auth_time, t.expires_at,
 		       COALESCE(a.username, ''), COALESCE(a.email, ''), a.email_verified_at IS NOT NULL, a.suspended_at IS NOT NULL, a.security_generation
 		FROM sesame_oidc_access_tokens AS t
 		JOIN sesame_accounts AS a ON a.id = t.account_id
+		LEFT JOIN sesame_oidc_auth_requests AS r ON r.id = t.auth_request_id
 		WHERE t.id = $1
 		  AND t.revoked_at IS NULL
 		  AND t.expires_at > $2
@@ -491,7 +493,7 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 		  )
 	`, tokenID, now.UTC()).Scan(
 		&token.ID, &token.FamilyID, &authReqID, &token.AccountID, &sessionID, &token.ClientID,
-		&token.SecurityGeneration, &scopes, &token.ExpiresAt,
+		&token.SecurityGeneration, &scopes, &authTime, &token.ExpiresAt,
 		&snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -505,6 +507,9 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	}
 	if sessionID.Valid {
 		token.SessionID = sessionID.String
+	}
+	if authTime.Valid {
+		token.AuthTime = authTime.Time.UTC()
 	}
 	token.Scopes = stringToScopes(scopes)
 	snapshot.ID = token.AccountID

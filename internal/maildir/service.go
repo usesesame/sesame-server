@@ -1098,7 +1098,7 @@ func (s *Service) DeleteCustomDomain(ctx context.Context, accountID, domainID st
 	return tx.Commit()
 }
 
-func (s *Service) CreateAppPassword(ctx context.Context, accountID, rawLabel string) (CreatedAppPassword, error) {
+func (s *Service) CreateAppPassword(ctx context.Context, accountID string, expectedGeneration int64, rawLabel string) (CreatedAppPassword, error) {
 	now := s.now()
 	state, err := s.loadAccountState(ctx, s.db, accountID, now)
 	if err != nil {
@@ -1154,6 +1154,9 @@ func (s *Service) CreateAppPassword(ctx context.Context, accountID, rawLabel str
 	}
 	if !ready {
 		return CreatedAppPassword{}, ErrEmailUnverified
+	}
+	if currentGen != expectedGeneration {
+		return CreatedAppPassword{}, ErrAccountChanged
 	}
 
 	var mailboxID string

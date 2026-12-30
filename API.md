@@ -984,12 +984,18 @@ deleted with the mailbox.
 
 `GET /v1/mail/key-backup` returns `{version,fingerprint,sealed}`, the caller's
 Mail private key as the browser locked it with the person's passphrase. The
-last two are `null` when there is no backup. `PUT /v1/mail/key-backup` takes
-the same three fields and stores them only when `version` matches the stored
-version, or is `0` when none was ever stored. `DELETE /v1/mail/key-backup`
-takes `{version}`, removes the stored key and keeps the version number and
-update time, so an older number never matches again. Both return the new state, or
-`409 mail_key_backup_changed` when another device wrote first. `fingerprint`
+last two are `null` when there is no backup. It also returns
+`needsConfirmation`, which is `true` with `sealed` as `null` when there is a
+backup but the person last confirmed it's them more than five minutes ago. Mail
+then sends them through sign-in with `prompt=login` and asks again.
+`POST /v1/mail/app-passwords` has the same limit, answers `403 confirmation_required`
+past it, and emails the person about each new app password.
+`PUT /v1/mail/key-backup` takes the same three fields and stores them only when
+`version` matches the stored version, or is `0` when none was ever stored.
+`DELETE /v1/mail/key-backup` takes `{version}`, removes the stored key and
+keeps the version number and update time, so an older number never matches
+again. Both return the new state, or `409 mail_key_backup_changed` when another
+device wrote first. `fingerprint`
 must be the published key's, in upper case without spaces, or the answer is
 `409 mail_key_backup_other_key`. `sealed` must be one ASCII-armored OpenPGP
 message of at most 128 KiB, encrypted with AES and locked with one passphrase

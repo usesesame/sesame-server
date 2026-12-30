@@ -157,37 +157,61 @@ func (a *api) registerMailRoutes(mux *http.ServeMux) {
 	a.mailRoute(mux, wkdPublic, "GET /.well-known/openpgpkey/{domain}/hu/{hash}", a.mailWKDAdvancedKey)
 }
 
+type mailCaller struct {
+	accountID          string
+	securityGeneration int64
+	authenticatedAt    time.Time
+}
+
+func (c mailCaller) confirmedRecently() bool {
+	return time.Since(c.authenticatedAt) <= sessionConfirmationTTL
+}
+
+type mailKeyBackupReply struct {
+	maildir.KeyBackup
+	NeedsConfirmation bool `json:"needsConfirmation"`
+}
+
+func writeMailConfirmationRequired(response http.ResponseWriter) {
+	writeError(response, http.StatusForbidden, "confirmation_required", "Sign out of Mail and sign in again to confirm it's you.")
+}
+
 func (a *api) mailAccountIDForRequest(response http.ResponseWriter, request *http.Request) (string, bool) {
+	caller, ok := a.mailCallerForRequest(response, request)
+	return caller.accountID, ok
+}
+
+func (a *api) mailCallerForRequest(response http.ResponseWriter, request *http.Request) (mailCaller, bool) {
 	authHeader := strings.TrimSpace(request.Header.Get("Authorization"))
 	if authHeader != "" {
 		if !strings.HasPrefix(authHeader, "Bearer ") || len(authHeader) <= len("Bearer ") {
 			writeError(response, http.StatusUnauthorized, "invalid_bearer_token", "Bearer access token is invalid.")
-			return "", false
+			return mailCaller{}, false
 		}
 		if a.config.OIDC == nil {
 			writeError(response, http.StatusUnauthorized, "oidc_not_configured", "Bearer authentication is unavailable.")
-			return "", false
+			return mailCaller{}, false
 		}
 		rawToken := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 		verified, err := a.config.OIDC.VerifyAccessToken(request.Context(), rawToken, a.config.MailDir.OIDCClientID())
 		if err != nil || verified.AccountID == "" {
 			writeError(response, http.StatusUnauthorized, "invalid_bearer_token", "Bearer access token is invalid or expired.")
-			return "", false
+			return mailCaller{}, false
 		}
-		return verified.AccountID, true
+		return mailCaller{accountID: verified.AccountID, securityGeneration: verified.SecurityGeneration, authenticatedAt: verified.AuthTime}, true
 	}
 	if !a.requireAccounts(response) {
-		return "", false
+		return mailCaller{}, false
 	}
-	user, ok := a.userForRequest(response, request)
+	user, session, _, ok := a.sessionForRequest(response, request)
 	if !ok {
-		return "", false
+		return mailCaller{}, false
 	}
 	if user.Suspended {
 		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended.")
-		return "", false
+		return mailCaller{}, false
 	}
-	return user.ID, true
+	return mailCaller{accountID: user.ID, securityGeneration: session.SecurityGeneration, authenticatedAt: session.AuthenticatedAt}, true
 }
 
 func (a *api) requireMailInternalSecret(response http.ResponseWriter, request *http.Request) bool {
@@ -212,6 +236,8 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, accounts.ErrPasswordWorkBusy):
 		writePasswordWorkBusy(response)
+	case errors.Is(err, maildir.ErrAccountChanged):
+		writeMailConfirmationRequired(response)
 	case errors.Is(err, maildir.ErrAccountSuspended):
 		writeError(response, http.StatusLocked, "account_suspended", "This Sesame account is suspended.")
 	case errors.Is(err, maildir.ErrEmailUnverified):
@@ -459,16 +485,21 @@ func (a *api) mailGetKeyBackup(response http.ResponseWriter, request *http.Reque
 	if !a.allowRequest(response, request, "mail-key-backup-read", 30, time.Minute) {
 		return
 	}
-	accountID, ok := a.mailAccountIDForRequest(response, request)
+	caller, ok := a.mailCallerForRequest(response, request)
 	if !ok {
 		return
 	}
-	backup, err := a.config.MailDir.GetKeyBackup(request.Context(), accountID)
+	backup, err := a.config.MailDir.GetKeyBackup(request.Context(), caller.accountID)
 	if err != nil {
 		writeMailDirError(response, err)
 		return
 	}
-	writeJSON(response, http.StatusOK, backup)
+	reply := mailKeyBackupReply{KeyBackup: backup}
+	if backup.Sealed != nil && !caller.confirmedRecently() {
+		reply.Sealed = nil
+		reply.NeedsConfirmation = true
+	}
+	writeJSON(response, http.StatusOK, reply)
 }
 
 func (a *api) mailPutKeyBackup(response http.ResponseWriter, request *http.Request) {
@@ -648,7 +679,7 @@ func (a *api) mailCreateAppPassword(response http.ResponseWriter, request *http.
 	if !a.allowRequest(response, request, "mail-app-password-write", 20, time.Minute) {
 		return
 	}
-	accountID, ok := a.mailAccountIDForRequest(response, request)
+	caller, ok := a.mailCallerForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -656,12 +687,26 @@ func (a *api) mailCreateAppPassword(response http.ResponseWriter, request *http.
 	if !decodeJSONBodyWith(response, request, &input, "invalid_mail_request", "App password details could not be read.") {
 		return
 	}
-	created, err := a.config.MailDir.CreateAppPassword(request.Context(), accountID, input.Label)
+	if !caller.confirmedRecently() {
+		writeMailConfirmationRequired(response)
+		return
+	}
+	created, err := a.config.MailDir.CreateAppPassword(request.Context(), caller.accountID, caller.securityGeneration, input.Label)
 	if err != nil {
 		writeMailDirError(response, err)
 		return
 	}
+	a.tellAboutMailAppPassword(request.Context(), caller.accountID)
 	writeJSON(response, http.StatusCreated, created)
+}
+
+func (a *api) tellAboutMailAppPassword(ctx context.Context, accountID string) {
+	user, _, err := a.config.Accounts.FindByID(ctx, accountID)
+	if err != nil {
+		requestLog(ctx).Warn("Sesame security notification could not be sent", "kind", "security-mail-app-password")
+		return
+	}
+	a.sendSecurityNotification(ctx, user, "security-mail-app-password", "An app password was made for your Sesame Mail", "Another mail app can now read and send your mail with a new app password.")
 }
 
 func (a *api) mailRevokeAppPassword(response http.ResponseWriter, request *http.Request) {

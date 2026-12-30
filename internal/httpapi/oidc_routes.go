@@ -214,7 +214,7 @@ func (a *api) accountOIDCRequest(response http.ResponseWriter, request *http.Req
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "oidc-inspect", 60, time.Minute) {
 		return
 	}
-	user, ok := a.userForRequest(response, request)
+	user, session, _, ok := a.sessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -232,10 +232,16 @@ func (a *api) accountOIDCRequest(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusNotFound, "oidc_request_not_found", "This sign-in request is invalid or expired.")
 		return
 	}
+	confirmed := !record.NeedsConfirmation()
+	signInAgain := record.NeedsSignIn(session.AuthenticatedAt)
+	if oidcprovider.AsksForSignIn(record.ID) {
+		confirmed = !signInAgain
+	}
 	writeJSON(response, http.StatusOK, map[string]any{
 		"requestId":   record.ID,
 		"clientId":    record.ClientID,
-		"skipConfirm": record.ClientID == a.firstPartyClientID() && !record.NeedsConfirmation(),
+		"signInAgain": signInAgain,
+		"skipConfirm": record.ClientID == a.firstPartyClientID() && confirmed,
 		"redirectUri": record.RedirectURI,
 		"scopes":      record.Scopes,
 		"expiresAt":   record.ExpiresAt.UTC(),
@@ -246,7 +252,7 @@ func (a *api) accountOIDCApprove(response http.ResponseWriter, request *http.Req
 	if !a.requireAccounts(response) || !a.allowRequest(response, request, "oidc-approve", 30, time.Minute) {
 		return
 	}
-	user, session, _, ok := a.sessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.sessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -267,9 +273,16 @@ func (a *api) accountOIDCApprove(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusBadRequest, "invalid_oidc_request", "Sign-in request id is required.")
 		return
 	}
+	if oidcprovider.AsksForSignIn(requestID) && !a.dropSessionConfirmation(response, request, sessionTokenHash) {
+		return
+	}
 	callbackURL, err := a.config.OIDC.ApproveAuthRequest(request.Context(), requestID, user.ID, session.ID, session.SecurityGeneration, session.AuthenticatedAt)
 	if errors.Is(err, oidcprovider.ErrAccountIneligible) {
 		writeError(response, http.StatusForbidden, "oidc_account_ineligible", "Your account cannot complete this sign-in.")
+		return
+	}
+	if errors.Is(err, oidcprovider.ErrSignInRequired) {
+		writeError(response, http.StatusForbidden, "confirmation_required", "Confirm it's you to continue.")
 		return
 	}
 	if err != nil {

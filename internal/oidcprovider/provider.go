@@ -130,6 +130,13 @@ func (p *Provider) Issuer() string {
 }
 
 func (p *Provider) ApproveAuthRequest(ctx context.Context, id, accountID, sessionID string, securityGeneration int64, authTime time.Time) (string, error) {
+	record, err := p.PendingAuthRequest(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if record.NeedsSignIn(authTime) {
+		return "", ErrSignInRequired
+	}
 	now := p.config.Now()
 	if _, err := p.config.Backend.ApproveAuthRequest(ctx, id, accountID, sessionID, securityGeneration, authTime, now); err != nil {
 		return "", err
@@ -153,17 +160,20 @@ func (p *Provider) PendingAuthRequest(ctx context.Context, id string) (AuthReque
 	if record.Done || record.CodeRedeemed || record.ReplayDetected {
 		return AuthRequestRecord{}, ErrAuthRequestNotFound
 	}
+	record.RequestedAt = record.ExpiresAt.Add(-p.config.AuthRequestTTL)
 	return record, nil
 }
 
 type VerifiedAccessToken struct {
-	TokenID      string
-	AccountID    string
-	Subject      string
-	ClientID     string
-	Audience     []string
-	ExpiresAt    time.Time
-	Entitlements []string
+	TokenID            string
+	AccountID          string
+	SecurityGeneration int64
+	Subject            string
+	ClientID           string
+	Audience           []string
+	AuthTime           time.Time
+	ExpiresAt          time.Time
+	Entitlements       []string
 }
 
 func (p *Provider) VerifyAccessToken(ctx context.Context, rawToken, expectedAudience string) (VerifiedAccessToken, error) {
@@ -200,12 +210,14 @@ func (p *Provider) VerifyAccessToken(ctx context.Context, rawToken, expectedAudi
 		return VerifiedAccessToken{}, ErrInvalidToken
 	}
 	result := VerifiedAccessToken{
-		TokenID:   claims.JWTID,
-		AccountID: snapshot.ID,
-		Subject:   claims.Subject,
-		ClientID:  token.ClientID,
-		Audience:  claims.Audience,
-		ExpiresAt: claims.GetExpiration(),
+		TokenID:            claims.JWTID,
+		AccountID:          snapshot.ID,
+		SecurityGeneration: token.SecurityGeneration,
+		Subject:            claims.Subject,
+		ClientID:           token.ClientID,
+		Audience:           claims.Audience,
+		AuthTime:           token.AuthTime,
+		ExpiresAt:          claims.GetExpiration(),
 	}
 	if hasScope(token.Scopes, ScopeProducts) {
 		result.Entitlements = snapshot.ActiveProducts
@@ -377,7 +389,10 @@ func (s *storageAdapter) CreateAuthRequest(ctx context.Context, req *oidc.AuthRe
 	if err != nil {
 		return nil, err
 	}
-	if asksForAPerson(req) {
+	switch {
+	case slices.Contains(req.Prompt, oidc.PromptLogin):
+		id = signInRequestPrefix + id
+	case asksForAPerson(req):
 		id = confirmRequestPrefix + id
 	}
 	now := s.config.Now()
@@ -449,10 +464,21 @@ func (s *storageAdapter) approveSignedInBrowser(ctx context.Context, record Auth
 	}
 }
 
-const confirmRequestPrefix = "confirm_"
+const (
+	confirmRequestPrefix = "confirm_"
+	signInRequestPrefix  = confirmRequestPrefix + "sign_in_"
+)
 
 func (r AuthRequestRecord) NeedsConfirmation() bool {
 	return strings.HasPrefix(r.ID, confirmRequestPrefix)
+}
+
+func AsksForSignIn(requestID string) bool {
+	return strings.HasPrefix(requestID, signInRequestPrefix)
+}
+
+func (r AuthRequestRecord) NeedsSignIn(authenticatedAt time.Time) bool {
+	return AsksForSignIn(r.ID) && !authenticatedAt.After(r.RequestedAt)
 }
 
 func asksForAPerson(req *oidc.AuthRequest) bool {
