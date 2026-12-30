@@ -523,6 +523,12 @@ creation of the replacement current session are one database transaction. With
 two-step sign-in on it also needs `code` or a confirmation on the session, and
 `POST /v1/account/delete` does the same.
 
+Every request that sets a password, at sign-up, in a change, a setup or a
+recovery, answers `400 common_password` for one that is easy to guess, and
+leaves a recovery link or code usable. That is a password from a list of common
+ones, or one made of two parts that are each on the list or up to four digits.
+Capitals and punctuation around a part don't count. Sign-in never checks this.
+
 ## Passkeys
 
 - `POST /v1/account/passkey/register/begin` and `.../finish` register a
