@@ -49,3 +49,11 @@ test('an unknown event type still reads as a sentence', () => {
   expect(describeActivity({ type: 'recovery_codes_viewed', label: 'Sesame account' })).toEqual({ title: 'Recovery codes viewed', detail: '' })
   expect(describeActivity({ type: '', label: '' })).toEqual({ title: 'Account change', detail: '' })
 })
+
+test('a sign-in names the second step that finished it', () => {
+  const signIn = (method: string) => describeActivity({ type: 'sign_in', label: '', metadata: { method } }).title
+  expect(signIn('authenticator')).toBe('Signed in with your password and a code')
+  expect(signIn('recovery_code')).toBe('Signed in with your recovery code')
+  expect(signIn('passkey')).toBe('Signed in with a passkey')
+  expect(signIn('password')).toBe('Signed in with your password')
+})

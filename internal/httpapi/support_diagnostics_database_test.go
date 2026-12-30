@@ -21,6 +21,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/testdb"
 )
 
 const (
@@ -892,7 +893,7 @@ func TestDeletingAnAccountDeletesItsDiagnosticsReports(t *testing.T) {
 	decodeDiagnosticsReceipt(t, env.send(t, validDiagnosticsReport(), desktopBearer(token)))
 	decodeDiagnosticsReceipt(t, env.send(t, validDiagnosticsReport(), supportWebMutation(), supportSession(session)))
 	anonymous := decodeDiagnosticsReceipt(t, env.send(t, validDiagnosticsReport()))
-	if err := env.accountStore.DeleteAccount(context.Background(), "diagnostics-deleted"); err != nil {
+	if err := testdb.DeleteAccount(context.Background(), env.accountStore.DB(), "diagnostics-deleted"); err != nil {
 		t.Fatalf("delete account: %v", err)
 	}
 	var remaining int

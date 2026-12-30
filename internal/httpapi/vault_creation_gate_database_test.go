@@ -99,9 +99,9 @@ type accountsDuringDelete struct {
 	during func()
 }
 
-func (s accountsDuringDelete) DeleteAccount(ctx context.Context, accountID string) error {
+func (s accountsDuringDelete) DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error {
 	s.during()
-	return s.PostgresStore.DeleteAccount(ctx, accountID)
+	return s.PostgresStore.DeleteAccount(ctx, accountID, expectedGeneration)
 }
 
 func TestAccountDeletionWithoutAPepperKeepsAVaultCreatedDuringItFromOutlivingTheAccount(t *testing.T) {

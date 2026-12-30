@@ -259,7 +259,12 @@ func (a *api) replaceRecoveryCode(response http.ResponseWriter, request *http.Re
 	if !ok {
 		return
 	}
-	if user.Username == "" {
+	protection, err := a.twoStepMethod(request.Context(), user.ID)
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
+	if user.Username == "" && protection == "" {
 		writeError(response, http.StatusConflict, "email_account", "This account signs in with its email address and recovers by email.")
 		return
 	}

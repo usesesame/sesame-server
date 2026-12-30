@@ -35,10 +35,12 @@ type authRequest struct {
 type passwordChangeRequest struct {
 	CurrentPassword string `json:"currentPassword"`
 	NewPassword     string `json:"newPassword"`
+	Code            string `json:"code,omitempty"`
 }
 
 type accountDeleteRequest struct {
 	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
 }
 
 func (a *api) csrf(response http.ResponseWriter, request *http.Request) {
@@ -203,6 +205,15 @@ func (a *api) login(response http.ResponseWriter, request *http.Request) {
 			_ = a.config.Accounts.UpdatePassword(request.Context(), user.ID, user.SecurityGeneration, newHash)
 		}
 	}
+	protection, err := a.twoStepMethod(request.Context(), user.ID)
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
+		return
+	}
+	if protection != "" {
+		a.startSecondStep(response, request, user, refusal)
+		return
+	}
 	token, tokenHash, err := accounts.NewSessionToken()
 	if err == nil {
 		err = a.config.Accounts.CreateSession(request.Context(), user.ID, user.SecurityGeneration, tokenHash, time.Now().Add(a.config.SessionDuration), browserLabel(request))
@@ -266,7 +277,7 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
-	user, _, _, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -316,11 +327,19 @@ func (a *api) changePassword(response http.ResponseWriter, request *http.Request
 		writeError(response, http.StatusServiceUnavailable, "password_update_unavailable", "Changing your password is temporarily unavailable.")
 		return
 	}
+	if !a.passSecondStepOrConfirmation(response, request, user.ID, input.Code, sessionTokenHash) {
+		return
+	}
 	now := time.Now().UTC()
-	if err := store.ChangePasswordAndRotateSession(request.Context(), accounts.PasswordRotation{
-		AccountID: user.ID, ExpectedPasswordHash: passwordHash, PasswordHash: newHash, SessionTokenHash: tokenHash,
+	err = store.ChangePasswordAndRotateSession(request.Context(), accounts.PasswordRotation{
+		AccountID: user.ID, ExpectedGeneration: session.SecurityGeneration, ExpectedPasswordHash: passwordHash, PasswordHash: newHash, SessionTokenHash: tokenHash,
 		SessionExpiresAt: now.Add(a.config.SessionDuration), SessionLabel: browserLabel(request), AuthenticatedAt: now,
-	}); err != nil {
+	})
+	if errors.Is(err, accounts.ErrSecurityStateChanged) {
+		a.writeSessionExpired(response)
+		return
+	}
+	if err != nil {
 		writeError(response, http.StatusServiceUnavailable, "password_update_unavailable", "Changing your password is temporarily unavailable.")
 		return
 	}
@@ -335,7 +354,7 @@ type passwordSetupRequest struct {
 }
 
 func (a *api) passwordSetupNeedsConfirmation(response http.ResponseWriter, request *http.Request, user accounts.User) (bool, bool) {
-	if !user.EmailVerified {
+	if !user.Ready {
 		return false, true
 	}
 	_, existingHash, err := a.config.Accounts.FindByID(request.Context(), user.ID)
@@ -421,7 +440,7 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 	if !a.requireAccounts(response) || !a.allowAuthAttempt(response, request, "delete") {
 		return
 	}
-	user, _, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
+	user, session, sessionTokenHash, ok := a.recentSessionForRequest(response, request)
 	if !ok {
 		return
 	}
@@ -454,6 +473,9 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 			writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your password is incorrect.")
 			return
 		}
+		if !a.passSecondStepOrConfirmation(response, request, user.ID, input.Code, sessionTokenHash) {
+			return
+		}
 	}
 	billingLock, release, err := a.lockBillingForDeletion(request.Context(), user.ID)
 	if err != nil {
@@ -468,6 +490,9 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	defer resume()
+	if !a.sessionStillHolds(response, request, session.SecurityGeneration) {
+		return
+	}
 	if err := a.deleteAccountSyncVault(request.Context(), user.ID); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account is temporarily unavailable.")
 		return
@@ -476,7 +501,7 @@ func (a *api) deleteAccount(response http.ResponseWriter, request *http.Request)
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}
-	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID); err != nil {
+	if err := a.config.Accounts.DeleteAccount(request.Context(), user.ID, session.SecurityGeneration); err != nil {
 		writeError(response, http.StatusServiceUnavailable, "account_delete_unavailable", "Deleting your account did not finish, and your synced vault may already be deleted. Try again to finish.")
 		return
 	}

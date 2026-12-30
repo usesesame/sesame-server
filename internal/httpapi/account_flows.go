@@ -62,8 +62,10 @@ type recoveryRequest struct {
 }
 
 type recoveryConfirmRequest struct {
-	Token       string `json:"token"`
-	NewPassword string `json:"newPassword"`
+	Token        string `json:"token"`
+	NewPassword  string `json:"newPassword"`
+	Code         string `json:"code,omitempty"`
+	RecoveryCode string `json:"recoveryCode,omitempty"`
 }
 
 type emailChangeRequest struct {
@@ -72,6 +74,7 @@ type emailChangeRequest struct {
 
 type reauthenticateRequest struct {
 	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
 }
 
 type notificationPreferencesRequest struct {
@@ -275,11 +278,28 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 		writeError(response, http.StatusServiceUnavailable, "password_recovery_unavailable", "Password recovery is temporarily unavailable.")
 		return
 	}
-	user, err := store.ResetPasswordAndRotateSession(request.Context(), accounts.TokenPasswordRotation{
+	rotation := accounts.TokenPasswordRotation{
 		TokenHash: accounts.HashSessionToken(input.Token), PasswordHash: passwordHash,
 		SessionTokenHash: sessionHash, SessionExpiresAt: now.Add(a.config.SessionDuration),
 		SessionLabel: browserLabel(request), AuthenticatedAt: now,
-	})
+	}
+	nextCode, ok := a.secondStepForReset(response, request, input, &rotation)
+	if !ok {
+		return
+	}
+	user, err := store.ResetPasswordAndRotateSession(request.Context(), rotation)
+	if errors.Is(err, accounts.ErrSecondStepRequired) {
+		writeError(response, http.StatusForbidden, "second_step_required", secondStepRequiredMessage)
+		return
+	}
+	if errors.Is(err, accounts.ErrRecoveryCodeRequired) {
+		writeError(response, http.StatusForbidden, "recovery_code_required", "This account signs in only with a passkey. Enter its recovery code to set a password.")
+		return
+	}
+	if errors.Is(err, accounts.ErrRecoveryCodeInvalid) {
+		writeRecoveryCodeWrong(response)
+		return
+	}
 	if errors.Is(err, accounts.ErrTokenExpired) {
 		writeError(response, http.StatusBadRequest, "recovery_expired", "That recovery link is invalid or expired.")
 		return
@@ -293,8 +313,57 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 	}
 	a.setSessionCookie(response, token)
 	a.recordAccountEvent(request.Context(), user.ID, "password_recovered", browserLabel(request), nil)
-	a.sendSecurityNotification(request.Context(), user, "security-password-changed", "Your Sesame account password changed", "Your Sesame website-account password was reset. Other website sessions were signed out and every passkey on the account was removed.")
-	writeJSON(response, http.StatusOK, map[string]any{"user": user, "otherSessionsRevoked": true})
+	outcome := "Other website sessions were signed out and every passkey on the account was removed."
+	if rotation.TwoStepCodeAccepted {
+		outcome = "Other website sessions were signed out."
+	}
+	a.sendSecurityNotification(request.Context(), user, "security-password-changed", "Your Sesame account password changed", "Your Sesame website-account password was reset. "+outcome)
+	body := map[string]any{"user": user, "otherSessionsRevoked": true, "passkeysKept": rotation.TwoStepCodeAccepted}
+	if nextCode != "" {
+		a.reportProtectionEnded(request, user, "Your recovery code was used to reset your password, so the extra sign-in protection was turned off.")
+		body["twoStepTurnedOff"] = true
+		if user.Username != "" {
+			body["recoveryCode"] = nextCode
+		}
+	}
+	writeJSON(response, http.StatusOK, body)
+}
+
+func (a *api) secondStepForReset(response http.ResponseWriter, request *http.Request, input recoveryConfirmRequest, rotation *accounts.TokenPasswordRotation) (string, bool) {
+	if input.Code == "" && input.RecoveryCode == "" {
+		return "", true
+	}
+	store, ok := a.twoStepStore(response)
+	if !ok {
+		return "", false
+	}
+	accountID, err := store.AccountForPasswordRecovery(request.Context(), rotation.TokenHash, rotation.AuthenticatedAt)
+	if errors.Is(err, accounts.ErrTokenExpired) {
+		writeError(response, http.StatusBadRequest, "recovery_expired", "That recovery link is invalid or expired.")
+		return "", false
+	}
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
+		return "", false
+	}
+	method, err := store.TwoStepMethod(request.Context(), accountID)
+	if err != nil {
+		writeLookupUnavailable(response, request, err)
+		return "", false
+	}
+	if method == "" {
+		return "", true
+	}
+	if input.RecoveryCode != "" {
+		codeHash, next, nextHash, ok := a.recoveryCodeAttempt(response, request, "password-recovery-code", accountID, input.RecoveryCode)
+		rotation.RecoveryCodeHash, rotation.NextRecoveryCodeHash = codeHash, nextHash
+		return next, ok
+	}
+	if method == accounts.TwoStepCode {
+		rotation.TwoStepCodeAccepted = a.useTwoStepCode(response, request, accountID, input.Code)
+		return "", rotation.TwoStepCodeAccepted
+	}
+	return "", true
 }
 
 func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request) {
@@ -328,6 +397,9 @@ func (a *api) reauthenticate(response http.ResponseWriter, request *http.Request
 	}
 	if !matched {
 		writeError(response, http.StatusUnauthorized, "invalid_credentials", "Your account password is incorrect.")
+		return
+	}
+	if !a.passSecondStep(response, request, user.ID, input.Code) {
 		return
 	}
 	confirmations, ok := a.confirmationStore(response)
@@ -475,13 +547,23 @@ func (a *api) confirmEmailChange(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusServiceUnavailable, "email_change_unavailable", "Changing your email is temporarily unavailable.")
 		return
 	}
-	a.setSessionCookie(response, token)
+	outcome := "Other website sessions were signed out and every passkey on the account was removed."
+	if result.SignInRequired {
+		outcome = "Every website session was signed out."
+		a.clearSessionCookie(response)
+	} else {
+		a.setSessionCookie(response, token)
+	}
 	a.recordAccountEvent(request.Context(), result.User.ID, "email_changed", "Sesame account", nil)
 	previousEmail := ""
 	if !strings.EqualFold(result.PreviousEmail, result.User.Email) {
 		previousEmail = result.PreviousEmail
 	}
-	a.sendSecurityNotice(request.Context(), result.User, previousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. Other website sessions were signed out and every passkey on the account was removed.")
+	a.sendSecurityNotice(request.Context(), result.User, previousEmail, "security-email-changed", "Your Sesame account email changed", "The email address for your Sesame website account was changed. "+outcome)
+	if result.SignInRequired {
+		writeJSON(response, http.StatusOK, map[string]any{"signInRequired": true, "otherSessionsRevoked": true})
+		return
+	}
 	writeJSON(response, http.StatusOK, map[string]any{"user": result.User, "otherSessionsRevoked": true})
 }
 
@@ -700,7 +782,16 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
 		return
 	}
+	protection, err := a.twoStepMethod(request.Context(), user.ID)
+	if err != nil {
+		writeError(response, http.StatusServiceUnavailable, "account_bootstrap_unavailable", "Account details are temporarily unavailable.")
+		return
+	}
+	if protection == "" {
+		protection = "off"
+	}
 	security := map[string]any{
+		"twoStep":                 protection,
 		"activeSessions":          len(sessions),
 		"connectedDesktops":       len(devices),
 		"recentAuthenticationAt":  session.AuthenticatedAt,
@@ -723,6 +814,7 @@ func (a *api) accountBootstrap(response http.ResponseWriter, request *http.Reque
 		"capabilities": map[string]bool{
 			"desktopLinking": desktopLinking,
 			"passkeys":       a.config.Passkeys != nil,
+			"twoStep":        a.config.TwoStep != nil,
 			"browserHelper":  false,
 			"notifications":  notificationsAvailable,
 			"billing":        a.billingAvailable(),
@@ -988,6 +1080,20 @@ func (a *api) sessionForRequest(response http.ResponseWriter, request *http.Requ
 		return accounts.User{}, accounts.SessionInfo{}, nil, false
 	}
 	return user, session, tokenHash, true
+}
+
+func (a *api) sessionStillHolds(response http.ResponseWriter, request *http.Request, expectedGeneration int64) bool {
+	_, session, _, ok := a.sessionForRequest(response, request)
+	if ok && session.SecurityGeneration != expectedGeneration {
+		a.writeSessionExpired(response)
+		return false
+	}
+	return ok
+}
+
+func (a *api) writeSessionExpired(response http.ResponseWriter) {
+	a.clearSessionCookie(response)
+	writeError(response, http.StatusUnauthorized, "session_expired", "Your session has expired. Sign in to continue.")
 }
 
 func (a *api) recentSessionForRequest(response http.ResponseWriter, request *http.Request) (accounts.User, accounts.SessionInfo, []byte, bool) {

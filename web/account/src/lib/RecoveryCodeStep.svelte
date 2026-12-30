@@ -5,6 +5,7 @@
   export let code: string
   export let username = ''
   export let continueLabel = 'Continue'
+  export let reason = 'You need it if you forget your password.'
   export let onDone: () => void
 
   let saved = false
@@ -55,7 +56,7 @@
 </script>
 
 <div class="recovery-code-step">
-  <p>Save this code somewhere safe. You need it if you forget your password.</p>
+  <p>Save this code somewhere safe. {reason}</p>
   <code class="code-groups recovery-code"><span class="visually-hidden">{code}</span><span class="code-group-row" aria-hidden="true">{#each groups as group, index (index)}<span class="code-group">{group}</span>{/each}</span></code>
   <div class="button-row recovery-code-actions">
     <button class="button button-secondary" type="button" on:click={copy}>{copied ? 'Copied' : 'Copy'}</button>

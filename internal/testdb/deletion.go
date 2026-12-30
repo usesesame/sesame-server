@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+func DeleteAccount(ctx context.Context, db *sql.DB, accountID string) error {
+	var deleted string
+	return db.QueryRowContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1 RETURNING id`, accountID).Scan(&deleted)
+}
+
 func RaceWithDeletion(t testing.TB, db *sql.DB, accountID string, act, remove func() error) (error, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

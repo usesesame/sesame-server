@@ -1,7 +1,7 @@
 <script lang="ts">
   import { newRequestPath } from '../lib/support'
   import { onDestroy, onMount, tick } from 'svelte'
-  import { getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus } from '../lib/auth'
+  import { finishSecondStep, getRegistrationStatus, reauthenticate, register, requestRecoveryEmail, signIn, type Account, type RegistrationStatus, type SecondStepProof } from '../lib/auth'
   import { ApiError, type AccountStatement } from '../lib/api'
   import { emailDisabled } from '../lib/email-delivery'
   import { LEGAL_VERSION } from '../lib/legal'
@@ -14,6 +14,7 @@
   import Icon from '../lib/Icon.svelte'
   import UsernameField from '../lib/UsernameField.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
+  import SecondStepForm from '../lib/SecondStepForm.svelte'
   import ContactCodeForm from '../lib/ContactCodeForm.svelte'
   import StatementNotice from '../lib/StatementNotice.svelte'
   import { normalizeUsername, signInName, usernameProblem } from '../lib/usernames'
@@ -34,7 +35,10 @@
   let registrationLoading = mode === 'register'
   let registrationError = ''
   let registration: RegistrationStatus | null = null
-  let step: 'form' | 'code' | 'email' = 'form'
+  let step: 'form' | 'code' | 'email' | 'second' | 'unprotected' = 'form'
+  let usingRecoveryCode = false
+  let provingSecondStep = false
+  let unprotected: { account: Account; recoveryCode: string } | null = null
   let created: { account: Account; recoveryCode: string; recoveryEmail: string; recoveryEmailSent: boolean } | null = null
   let resendPassword = ''
   let resending = false
@@ -144,10 +148,30 @@
       finishSignIn(await signInWithPasskey())
     } catch (reason) {
       await showError(reason, 'Passkey sign-in is temporarily unavailable.')
-      if (quietPasskeyAvailable) void startQuietPasskey()
+      if (quietPasskeyAvailable && step === 'form') void startQuietPasskey()
     } finally {
       submitting = false
     }
+  }
+
+  async function passSecondStep(proof: SecondStepProof) {
+    const result = await finishSecondStep(proof)
+    if (!result.twoStepTurnedOff) {
+      finishSignIn(result.account)
+      return
+    }
+    onAuthenticated(result.account)
+    unprotected = { account: result.account, recoveryCode: result.recoveryCode }
+    step = 'unprotected'
+  }
+
+  function backToSignIn(reason?: ApiError) {
+    step = 'form'
+    usingRecoveryCode = false
+    error = ''
+    statement = null
+    if (reason) void showError(reason, reason.message)
+    if (quietPasskeyAvailable) void startQuietPasskey()
   }
 
   function registrationFieldErrors() {
@@ -273,6 +297,10 @@
       submitting = false
     }
     if (!failure) return
+    if (failure instanceof ApiError && failure.code === 'second_step_required') {
+      step = 'second'
+      return
+    }
     await showError(failure, 'The account service is temporarily unavailable.')
     if (quietPasskeyAvailable) void startQuietPasskey()
   }
@@ -293,6 +321,28 @@
       <h1>Save your recovery code</h1>
       <div class="auth-form">
         <RecoveryCodeStep code={created.recoveryCode} username={created.account.username ?? ''} onDone={afterCode} />
+      </div>
+    {:else if step === 'second'}
+      <BrandMark kind="auth-mark" />
+      <h1>{usingRecoveryCode ? 'Use your recovery code' : 'Enter your code'}</h1>
+      <div class="auth-form">
+        <SecondStepForm send={passSecondStep} onStartAgain={backToSignIn} startAgainCodes={['second_step_expired', 'two_step_changed']} recoveryWarning="This turns two-step sign-in off." bind:usingRecoveryCode bind:sending={provingSecondStep}>
+          {#if statement}<StatementNotice {statement} />{/if}
+          {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}
+          {#if canUsePasskey && !usingRecoveryCode}<button class="button button-secondary" type="button" on:click={signInWithAPasskey} disabled={submitting || provingSecondStep}>Sign in with a passkey</button>{/if}
+        </SecondStepForm>
+      </div>
+      <p class="auth-switch"><button class="inline-action" type="button" on:click={() => backToSignIn()} disabled={submitting || provingSecondStep}>Back to sign in</button></p>
+    {:else if step === 'unprotected' && unprotected}
+      <BrandMark kind="auth-mark" />
+      <h1>Two-step sign-in is off</h1>
+      <div class="auth-form">
+        {#if unprotected.recoveryCode}
+          <RecoveryCodeStep code={unprotected.recoveryCode} username={unprotected.account.username ?? ''} reason="Your old one no longer works." onDone={() => { unprotected = null; goOn() }} />
+        {:else}
+          <p>Your recovery code no longer works. Turn two-step sign-in on again in Security to get a new one.</p>
+          <button class="button" type="button" on:click={() => { unprotected = null; goOn() }}>Continue</button>
+        {/if}
       </div>
     {:else if step === 'email' && created}
       <BrandMark kind="auth-mark" />

@@ -1118,7 +1118,7 @@ func TestDeletingAnAccountAndPausingItsMailNeverAbortEachOther(t *testing.T) {
 			t.Fatalf("activate %s: %v", name, err)
 		}
 		acted, deleted := testdb.RaceWithDeletion(t, store.DB(), id, func() error { return act(mb) }, func() error {
-			return store.DeleteAccount(context.Background(), id)
+			return testdb.DeleteAccount(context.Background(), store.DB(), id)
 		})
 		if acted != nil || deleted != nil {
 			t.Fatalf("the %s pause ended with %v and the deletion with %v", name, acted, deleted)
@@ -1277,7 +1277,7 @@ func TestMailNamesAreNeverReusedAfterDeletion(t *testing.T) {
 	if _, err := svc.ClaimAlias(ctx, userDeleted, "rasa-alias", "alias.example.test"); err != nil {
 		t.Fatalf("alias: %v", err)
 	}
-	if err := store.DeleteAccount(ctx, userDeleted); err != nil {
+	if err := testdb.DeleteAccount(ctx, store.DB(), userDeleted); err != nil {
 		t.Fatalf("user delete: %v", err)
 	}
 	adminDeleted := seedAccount(t, store, "names-admin", true, true)
@@ -1314,7 +1314,7 @@ func TestRefusedNameClaimLeavesNoMailboxBehind(t *testing.T) {
 	if _, _, err := openMailbox(t, svc, store, first, "held-name"); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
-	if err := store.DeleteAccount(ctx, first); err != nil {
+	if err := testdb.DeleteAccount(ctx, store.DB(), first); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	second := seedAccount(t, store, "names-second", true, true)
@@ -1390,7 +1390,7 @@ func TestStartUpRecordsNamesFromBeforeClaims(t *testing.T) {
 	if err != nil || again != 0 {
 		t.Fatalf("second backfill added %d, %v; want 0", again, err)
 	}
-	if err := store.DeleteAccount(ctx, early); err != nil {
+	if err := testdb.DeleteAccount(ctx, store.DB(), early); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	late := seedAccount(t, store, "names-late", true, true)

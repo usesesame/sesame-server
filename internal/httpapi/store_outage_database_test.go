@@ -340,7 +340,7 @@ func TestAVaultCreatedForADeletedAccountIsDropped(t *testing.T) {
 	if vaultCount(t, env.db, alpha.id) != 1 {
 		t.Fatal("creating a vault for a live account dropped it")
 	}
-	if err := env.api.config.Accounts.DeleteAccount(context.Background(), alpha.id); err != nil {
+	if err := testdb.DeleteAccount(context.Background(), env.db, alpha.id); err != nil {
 		t.Fatalf("delete account: %v", err)
 	}
 	env.api.dropVaultOfDeletedAccount(context.Background(), alpha.id)

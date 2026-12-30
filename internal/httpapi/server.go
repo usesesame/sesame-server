@@ -85,6 +85,7 @@ type Config struct {
 	RecentAuthDuration        time.Duration
 	// Nil disables the passkey endpoints. It never touches the local vault.
 	Passkeys *webauthn.WebAuthn
+	TwoStep  *accounts.TwoStepSealer
 	// Only these peers may supply X-Forwarded-For, so a caller cannot choose its limiter key.
 	TrustedProxies []netip.Prefix
 	// Nil leaves GET /v1/project/activity unavailable.
@@ -309,6 +310,7 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "POST /v1/auth/work-challenge", service.issueWorkChallenge)
 	service.route(mux, privateWebRead, "GET /v1/auth/csrf", service.csrf)
 	service.route(mux, web, "POST /v1/auth/login", service.login)
+	service.route(mux, web, "POST /v1/auth/second-step", service.finishSecondStep)
 	service.route(mux, web, "POST /v1/auth/logout", service.logout)
 	service.route(mux, privateWebRead, "GET /v1/auth/me", service.me)
 	service.route(mux, web, "POST /v1/auth/email/verification/request", service.requestEmailVerification)
@@ -355,6 +357,10 @@ func New(config Config) http.Handler {
 	service.route(mux, web, "DELETE /v1/account/sync-vault", service.removeAccountSyncVault)
 	service.route(mux, web, "POST /v1/account/password", service.changePassword)
 	service.route(mux, web, "POST /v1/account/password/setup", service.setupPassword)
+	service.route(mux, web, "POST /v1/account/password/remove", service.removePassword)
+	service.route(mux, web, "POST /v1/account/two-step/begin", service.beginTwoStep)
+	service.route(mux, web, "POST /v1/account/two-step/confirm", service.confirmTwoStep)
+	service.route(mux, web, "DELETE /v1/account/two-step", service.turnOffTwoStep)
 	service.route(mux, web, "POST /v1/account/delete", service.deleteAccount)
 	service.route(mux, web, "POST /v1/account/passkey/register/begin", service.passkeyRegisterBegin)
 	service.route(mux, web, "POST /v1/account/passkey/register/finish", service.passkeyRegisterFinish)

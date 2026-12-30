@@ -82,7 +82,10 @@ func TestEveryAccountDeletionRecordsItsMailbox(t *testing.T) {
 		}
 		before := time.Now().Add(-time.Minute)
 		if by == "person" {
-			err = store.DeleteAccount(ctx, accountID)
+			var generation int64
+			if err = store.DB().QueryRowContext(ctx, `SELECT security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&generation); err == nil {
+				err = store.DeleteAccount(ctx, accountID, generation)
+			}
 		} else {
 			_, err = store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
 		}
@@ -105,7 +108,7 @@ func TestEveryAccountDeletionRecordsItsMailbox(t *testing.T) {
 func TestAnAccountWithoutAMailboxRecordsNoMailDeletion(t *testing.T) {
 	store, svc, _ := deletionService(t)
 	accountID := seedAccount(t, store, "no-mailbox", true, true)
-	if err := store.DeleteAccount(context.Background(), accountID); err != nil {
+	if err := testdb.DeleteAccount(context.Background(), store.DB(), accountID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	page, err := svc.ListDeletions(context.Background(), "")
@@ -265,7 +268,7 @@ func TestForgettingADeletionLeavesNoAddressBehind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("activate: %v", err)
 	}
-	if err := store.DeleteAccount(ctx, accountID); err != nil {
+	if err := testdb.DeleteAccount(ctx, store.DB(), accountID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	deletion, found := deletionFor(t, svc, mailbox.PrimaryAddress)

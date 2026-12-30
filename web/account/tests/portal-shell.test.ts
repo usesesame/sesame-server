@@ -14,6 +14,8 @@ const auth = vi.hoisted(() => ({
   signOut: vi.fn(),
   reauthenticate: vi.fn(),
   deleteAccount: vi.fn(),
+  beginTwoStep: vi.fn(),
+  confirmTwoStep: vi.fn(),
 }))
 
 const capabilities = vi.hoisted(() => ({
@@ -380,6 +382,26 @@ test('while a deletion is being sent no link or Back leaves or moves the page, a
   expect(warning.closest('.toasts')).toBeTruthy()
   await fireEvent.click(sidebar().getByRole('link', { name: 'Security' }))
   expect(await screen.findByRole('heading', { level: 1, name: 'Security' })).toBeTruthy()
+})
+
+test('no link leaves the page while two-step sign-in is being turned on, so the recovery code is always seen', async () => {
+  let turnedOn!: (recoveryCode: string) => void
+  auth.reauthenticate.mockResolvedValue(undefined)
+  auth.beginTwoStep.mockResolvedValue({ secret: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Sesame:ada?secret=JBSWY3DPEHPK3PXP&issuer=Sesame' })
+  auth.confirmTwoStep.mockReturnValue(new Promise((resolve) => { turnedOn = resolve }))
+  const bootstrap = await auth.getAccountBootstrap()
+  auth.getAccountBootstrap.mockResolvedValue({ ...bootstrap, capabilities: { ...bootstrap.capabilities, billing: true, twoStep: true }, security: { ...bootstrap.security, passwordSet: true, twoStep: 'off', recoveryCodeSet: false } })
+  openAt('/account/security')
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on two-step sign-in' }))
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional-account-password' } })
+  await fireEvent.submit(document.getElementById('two-step-form') as HTMLElement)
+  await fireEvent.input(await screen.findByLabelText('Code from the app'), { target: { value: '111111' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+  await waitFor(() => expect(auth.confirmTwoStep).toHaveBeenCalledOnce())
+  await fireEvent.click(sidebar().getByRole('link', { name: 'Sync plan' }))
+  expect(window.location.pathname).toBe('/account/security')
+  turnedOn('ABCDE-FGHJK-MNPQR-STVWX-YZ012')
+  expect(await screen.findByText('ABCDE-FGHJK-MNPQR-STVWX-YZ012')).toBeTruthy()
 })
 
 function mockSupport() {

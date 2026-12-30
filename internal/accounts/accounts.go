@@ -72,7 +72,7 @@ type Store interface {
 	DeleteSession(context.Context, []byte) error
 	UpdatePassword(context.Context, string, int64, string) error
 	DeleteAccountSessions(context.Context, string) error
-	DeleteAccount(context.Context, string) error
+	DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error
 	Ping(context.Context) error
 	Close() error
 }
@@ -350,12 +350,16 @@ func (s *PostgresStore) DeleteAccountSessions(ctx context.Context, accountID str
 	return tx.Commit()
 }
 
-func (s *PostgresStore) DeleteAccount(ctx context.Context, accountID string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+func (s *PostgresStore) DeleteAccount(ctx context.Context, accountID string, expectedGeneration int64) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = $1 AND security_generation = $2`, accountID, expectedGeneration)
 	if err != nil {
 		return err
 	}
-	return affectedOrNotFound(result)
+	err = affectedOrNotFound(result)
+	if errors.Is(err, ErrNotFound) {
+		return ErrSecurityStateChanged
+	}
+	return err
 }
 
 func affectedOrNotFound(result sql.Result) error {
@@ -666,6 +670,7 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		  AND NOT (notice.kind = 'statement-of-reasons' AND EXISTS (
 		    SELECT 1 FROM sesame_accounts AS account WHERE account.id = notice.account_id AND account.suspended_at IS NOT NULL));
 		DELETE FROM sesame_contact_codes WHERE expires_at <= NOW();
+		DELETE FROM sesame_account_two_step WHERE confirmed_at IS NULL AND started_at <= NOW() - INTERVAL '30 minutes';
 		DELETE FROM sesame_rate_limits WHERE updated_at <= NOW() - INTERVAL '1 day';
 		DELETE FROM sesame_admin_sessions WHERE expires_at <= NOW();
 		DELETE FROM sesame_admin_setup_tokens

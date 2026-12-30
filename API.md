@@ -247,6 +247,24 @@ body.
   body adds `statement`, the latest statement of reasons sent since the
   suspension, as `{id,kind,subject,body,createdAt}`. A wrong password answers
   `401` with no statement.
+  An account with two-step sign-in gets no session yet. After the right
+  password it answers `403 second_step_required` and sets the HttpOnly cookie
+  `sesame_second_step` for ten minutes. A wrong password answers as for any
+  other account. An account that signs in only with a passkey has no password,
+  so it answers `401 invalid_credentials`.
+- `POST /v1/auth/second-step` with `{code}` or `{recoveryCode}` finishes that
+  sign-in and returns `200 {user}` with a browser session. It needs the cookie
+  from sign-in. Without it, after ten minutes, or after a security change on
+  the account, it answers `401 second_step_expired`. A wrong or already used
+  code answers `401 wrong_code`, and one that is not 6 digits answers
+  `400 invalid_code`. Five wrong codes in 15 minutes or 30 in a day answer
+  `429 too_many_codes` with `Retry-After`, counted for the account and not for
+  the client. `503 codes_unavailable` means that the server cannot read the
+  stored secret with its key, while a passkey and the recovery code still work.
+  A recovery code works once and turns two-step sign-in off. It signs out every
+  other browser session, and the response adds `twoStepTurnedOff:true` and, for
+  an account with a username, the replacement `recoveryCode`. A wrong one
+  answers `401 invalid_recovery_code`.
 - `POST /v1/auth/email/verification/request` with no body returns `202`.
 - `POST /v1/auth/email/verification/confirm` with `{token}` or
   `{token,password}` returns `200 {user,credentialSetupRequired}` and a
@@ -266,7 +284,9 @@ body.
   password and no passkey. A password over 1024 bytes returns
   `400 invalid_verification`. A valid link of a suspended account answers
   `423 account_suspended` with the statement described under sign-in, changes
-  nothing and leaves the link usable.
+  nothing and leaves the link usable. An account with two-step sign-in or
+  without a password by choice refuses every verification link with
+  `400 verification_expired`.
 - `POST /v1/auth/password/recovery/request` with `{email}` returns `202`. Missing,
   malformed, and known emails receive the same response shape.
   With `{username}` it mails a reset link to the account's verified recovery
@@ -286,7 +306,14 @@ body.
   a suspended account answers `423 account_suspended` with the statement
   described under sign-in, keeps the password and leaves the link usable. An
   unknown, used or expired link answers `400 recovery_expired` whatever the
-  state of the account.
+  state of the account. An account with two-step sign-in also needs `code` or
+  `recoveryCode` in the body, and answers `403 second_step_required` without
+  one. An account that signs in only with a passkey needs `recoveryCode`, and
+  answers `403 recovery_code_required`. Both refusals and a wrong code leave
+  the link usable. The response adds `passkeysKept`, which is true only after a
+  reset with a `code`. A reset with the recovery code turns the protection off
+  and adds `twoStepTurnedOff:true` and, for an account with a username, the
+  replacement `recoveryCode`.
 - `POST /v1/auth/recovery-code/confirm` with `{username,code,newPassword}`
   returns `200 {user,recoveryCode,otherSessionsRevoked:true}` and a
   replacement session. It sets the new password, signs out every browser
@@ -300,7 +327,8 @@ body.
   `423 account_suspended` after a matching code and changes nothing, with the
   account's current statement of reasons as described under sign-in. Guesses
   are limited per client and username, like sign-in, before the code is
-  compared, and a known browser of the account keeps its own budget. The code is stored only as a SHA-256 hash, and a password change
+  compared, and a known browser of the account keeps its own budget. It also
+  turns off two-step sign-in and passkey only sign-in. The code is stored only as a SHA-256 hash, and a password change
   does not replace it.
 - `POST /v1/account/username` with `{username}` gives an older account that
   signs in by email a username. It returns `200 {user,recoveryCode}` and needs
@@ -313,7 +341,8 @@ body.
   The name rules and answers are the same as at sign-up.
 - `POST /v1/account/recovery-code` with no body returns `200 {recoveryCode}`.
   It needs a confirmation, described below, and the old code stops working at
-  once. An account without a username answers `409 email_account`.
+  once. An account that has neither a username nor one of the two sign-in
+  protections below answers `409 email_account`.
   `GET /v1/account/bootstrap` reports `security.recoveryCodeSet` and never the
   code.
 - `POST /v1/account/recovery-email` with `{email}` returns
@@ -342,7 +371,43 @@ body.
   `403 email_verification_required`, and an account with a username receives
   `409 username_account` because it changes its recovery email instead.
 - `POST /v1/account/email/change/confirm` with `{token}` returns
-  `200 {user,otherSessionsRevoked:true}` and a replacement session.
+  `200 {user,otherSessionsRevoked:true}` and a replacement session. An account
+  with two-step sign-in or passkey only sign-in keeps its passkeys and gets
+  `200 {signInRequired:true,otherSessionsRevoked:true}` with no session, so the
+  link alone never opens it.
+
+## Two-step sign-in and passkey only
+
+An account that is ready can protect its sign-in in one of two ways.
+`GET /v1/account/bootstrap` reports which one is on as `security.twoStep`, with
+`off`, `code` or `passkey`, and `capabilities.twoStep` is true when this server
+offers them. Turning either on gives the account a new recovery code, signs out
+every other browser session and advances the security generation, which also
+ends Mail app passwords. Linked desktops stay connected.
+
+- `POST /v1/account/two-step/begin` with no body returns `200 {secret,uri}` for
+  an authenticator app. It needs a recent session and a confirmation. Nothing
+  changes for sign-in until the next step, and an unfinished setup is deleted
+  after 30 minutes. It answers `409 two_step_already_on`,
+  `409 password_required`, `403 email_verification_required`, or
+  `503 two_step_unavailable` on a server without `SESAME_ADMIN_ENCRYPTION_KEY`.
+- `POST /v1/account/two-step/confirm` with `{code}` turns it on, returns
+  `200 {recoveryCode}` once and replaces the session. A wrong code answers
+  `401 wrong_code`, and a setup older than 30 minutes answers
+  `400 setup_expired`.
+- `DELETE /v1/account/two-step` with no body returns `204`. It needs a recent
+  session and a confirmation. An account without a username loses its recovery
+  code with it, because nothing asks for that code any more.
+- `POST /v1/account/password/remove` with no body removes the password, so only
+  a passkey signs in. It needs a recent session and a confirmation, returns
+  `200 {recoveryCode}` once and replaces the session. It ends two-step sign-in.
+  An account without a passkey answers `409 passkey_required`. Setting a
+  password again with `POST /v1/account/password/setup` ends passkey only.
+
+The authenticator secret is stored encrypted with a key derived from
+`SESAME_ADMIN_ENCRYPTION_KEY` and bound to the account. A code works once.
+A passkey sign-in never asks for a code. Every change records an account event
+and sends a security notice.
 
 Every account carries a security generation. Email verification, password
 change, password reset, sign out everywhere, a completed email change, and an
@@ -382,9 +447,12 @@ password recovery revokes every older browser session in the same transaction
 that applies the account change. A password reset also revokes every linked
 desktop token in that transaction. A password reset and a completed email
 change both remove every passkey on the account in that transaction, including
-one added while the link was pending. A passkey-only account signs in with the
-new password after a reset, and after an email change its account summary
-reports `credentialSetupRequired` until it adds a password or a passkey. A completed email change also
+one added while the link was pending, except as described above for an account
+with two-step sign-in or passkey-only sign-in. An account without a password
+signs in with the new password after a reset. After an email change, one that
+removed its password signs in with a passkey it kept, and any other reports
+`credentialSetupRequired` in its account summary until it adds a password or a
+passkey. A completed email change also
 sends the security notice to the previous address. Recovery also revokes every
 desktop connection created while the account was unverified, cancels its
 pending desktop-link codes, and revokes every desktop connection regardless of
@@ -411,7 +479,9 @@ Password login, passkey login, verification completion, recovery completion,
 and email change completion mark a browser session as recently authenticated.
 The default recent-auth window is ten minutes.
 
-- `POST /v1/account/reauthenticate` with `{password}` returns `204`.
+- `POST /v1/account/reauthenticate` with `{password}` returns `204`. With
+  two-step sign-in on it also needs `code`, and answers
+  `403 second_step_required` without one.
 - `POST /v1/account/reauthenticate/passkey/begin` returns `200` with the
   assertion options for one of the account's own passkeys, or
   `400 passkey_not_found` when the account has no passkey.
@@ -449,7 +519,9 @@ first passkey registration or set its first password with a recent session.
 
 `POST /v1/account/password` accepts `{currentPassword,newPassword}`. The new
 password, revocation of every old session and every linked desktop token, and
-creation of the replacement current session are one database transaction.
+creation of the replacement current session are one database transaction. With
+two-step sign-in on it also needs `code` or a confirmation on the session, and
+`POST /v1/account/delete` does the same.
 
 ## Passkeys
 
@@ -478,8 +550,8 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/auth/me` returns `{user}` for the signed-in account.
 - `GET /v1/account/bootstrap` returns the combined first-paint state the website
   needs, so a signed-in page load does not fan out into several requests. Its
-  `security` object includes `credentialSetupRequired`, `passwordSet` and
-  `recoveryCodeSet`, and
+  `security` object includes `credentialSetupRequired`, `passwordSet`,
+  `recoveryCodeSet` and `twoStep`, and
   `capabilities.billing` is true only when the billing routes below exist.
   While the account's
   email is not verified it also carries

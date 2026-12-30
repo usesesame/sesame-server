@@ -892,7 +892,7 @@ func TestDeletingAnAccountDropsItsOwedNotices(t *testing.T) {
 	other.must(other.owner, http.MethodPost, "suspend", withheldUntil(inHours(24)))
 	other.must(other.owner, http.MethodDelete, "suspend", nil)
 	mails, audits := len(w.outboxRows(w.email)), w.audits()
-	if err := w.accounts.DeleteAccount(context.Background(), w.account); err != nil {
+	if err := testdb.DeleteAccount(context.Background(), w.db, w.account); err != nil {
 		t.Fatalf("an owed notice held up the deletion: %v", err)
 	}
 	ends := w.countSince(w.started, `SELECT COUNT(*) FROM sesame_owed_end_notices WHERE owed_at >= $1 AND account_id = $2`, w.account)
@@ -982,7 +982,7 @@ func TestDeletingAnAccountAndRestrictingItsMailNeverAbortEachOther(t *testing.T)
 		w := withheldAccount(first.syncHostEnv, "held-order-"+strings.ReplaceAll(name, " ", "-"))
 		test.prepare(w)
 		acted, deleted := testdb.RaceWithDeletion(t, w.db, w.account, func() error { return test.act(w) }, func() error {
-			return w.accounts.DeleteAccount(context.Background(), w.account)
+			return testdb.DeleteAccount(context.Background(), w.db, w.account)
 		})
 		if acted != nil || deleted != nil {
 			t.Fatalf("%s ended with %v and the deletion with %v", name, acted, deleted)

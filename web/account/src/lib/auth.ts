@@ -96,6 +96,8 @@ export type AccountDownload = {
   publishedAt?: string
 }
 
+export type TwoStepState = 'off' | 'code' | 'passkey'
+
 export type AccountBootstrap = {
   account: Account
   access: AccountAccess
@@ -107,9 +109,10 @@ export type AccountBootstrap = {
     browserHelper: boolean
     notifications: boolean
     billing?: boolean
+    twoStep?: boolean
   }
   notificationCounts: { security: number; support: number; product: number }
-  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean; recoveryCodeSet?: boolean }
+  security: { activeSessions: number; connectedDesktops: number; recentAuthenticationAt: string; credentialSetupRequired: boolean; passwordSet?: boolean; recoveryCodeSet?: boolean; twoStep?: TwoStepState }
   verificationEmail?: VerificationEmail
   mail?: unknown
 }
@@ -273,6 +276,45 @@ export async function signIn(name: SignInName, password: string): Promise<Accoun
   return (await response.json() as AuthResponse).user
 }
 
+export type SecondStepProof = { code: string } | { recoveryCode: string }
+export type SecondStepResult = { account: Account; twoStepTurnedOff: boolean; recoveryCode: string }
+
+export async function finishSecondStep(proof: SecondStepProof): Promise<SecondStepResult> {
+  const response = await apiRequest(API_ROUTES.secondStep, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(proof),
+  })
+  if (!response.ok) throw await requestError(response)
+  const body = await response.json() as AuthResponse & { twoStepTurnedOff?: boolean; recoveryCode?: string }
+  return { account: body.user, twoStepTurnedOff: body.twoStepTurnedOff === true, recoveryCode: body.recoveryCode ?? '' }
+}
+
+export type TwoStepSetup = { secret: string; uri: string }
+
+export async function beginTwoStep(): Promise<TwoStepSetup> {
+  const response = await apiRequest(API_ROUTES.twoStepBegin, { method: 'POST' })
+  if (!response.ok) throw await requestError(response)
+  return await response.json() as TwoStepSetup
+}
+
+export async function confirmTwoStep(code: string): Promise<string> {
+  const response = await apiRequest(API_ROUTES.twoStepConfirm, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+  })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as { recoveryCode: string }).recoveryCode
+}
+
+export async function turnOffTwoStep(): Promise<void> {
+  const response = await apiRequest(API_ROUTES.twoStep, { method: 'DELETE' })
+  if (!response.ok) throw await requestError(response)
+}
+
+export async function removePassword(): Promise<string> {
+  const response = await apiRequest(API_ROUTES.passwordRemove, { method: 'POST' })
+  if (!response.ok) throw await requestError(response)
+  return (await response.json() as { recoveryCode: string }).recoveryCode
+}
+
 export async function signOut(): Promise<void> {
   clearSupportDraft()
   const response = await apiRequest(API_ROUTES.logout, { method: 'POST' })
@@ -309,17 +351,20 @@ export async function requestPasswordRecovery(name: SignInName): Promise<void> {
   if (!response.ok) throw await requestError(response)
 }
 
-export async function confirmPasswordRecovery(token: string, newPassword: string): Promise<Account> {
+export type PasswordRecovery = SecondStepResult & { passkeysKept: boolean }
+
+export async function confirmPasswordRecovery(token: string, newPassword: string, proof?: SecondStepProof): Promise<PasswordRecovery> {
   const response = await apiRequest(API_ROUTES.confirmPasswordRecovery, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, newPassword }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, newPassword, ...proof }),
   })
   if (!response.ok) throw await requestError(response)
-  return (await response.json() as AuthResponse).user
+  const body = await response.json() as AuthResponse & { passkeysKept?: boolean; twoStepTurnedOff?: boolean; recoveryCode?: string }
+  return { account: body.user, passkeysKept: body.passkeysKept === true, twoStepTurnedOff: body.twoStepTurnedOff === true, recoveryCode: body.recoveryCode ?? '' }
 }
 
-export async function reauthenticate(password: string): Promise<void> {
+export async function reauthenticate(password: string, code?: string): Promise<void> {
   const response = await apiRequest(API_ROUTES.reauthenticate, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code ? { password, code } : { password }),
   })
   if (!response.ok) throw await requestError(response)
 }
@@ -331,12 +376,15 @@ export async function requestEmailChange(newEmail: string): Promise<void> {
   if (!response.ok) throw await requestError(response)
 }
 
-export async function confirmEmailChange(token: string): Promise<Account> {
+export type EmailChange = { account: Account | null; signInRequired: boolean }
+
+export async function confirmEmailChange(token: string): Promise<EmailChange> {
   const response = await apiRequest(API_ROUTES.emailChangeConfirm, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
   })
   if (!response.ok) throw await requestError(response)
-  return (await response.json() as AuthResponse).user
+  const body = await response.json() as { user?: Account; signInRequired?: boolean }
+  return { account: body.user ?? null, signInRequired: body.signInRequired === true }
 }
 
 export async function listSessions(): Promise<AccountSession[]> {

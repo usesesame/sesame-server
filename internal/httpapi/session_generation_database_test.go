@@ -141,7 +141,7 @@ func (e *signInRaceEnv) changePassword(accountID, currentHash string) string {
 	}
 	now := time.Now().UTC()
 	if err := e.store.ChangePasswordAndRotateSession(context.Background(), accounts.PasswordRotation{
-		AccountID: accountID, ExpectedPasswordHash: currentHash, PasswordHash: newHash,
+		AccountID: accountID, ExpectedGeneration: sessionGeneration(e.t, e.store, accountID), ExpectedPasswordHash: currentHash, PasswordHash: newHash,
 		SessionTokenHash: tokenHash, SessionExpiresAt: now.Add(time.Hour), SessionLabel: "Browser", AuthenticatedAt: now,
 	}); err != nil {
 		e.t.Fatalf("change the password mid sign-in: %v", err)

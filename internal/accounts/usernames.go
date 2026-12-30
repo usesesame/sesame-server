@@ -252,6 +252,9 @@ func (s *PostgresStore) RecoverWithCode(ctx context.Context, input CodeRecovery)
 	if _, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $2, recovery_code_hash = $3 WHERE id = $1`, accountID, input.PasswordHash, input.NextCodeHash); err != nil {
 		return User{}, err
 	}
+	if err := endProtectionTx(ctx, tx, accountID, input.NextCodeHash); err != nil {
+		return User{}, err
+	}
 	if err := invalidatePendingCapabilitiesTx(ctx, tx, accountID); err != nil {
 		return User{}, err
 	}
@@ -292,11 +295,14 @@ func (s *PostgresStore) ReplaceRecoveryCode(ctx context.Context, accountID strin
 	if err := lockSecurityGenerationTx(ctx, tx, accountID, expectedGeneration); err != nil {
 		return err
 	}
-	var hasUsername bool
-	if err := tx.QueryRowContext(ctx, `SELECT username IS NOT NULL FROM sesame_accounts WHERE id = $1`, accountID).Scan(&hasUsername); err != nil {
+	var usesCode bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT username IS NOT NULL OR EXISTS (SELECT 1 FROM sesame_account_two_step WHERE account_id = $1 AND confirmed_at IS NOT NULL)
+		FROM sesame_accounts WHERE id = $1
+	`, accountID).Scan(&usesCode); err != nil {
 		return err
 	}
-	if !hasUsername {
+	if !usesCode {
 		return ErrNotUsernameAccount
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET recovery_code_hash = $2 WHERE id = $1 AND suspended_at IS NULL`, accountID, codeHash)

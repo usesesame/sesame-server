@@ -1489,6 +1489,42 @@
         "x-sesame-registration-pattern": "/v1/account/password"
       }
     },
+    "/v1/account/password/remove": {
+      "post": {
+        "operationId": "postV1AccountPasswordRemove",
+        "summary": "POST remove password",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "removePassword",
+        "x-sesame-registration-pattern": "/v1/account/password/remove"
+      }
+    },
     "/v1/account/password/setup": {
       "post": {
         "operationId": "postV1AccountPasswordSetup",
@@ -2270,6 +2306,114 @@
         "x-sesame-availability": "shipped",
         "x-sesame-handler": "removeAccountSyncVault",
         "x-sesame-registration-pattern": "/v1/account/sync-vault"
+      }
+    },
+    "/v1/account/two-step": {
+      "delete": {
+        "operationId": "deleteV1AccountTwoStep",
+        "summary": "DELETE turn off two step",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "turnOffTwoStep",
+        "x-sesame-registration-pattern": "/v1/account/two-step"
+      }
+    },
+    "/v1/account/two-step/begin": {
+      "post": {
+        "operationId": "postV1AccountTwoStepBegin",
+        "summary": "POST begin two step",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "beginTwoStep",
+        "x-sesame-registration-pattern": "/v1/account/two-step/begin"
+      }
+    },
+    "/v1/account/two-step/confirm": {
+      "post": {
+        "operationId": "postV1AccountTwoStepConfirm",
+        "summary": "POST confirm two step",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserSession": [],
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-session-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "confirmTwoStep",
+        "x-sesame-registration-pattern": "/v1/account/two-step/confirm"
       }
     },
     "/v1/account/username": {
@@ -5289,6 +5433,41 @@
         "x-sesame-registration-pattern": "/v1/auth/registration"
       }
     },
+    "/v1/auth/second-step": {
+      "post": {
+        "operationId": "postV1AuthSecondStep",
+        "summary": "POST finish second step",
+        "tags": [
+          "account"
+        ],
+        "security": [
+          {
+            "browserCsrfCookie": [],
+            "browserCsrfHeader": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and body are defined in API.md and handler tests."
+          },
+          "default": {
+            "description": "Error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-sesame-auth": "browser-csrf",
+        "x-sesame-availability": "shipped",
+        "x-sesame-handler": "finishSecondStep",
+        "x-sesame-registration-pattern": "/v1/auth/second-step"
+      }
+    },
     "/v1/auth/username/check": {
       "post": {
         "operationId": "postV1AuthUsernameCheck",
@@ -7934,5 +8113,5 @@
     "internal/httpapi/maildir_routes.go"
   ],
   "x-sesame-deployment-profile": "operator",
-  "x-sesame-operation-count": 197
+  "x-sesame-operation-count": 202
 }

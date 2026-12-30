@@ -97,6 +97,7 @@ func (e *preHijackEmails) token(t *testing.T, kind, address string) string {
 }
 
 type preHijackEnv struct {
+	config    Config
 	handler   http.Handler
 	store     *accounts.PostgresStore
 	db        *sql.DB
@@ -121,11 +122,12 @@ func newPreHijackEnv(t *testing.T) *preHijackEnv {
 		emails:   emails,
 		ipPrefix: fmt.Sprintf("10.%d.%d.", byte(seed>>16), byte(seed>>8)),
 	}
-	env.handler = New(Config{
+	env.config = Config{
 		Accounts: store, AllowedOrigin: preHijackOrigin, WebBaseURL: preHijackOrigin,
 		RegistrationMode: "public", RegisterWorkBits: WorkProofOff, EmailSender: emails, Passkeys: wa,
-		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
-	})
+		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute, TwoStep: testTwoStepSealer(t, 7),
+	}
+	env.handler = New(env.config)
 	t.Cleanup(func() {
 		if err := forgetClientRateLimits(env.db, "", numberedAddresses(env.ipPrefix, atomic.LoadInt64(&env.ipCounter))...); err != nil {
 			t.Error(err)
