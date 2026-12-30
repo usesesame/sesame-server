@@ -9,6 +9,7 @@ func TestCommonPasswordsAreRecognisedThroughSmallChanges(t *testing.T) {
 	for _, password := range []string{
 		"password1234", "PASSWORD1234", "Password123!", "Password 2024", "passwordpassword",
 		"qwerty123456", "123456789012", "aaaaaaaaaaaa", "P@ssw0rd2025", "iloveyou12345678", "!!!!!!!!!!!!", "Sunshine_1999", "welcome-2024!!",
+		"n8zgt5p0shw=", "!qaz2wsx!qaz2wsx",
 	} {
 		if !CommonPassword(password) {
 			t.Errorf("%q was accepted", password)

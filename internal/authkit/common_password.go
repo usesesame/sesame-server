@@ -25,7 +25,7 @@ var commonPasswords = sync.OnceValue(func() map[string]struct{} {
 	}
 	words := make(map[string]struct{}, 20_000)
 	for word := range strings.Lines(string(text)) {
-		words[strings.TrimSpace(word)] = struct{}{}
+		words[strings.Trim(strings.TrimSpace(word), ignoredEdges)] = struct{}{}
 	}
 	return words
 })
