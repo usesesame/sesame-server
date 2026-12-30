@@ -268,6 +268,9 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 		writeError(response, http.StatusBadRequest, "invalid_recovery", "That recovery link is invalid, expired, or the new password is too short.")
 		return
 	}
+	if refuseCommonPassword(response, input.NewPassword) {
+		return
+	}
 	passwordHash, err := hashPassword(response, request, input.NewPassword)
 	if errors.Is(err, accounts.ErrPasswordWorkBusy) {
 		return

@@ -273,6 +273,18 @@ test('a taken name at sign-up is marked on the field, which keeps focus', async 
   expect(screen.queryByRole('heading', { name: 'Save your recovery code' })).toBeNull()
 })
 
+test('a common password at sign-up is marked on the field, which keeps focus', async () => {
+  auth.getRegistrationStatus.mockResolvedValue(open)
+  const message = 'That password is easy to guess. Choose a less common one.'
+  auth.register.mockRejectedValue(new ApiError(message, { code: 'common_password', status: 400 }))
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await registerAda(userEvent.setup())
+  const field = document.getElementById('auth-password')
+  await vi.waitFor(() => expect(field?.getAttribute('aria-invalid')).toBe('true'))
+  expect(screen.getByText(message)).toBeTruthy()
+  expect(document.activeElement).toBe(field)
+})
+
 test('the name is checked when the field loses focus, and the answer is shown', async () => {
   auth.getRegistrationStatus.mockResolvedValue(open)
   auth.checkUsername.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
