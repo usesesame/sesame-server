@@ -567,14 +567,16 @@ func (b *SQLiteBackend) LookupActiveAccessToken(ctx context.Context, tokenID str
 	var token AccessTokenRecord
 	var scopes string
 	var authReqID, sessionID sql.NullString
+	var authNS sql.NullInt64
 	var expiresNS int64
 	err := b.db.QueryRowContext(ctx, `
-		SELECT id, family_id, auth_request_id, account_id, session_id, client_id, security_generation, scopes, expires_ns
-		FROM sesame_selfhost_oidc_access_tokens
-		WHERE id = ? AND revoked_ns IS NULL AND expires_ns > ?
+		SELECT t.id, t.family_id, t.auth_request_id, t.account_id, t.session_id, t.client_id, t.security_generation, t.scopes, r.auth_time_ns, t.expires_ns
+		FROM sesame_selfhost_oidc_access_tokens AS t
+		LEFT JOIN sesame_selfhost_oidc_auth_requests AS r ON r.id = t.auth_request_id
+		WHERE t.id = ? AND t.revoked_ns IS NULL AND t.expires_ns > ?
 	`, tokenID, now.UTC().UnixNano()).Scan(
 		&token.ID, &token.FamilyID, &authReqID, &token.AccountID, &sessionID, &token.ClientID,
-		&token.SecurityGeneration, &scopes, &expiresNS,
+		&token.SecurityGeneration, &scopes, &authNS, &expiresNS,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccessTokenRecord{}, AccountSnapshot{}, ErrInvalidToken
@@ -591,6 +593,9 @@ func (b *SQLiteBackend) LookupActiveAccessToken(ctx context.Context, tokenID str
 	}
 	if sessionID.Valid {
 		token.SessionID = sessionID.String
+	}
+	if authNS.Valid {
+		token.AuthTime = time.Unix(0, authNS.Int64).UTC()
 	}
 	token.Scopes = stringToScopes(scopes)
 	token.ExpiresAt = time.Unix(0, expiresNS).UTC()

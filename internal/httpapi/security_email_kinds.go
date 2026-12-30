@@ -26,6 +26,7 @@ var SecurityEmailKinds = []string{
 	"security-two-step-on",
 	"security-two-step-off",
 	"security-passkey-only",
+	"security-mail-app-password",
 }
 
 var accountNoticeKinds = map[string]bool{

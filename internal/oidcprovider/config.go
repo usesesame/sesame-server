@@ -41,6 +41,7 @@ var (
 	ErrInvalidRedirectURI  = errors.New("redirect uri is not registered for this client")
 	ErrPKCERequired        = errors.New("pkce S256 is required")
 	ErrAuthRequestNotFound = errors.New("authorization request is invalid or expired")
+	ErrSignInRequired      = errors.New("authorization request needs a new sign-in")
 	ErrAuthRequestOwner    = errors.New("authorization request does not belong to this account")
 	ErrAccountIneligible   = errors.New("account cannot complete sign-in")
 	ErrCodeReplayed        = errors.New("authorization code was already used")

@@ -53,6 +53,7 @@ var (
 	ErrLimitReached          = errors.New("mail resource limit reached")
 	ErrNamesUnavailable      = errors.New("mail names cannot be claimed right now")
 	ErrDNSVerificationFailed = errors.New("dns txt verification record not found")
+	ErrAccountChanged        = errors.New("account security changed since the caller signed in")
 	ErrAppPasswordInvalid    = errors.New("app password is invalid")
 	ErrUsernameRequired      = errors.New("account needs a username before it opens a mailbox")
 	ErrMailboxNameMismatch   = errors.New("a mailbox opens on the account username")

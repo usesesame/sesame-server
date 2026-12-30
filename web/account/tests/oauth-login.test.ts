@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { describeOIDCScope, formatOIDCClientName, getOIDCRequest, isValidOIDCRequestId, parseSafeOAuthNext } from '../src/lib/oidc'
+import { appAddress, describeOIDCScope, formatOIDCClientName, getOIDCRequest, isValidOIDCRequestId, parseSafeOAuthNext } from '../src/lib/oidc'
 
 describe('OIDC account login helpers', () => {
   it('accepts only exact /oauth/login?id=<safe> next targets', () => {
@@ -33,5 +33,17 @@ describe('OIDC account login helpers', () => {
     const body = { requestId: 'req-1', clientId: 'sesame-mail', scopes: ['openid'], ...(skipConfirm === undefined ? {} : { skipConfirm }) }
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })))
     expect((await getOIDCRequest('req-1')).skipConfirm).toBe(expected)
+  })
+
+  it('asks to sign in again only when the server says so, and links back only to a web address', async () => {
+    const answer = (extra: object) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ requestId: 'req-1', clientId: 'sesame-mail', scopes: ['openid'], ...extra }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    answer({ signInAgain: true, redirectUri: 'https://mail.example.test/callback' })
+    const asked = await getOIDCRequest('req-1')
+    expect(asked.signInAgain).toBe(true)
+    expect(appAddress(asked)).toBe('https://mail.example.test/')
+    answer({ redirectUri: 'javascript:alert(1)' })
+    const plain = await getOIDCRequest('req-1')
+    expect(plain.signInAgain).toBe(false)
+    expect(appAddress(plain)).toBe('')
   })
 })
