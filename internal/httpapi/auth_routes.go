@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	termsVersion   = "2026-12-06"
-	privacyVersion = "2026-12-06"
+	termsVersion   = "2026-12-30"
+	privacyVersion = "2026-12-30"
 )
 
 type authRequest struct {
