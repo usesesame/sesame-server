@@ -47,7 +47,7 @@ func RecordAccountEventOn(ctx context.Context, writer accountEventWriter, event 
 		event.CreatedAt = time.Now().UTC()
 	}
 	if event.ExpiresAt.IsZero() {
-		event.ExpiresAt = event.CreatedAt.Add(180 * 24 * time.Hour)
+		event.ExpiresAt = event.CreatedAt.Add(90 * 24 * time.Hour)
 	}
 	metadata, err := json.Marshal(event.Metadata)
 	if err != nil {

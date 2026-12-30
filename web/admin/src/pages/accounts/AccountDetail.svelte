@@ -1,7 +1,7 @@
 <script lang="ts">
   import BillingFacts from '../../lib/BillingFacts.svelte'
   import ConfirmRow from '../../lib/ConfirmRow.svelte'
-  import { date } from '../../lib/format'
+  import { date, lastSeen } from '../../lib/format'
   import { SUSPEND_REASON_LABELS, accountName, outboundState } from '../../lib/labels'
   import { RECHECK, endsOf, limitIsOver, wakeAtNextEnd, withoutLimit } from '../../lib/mail/ending'
   import { sendingUse } from '../../lib/mail/limits'
@@ -35,7 +35,7 @@
   {#if session.canWriteLicences && session.showsBilling}
     <Refund {session} {page} {user} />
   {/if}
-  <h3>Website sessions</h3>{#if user.sessions?.length}{#each user.sessions as visit (visit.id)}<div class="compact-row"><div><strong>{visit.label}</strong><small>{date(visit.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}
+  <h3>Website sessions</h3>{#if user.sessions?.length}{#each user.sessions as visit (visit.id)}<div class="compact-row"><div><strong>{visit.label}</strong><small>{lastSeen(visit.lastSeenAt)}</small></div></div>{/each}{:else}<p class="empty">No active sessions.</p>{/if}
   <h3>Connected devices</h3>{#if user.devices?.length}{#each user.devices as device (device.id)}<div class="compact-row"><div><strong>{device.name}</strong><small>{date(device.connectedAt)}</small></div>{#if session.canEditUsers}<button class="danger" onclick={() => page.ask(`user-device:${device.id}`)} disabled={session.busy || session.pending === `user-device:${device.id}`}>Revoke</button>{/if}</div>
     {#if session.pending === `user-device:${device.id}`}
       <ConfirmRow message={`Revoke ${device.name}? The desktop is disconnected from this account and has to be linked again.`} action="Revoke device" busy={session.confirmBusy || session.busy} onConfirm={() => page.confirm(`devices/${device.id}`, 'DELETE')} onCancel={() => page.cancel()} />

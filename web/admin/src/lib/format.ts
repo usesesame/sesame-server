@@ -4,6 +4,10 @@ export function date(value?: string) {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Never'
 }
 
+export function lastSeen(value?: string) {
+  return value ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value)) : 'Never'
+}
+
 export function age(value: string) {
   const minutes = Math.floor((Date.now() - new Date(value).getTime()) / 60000)
   if (!Number.isFinite(minutes) || minutes < 1) return 'just now'

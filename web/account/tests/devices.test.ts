@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { browserKind, deviceKind, endsSoon, kindOfDevice, newerVersion, platformName } from '../src/lib/devices'
-import { sentenceCase, when } from '../src/lib/when'
+import { sentenceCase, when, whenLastSeen } from '../src/lib/when'
 
 const options = { now: new Date('2026-12-29T12:00:00Z'), locale: 'en-GB', timeZone: 'UTC' }
 
@@ -15,6 +15,15 @@ test('dates read as today, yesterday or a short date, and keep the year only whe
 
 test('a day is the reader’s day, not the server’s', () => {
   expect(when('2026-12-28T22:30:00Z', { ...options, timeZone: 'Europe/Vilnius' })).toBe('today at 00:30')
+})
+
+test('a last use shows the day the server kept, in every time zone and without a time', () => {
+  for (const timeZone of ['America/Los_Angeles', 'UTC', 'Pacific/Auckland']) {
+    expect(whenLastSeen('2026-12-29T00:00:00Z', { ...options, timeZone })).toBe('today')
+    expect(whenLastSeen('2026-12-28T00:00:00Z', { ...options, timeZone })).toBe('yesterday')
+    expect(whenLastSeen('2026-12-27T00:00:00Z', { ...options, timeZone })).toBe('27 Dec')
+  }
+  expect(whenLastSeen('', options)).toBe('at an unknown time')
 })
 
 test('a date that cannot be read never shows as a real one', () => {
