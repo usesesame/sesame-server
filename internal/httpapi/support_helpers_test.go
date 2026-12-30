@@ -14,6 +14,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/testdb"
 )
 
@@ -38,6 +39,11 @@ func newSupportTestEnv(t *testing.T, options ...func(*Config)) *supportTestEnv {
 	databaseURL := testdb.URL(t)
 	ctx := context.Background()
 	accountStore := testdb.Open(t, accounts.Open)
+	storedText, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountStore.UseTextSealer(storedText)
 	db := accountStore.DB()
 	lockDatabaseTests(t, db)
 	truncateAuditTables(t, db, `
@@ -53,6 +59,7 @@ func newSupportTestEnv(t *testing.T, options ...func(*Config)) *supportTestEnv {
 	config := Config{
 		Accounts:      accountStore,
 		Admin:         adminStore,
+		StoredText:    storedText,
 		AllowedOrigin: supportTestOrigin,
 		AdminOrigin:   supportTestAdminOrigin,
 		WebBaseURL:    supportTestOrigin,

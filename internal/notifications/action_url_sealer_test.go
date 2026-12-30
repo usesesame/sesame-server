@@ -143,7 +143,7 @@ func TestActionURLSealerDerivesASubkeyFromTheSourceKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create raw-key GCM: %v", err)
 	}
-	if _, err := rawAEAD.Open(nil, raw[:rawAEAD.NonceSize()], raw[rawAEAD.NonceSize():], actionURLAAD(actionURLSealerTestKind, actionURLSealerTestRecipient)); err == nil {
+	if _, err := rawAEAD.Open(nil, raw[:rawAEAD.NonceSize()], raw[rawAEAD.NonceSize():], sealedAAD(actionURLAADDomain, actionURLSealerTestKind, actionURLSealerTestRecipient)); err == nil {
 		t.Fatal("the raw source key opened a sealed action URL, want a purpose-derived subkey")
 	}
 }

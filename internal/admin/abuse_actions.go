@@ -127,10 +127,7 @@ func (s *Store) RecordAbuseDecision(ctx context.Context, actor Account, ticketID
 		willSend := hasEmail && send != nil
 		detail["hasEmail"] = hasEmail
 		detail["emailSent"] = willSend
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email)
-			VALUES ($1, $2, 'staff', $3, $4, $5, $6)
-		`, msgID, ticketID, actor.ID, actor.Email, body, willSend); err != nil {
+		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, willSend); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `

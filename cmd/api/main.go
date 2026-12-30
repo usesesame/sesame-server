@@ -29,6 +29,7 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/activity"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/buildinfo"
@@ -200,7 +201,14 @@ func main() {
 		os.Exit(1)
 	}
 	var twoStep *accounts.TwoStepSealer
+	var storedText *authkit.TextSealer
 	if adminKey != nil {
+		storedText, err = authkit.NewTextSealer(adminKey)
+		if err != nil {
+			slog.Error("Sesame API stored text configuration is invalid", "error", err)
+			os.Exit(1)
+		}
+		store.UseTextSealer(storedText)
 		twoStep, err = accounts.NewTwoStepSealer(adminKey)
 		if err != nil {
 			slog.Error("Sesame API two-step sign-in configuration is invalid", "error", err)
@@ -232,6 +240,7 @@ func main() {
 		TrustedProxies:            trustedProxies,
 		Passkeys:                  buildPasskeys(webOrigin, env("SESAME_RP_ID", ""), env("SESAME_RP_NAME", "Sesame")),
 		TwoStep:                   twoStep,
+		StoredText:                storedText,
 		Admin:                     adminService,
 		AdminOrigin:               adminOrigin,
 		AdminSecure:               adminSecure,
@@ -313,6 +322,9 @@ func main() {
 	}
 	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
+	}})
+	jobs = append(jobs, backgroundJob{name: "stored text encryption", run: func(ctx context.Context) {
+		runStoredTextEncryption(ctx, store, time.Hour)
 	}})
 	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
 		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)
@@ -655,6 +667,23 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 			return
 		case <-ticker.C:
 			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+		}
+	}
+}
+
+func runStoredTextEncryption(ctx context.Context, store *accounts.PostgresStore, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if count, err := store.SealStoredText(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("Sesame API could not encrypt older support messages and notices", "error", err)
+			} else if count > 0 {
+				slog.Info("Sesame encrypted older support messages and notices", "count", count)
+			}
 		}
 	}
 }

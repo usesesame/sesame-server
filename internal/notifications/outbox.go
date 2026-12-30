@@ -113,24 +113,31 @@ type outboxInserter interface {
 }
 
 func enqueueOutboxMessage(ctx context.Context, db outboxInserter, sealer *ActionURLSealer, message httpapi.AccountEmail) (string, error) {
-	sealedActionURL, err := sealer.Seal(message.Kind, message.To, message.ActionURL)
+	sealed, err := sealOutboxMessage(sealer, message)
 	if err != nil {
-		return "", fmt.Errorf("seal email outbox action URL: %w", err)
+		return "", fmt.Errorf("seal email outbox message: %w", err)
 	}
 	if message.Discard {
 		return "", accounts.CommitLikeAWrite(ctx, db)
 	}
 	var id string
 	err = db.QueryRowContext(ctx, `
-		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id, status, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'pending', now())
+		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, support_message_id, status, next_attempt_at)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'pending', now())
 		RETURNING id`,
-		message.Kind, message.To, sealedActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID,
+		message.Kind, message.To, sealed, message.ExpiresAt.UTC(), message.SupportMessageID,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("enqueue email outbox message: %w", err)
 	}
 	return id, nil
+}
+
+func sealOutboxMessage(sealer *ActionURLSealer, message httpapi.AccountEmail) (string, error) {
+	if message.Subject == "" && message.Body == "" {
+		return sealer.Seal(message.Kind, message.To, message.ActionURL)
+	}
+	return sealer.SealMessage(message.Kind, message.To, sealedMessage{ActionURL: message.ActionURL, Subject: message.Subject, Body: message.Body})
 }
 
 func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, error) {
@@ -146,7 +153,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	if _, err := o.db.ExecContext(ctx, `
 		UPDATE sesame_email_outbox
 		SET status = 'failed', error_message = 'action_url_not_sealed', lease_until = NULL, action_url = '', updated_at = now()
-		WHERE status IN ('pending', 'processing') AND action_url <> '' AND action_url NOT LIKE $1`, actionURLSealedPrefix+"%"); err != nil {
+		WHERE status IN ('pending', 'processing') AND action_url <> '' AND action_url NOT LIKE $1 AND action_url NOT LIKE $2`, actionURLSealedPrefix+"%", messageSealedPrefix+"%"); err != nil {
 		return nil, fmt.Errorf("clear unsealed email outbox action URLs: %w", err)
 	}
 	rows, err := o.db.QueryContext(ctx, `
@@ -340,7 +347,7 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 }
 
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
-	addresses, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
+	addresses, err := accounts.RecordNotice(ctx, tx, o.sealer.text, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
 	})

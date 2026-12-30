@@ -175,7 +175,8 @@ func scanDesktopConnection(scan func(...any) error, withSuspended bool, withAcco
 }
 
 type PostgresStore struct {
-	db *sql.DB
+	db   *sql.DB
+	text *authkit.TextSealer
 }
 
 func Open(ctx context.Context, databaseURL string) (*PostgresStore, error) {

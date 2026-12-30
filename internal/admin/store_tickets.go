@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/support"
 )
 
@@ -47,16 +48,20 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		args = append(args, filter.Assigned)
 		conditions = append(conditions, fmt.Sprintf("t.assigned_admin_id = $%d", len(args)))
 	}
-	if filter.Query != "" {
-		args = append(args, "%"+filter.Query+"%")
-		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.subject ILIKE $%d OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args), len(args), len(args)))
-	}
-	where := strings.Join(conditions, " AND ")
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, 0, err
 	}
 	defer tx.Rollback()
+	if filter.Query != "" {
+		matches, err := s.ticketsWithSubject(ctx, tx, filter.Query, strings.Join(conditions, " AND "), args)
+		if err != nil {
+			return nil, 0, err
+		}
+		args = append(args, "%"+filter.Query+"%", matches)
+		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.id = ANY($%d) OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args)-1, len(args), len(args)-1))
+	}
+	where := strings.Join(conditions, " AND ")
 	var total int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sesame_support_requests t WHERE "+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -86,6 +91,9 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
+		if t.Subject, err = s.text.Open(accounts.TicketSubjectText, t.ID, t.Subject); err != nil {
+			return nil, 0, err
+		}
 		if assigned.Valid {
 			id := assigned.String
 			t.AssignedAdminID = &id
@@ -105,6 +113,28 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		tickets = append(tickets, t)
 	}
 	return tickets, total, rows.Err()
+}
+
+func (s *Store) ticketsWithSubject(ctx context.Context, tx *sql.Tx, words, where string, args []any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT t.id, t.subject FROM sesame_support_requests t WHERE "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	matches := []string{}
+	for rows.Next() {
+		var id, subject string
+		if err := rows.Scan(&id, &subject); err != nil {
+			return nil, err
+		}
+		if subject, err = s.text.Open(accounts.TicketSubjectText, id, subject); err != nil {
+			return nil, err
+		}
+		if strings.Contains(strings.ToLower(subject), strings.ToLower(words)) {
+			matches = append(matches, id)
+		}
+	}
+	return matches, rows.Err()
 }
 
 func (t *TicketSummary) setFirstReplyDeadline(now time.Time) {
@@ -137,6 +167,9 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		return TicketDetail{}, ErrNotFound
 	}
 	if err != nil {
+		return TicketDetail{}, err
+	}
+	if d.Subject, err = s.text.Open(accounts.TicketSubjectText, d.ID, d.Subject); err != nil {
 		return TicketDetail{}, err
 	}
 	if accountID.Valid {
@@ -205,6 +238,9 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		if err := msgRows.Scan(&m.ID, &m.AuthorRole, &m.AdminEmail, &m.Body, &m.SentViaEmail, &m.CreatedAt, &emailStatus, &m.EmailAttempts, &nextAttempt); err != nil {
 			return TicketDetail{}, err
 		}
+		if m.Body, err = s.text.Open(accounts.SupportMessageText, m.ID, m.Body); err != nil {
+			return TicketDetail{}, err
+		}
 		if emailStatus.Valid && emailStatus.String != "" {
 			m.EmailDeliveryStatus = emailStatus.String
 		}
@@ -230,6 +266,9 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	for noteRows.Next() {
 		var n TicketNote
 		if err := noteRows.Scan(&n.ID, &n.AdminEmail, &n.Body, &n.CreatedAt); err != nil {
+			return TicketDetail{}, err
+		}
+		if n.Body, err = s.text.Open(accounts.SupportNoteText, n.ID, n.Body); err != nil {
 			return TicketDetail{}, err
 		}
 		d.Notes = append(d.Notes, n)
@@ -272,10 +311,7 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 		if status == string(TicketClosed) {
 			return errors.New("this ticket is closed; reopen it before replying")
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email)
-			VALUES ($1, $2, 'staff', $3, $4, $5, $6)
-		`, msgID, ticketID, actor.ID, actor.Email, body, sendEmail); err != nil {
+		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, sendEmail); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -304,12 +340,28 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 	return s.Ticket(ctx, ticketID)
 }
 
+func (s *Store) addStaffMessage(ctx context.Context, tx *sql.Tx, actor Account, messageID, ticketID, body string, sentViaEmail bool) error {
+	sealed, err := s.text.Seal(accounts.SupportMessageText, messageID, body)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email)
+		VALUES ($1, $2, 'staff', $3, $4, $5, $6)
+	`, messageID, ticketID, actor.ID, actor.Email, sealed, sentViaEmail)
+	return err
+}
+
 func (s *Store) AddTicketNote(ctx context.Context, actor Account, ticketID, body string, ipHash string) (TicketNote, error) {
 	noteID, err := newID()
 	if err != nil {
 		return TicketNote{}, err
 	}
-	var note TicketNote
+	sealed, err := s.text.Seal(accounts.SupportNoteText, noteID, body)
+	if err != nil {
+		return TicketNote{}, err
+	}
+	note := TicketNote{Body: body}
 	err = s.mutate(ctx, actor, "ticket.note", "ticket", ticketID, ipHash, map[string]any{
 		"bodyLength": len(body),
 	}, func(tx *sql.Tx) error {
@@ -323,8 +375,8 @@ func (s *Store) AddTicketNote(ctx context.Context, actor Account, ticketID, body
 		if err := tx.QueryRowContext(ctx, `
 			INSERT INTO sesame_support_notes (id, ticket_id, admin_id, admin_email, body)
 			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, admin_email, body, created_at
-		`, noteID, ticketID, actor.ID, actor.Email, body).Scan(&note.ID, &note.AdminEmail, &note.Body, &note.CreatedAt); err != nil {
+			RETURNING id, admin_email, created_at
+		`, noteID, ticketID, actor.ID, actor.Email, sealed).Scan(&note.ID, &note.AdminEmail, &note.CreatedAt); err != nil {
 			return err
 		}
 		return nil

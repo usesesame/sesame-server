@@ -56,7 +56,7 @@ func noticeMessage(accountID string) httpapi.AccountEmail {
 
 func queuedFor(t *testing.T, db *sql.DB, accountID string) (map[string]int, int) {
 	t.Helper()
-	rows, err := db.QueryContext(context.Background(), `SELECT to_email FROM sesame_email_outbox WHERE body = 'Fictional notice body.'`)
+	rows, err := db.QueryContext(context.Background(), `SELECT to_email FROM sesame_email_outbox WHERE kind = 'security-password-changed'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +182,9 @@ func TestEveryAccountNoticeKindIsRecorded(t *testing.T) {
 }
 
 func TestASuspensionStatementKeepsItsReasonThroughTheOutbox(t *testing.T) {
-	outbox, _, db := testOutbox(t)
+	outbox, sealer, db := testOutbox(t)
 	store := testdb.Open(t, accounts.Open)
+	store.UseTextSealer(sealer.text)
 	sender := NewOutboxEmailSender(outbox)
 	ctx := context.Background()
 	id := seedNoticeAccount(t, db, "suspension", "", "notice-suspension@example.invalid", true)

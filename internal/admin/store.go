@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/authkit"
 )
 
 var (
@@ -33,11 +34,16 @@ var (
 type Store struct {
 	db            *sql.DB
 	encryptionKey []byte
+	text          *authkit.TextSealer
 }
 
 func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store, error) {
 	if len(encryptionKey) != 32 {
 		return nil, errors.New("admin encryption key must be 32 bytes")
+	}
+	text, err := authkit.NewTextSealer(encryptionKey)
+	if err != nil {
+		return nil, err
 	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -52,7 +58,7 @@ func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...)}, nil
+	return &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...), text: text}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

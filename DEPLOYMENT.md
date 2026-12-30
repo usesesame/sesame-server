@@ -82,11 +82,11 @@ the roles; no service uses it at run time.
 These values matter most. The comments in the example explain them as well.
 
 - `SESAME_ADMIN_ENCRYPTION_KEY` encrypts every administrator's MFA secret,
-  every customer's authenticator secret and every queued account-email action
-  link. If it changes, those secrets become unreadable. Administrators then
-  get the same message a wrong password gets, customers with two-step sign-in
-  need a passkey or their recovery code, and queued email can never be
-  delivered. The API refuses to start when SMTP
+  every customer's authenticator secret, support tickets, account notices and
+  every queued email. If it changes, all of that becomes unreadable.
+  Administrators then get the same message a wrong password gets, customers
+  with two-step sign-in need a passkey or their recovery code, old tickets and
+  notices cannot be opened, and queued email can never be delivered. The API refuses to start when SMTP
   is configured without this key. Back it up somewhere that survives this
   disk.
 - `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
@@ -663,6 +663,12 @@ If a stage fails, the failure is contained and recorded:
   review. An empty `started_at` on a `running` row means the start is unknown.
   Leave the rows in place then too. The person may get the same notice
   again after the next deployment, which is better than getting none.
+- A release before migration 0092 cannot read encrypted support tickets and
+  account notices and shows them as unreadable text. It marks email that was
+  still queued as failed instead of sending it. Nothing is lost from tickets
+  and notices, and a release with migration 0092 reads them again. Older rows
+  are first encrypted one hour after the API starts, so an automatic rollback
+  leaves them as they were.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
@@ -941,8 +947,8 @@ Those are normal.
 
 ## Operating notes
 
-- **Email action links are sealed, never stored in plaintext.** The API seals
-  each queued action link with a key derived from
+- **Queued email is sealed, never stored in plaintext.** The API seals
+  the subject, text and action link of each queued email with a key derived from
   `SESAME_ADMIN_ENCRYPTION_KEY`, and the delivery worker opens it only to send
   the message. A delivered or failed outbox row,
   including its sealed link, is purged seven days after its last update; an

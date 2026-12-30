@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	adminstore "usesesame.app/backend/internal/admin"
 )
 
 func TestSupportIntakeRejectsInvalidInput(t *testing.T) {
@@ -221,8 +223,13 @@ func TestSupportIntakeAcceptsAValidGuestRequest(t *testing.T) {
 	if err := env.db.QueryRowContext(context.Background(), `SELECT body FROM sesame_support_messages WHERE ticket_id = $1`, payload.RequestID).Scan(&body); err != nil {
 		t.Fatalf("read stored message: %v", err)
 	}
-	if body != "The importer stops after the first file and the log shows no error." {
-		t.Fatalf("stored message = %q", body)
+	if strings.Contains(body, "importer") {
+		t.Fatalf("the database holds the readable message %q", body)
+	}
+	support := env.seedAdmin(t, "admin-intake-reader", "intake-reader@example.invalid", adminstore.RoleSupport)
+	detail := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support/"+payload.RequestID, nil)
+	if !strings.Contains(detail.Body.String(), "The importer stops after the first file and the log shows no error.") {
+		t.Fatalf("staff see %s", detail.Body.String())
 	}
 }
 
