@@ -11,11 +11,12 @@ vi.mock('../src/lib/oidc', async (importOriginal) => ({ ...(await importOriginal
 const confirming = vi.hoisted(() => ({
   bootstrap: vi.fn(),
   reauthenticate: vi.fn(),
+  signOut: vi.fn(),
   confirmWithPasskey: vi.fn(),
   listPasskeys: vi.fn(async () => [] as unknown[]),
 }))
 
-vi.mock('../src/lib/auth', () => ({ requestEmailVerification: vi.fn(), signOut: vi.fn(), getAccountBootstrap: confirming.bootstrap, reauthenticate: confirming.reauthenticate }))
+vi.mock('../src/lib/auth', () => ({ requestEmailVerification: vi.fn(), signOut: confirming.signOut, getAccountBootstrap: confirming.bootstrap, reauthenticate: confirming.reauthenticate }))
 vi.mock('../src/lib/passkey', () => ({ passkeysSupported: () => true, listPasskeys: confirming.listPasskeys, confirmWithPasskey: confirming.confirmWithPasskey }))
 
 import OAuthLoginPage from '../src/pages/OAuthLoginPage.svelte'
@@ -183,4 +184,18 @@ test('another app still shows what it asks for after the person confirms', async
   await fireEvent.click(await screen.findByRole('button', { name: 'Use a passkey' }))
   expect(await screen.findByText('Read your Sesame username')).toBeTruthy()
   expect(oidc.approveOIDCRequest).not.toHaveBeenCalled()
+})
+
+test('someone signed in to the wrong account can switch and keeps the Mail request', async () => {
+  watchLocation()
+  oidc.getOIDCRequest.mockResolvedValue(mailAsks)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: true, twoStep: 'off' } })
+  confirming.signOut.mockRejectedValueOnce(new Error('Sign out is temporarily unavailable.')).mockResolvedValueOnce(undefined)
+  render(OAuthLoginPage, signedIn)
+  const change = await screen.findByRole('button', { name: 'Use a different account' })
+  await fireEvent.click(change)
+  expect((await screen.findByRole('alert')).textContent).toContain('Sign out is temporarily unavailable.')
+  expect(window.location.assign).not.toHaveBeenCalled()
+  await fireEvent.click(change)
+  await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith(`/login?next=${encodeURIComponent('/oauth/login?id=req-1')}`))
 })

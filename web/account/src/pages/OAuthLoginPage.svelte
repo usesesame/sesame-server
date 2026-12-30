@@ -153,6 +153,8 @@
       <h1>Confirm it's you</h1>
       <p class="auth-lede">Signed in as {accountLabel(account)}.</p>
       <ConfirmPersonForm onConfirmed={() => loadRequest(requestId)} />
+      {#if error}<p class="inline-notice inline-danger form-error" role="alert"><Icon name="error" size={15} />{error}</p>{/if}
+      <p class="auth-switch">Not you? <button class="inline-action" type="button" disabled={switching} on:click={() => void switchAccount()}>Use a different account</button></p>
       {#if backToApp}<p class="auth-switch"><a href={backToApp}>Back to {appName}</a></p>{/if}
     {:else if loadingRequest}
       <h1>Continue with Sesame</h1>
