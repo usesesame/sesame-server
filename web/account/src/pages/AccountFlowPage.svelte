@@ -5,6 +5,8 @@
   import BrandMark from '../lib/BrandMark.svelte'
   import PasswordSetupForm from '../lib/PasswordSetupForm.svelte'
   import Icon from '../lib/Icon.svelte'
+  import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
+  import SecondStepForm from '../lib/SecondStepForm.svelte'
   import StatementNotice from '../lib/StatementNotice.svelte'
   import {
     confirmEmailChange,
@@ -12,6 +14,8 @@
     confirmPasswordRecovery,
     requestPasswordRecovery,
     type Account,
+    type PasswordRecovery,
+    type SecondStepProof,
   } from '../lib/auth'
   import { ApiError, type AccountStatement } from '../lib/api'
   import { emailDeliveryAvailable } from '../lib/email-delivery'
@@ -33,6 +37,11 @@
   let statement: AccountStatement | null = null
   let errorElement: HTMLElement | undefined
 
+  let proofNeeded: '' | 'code' | 'recovery' = ''
+  let usingRecoveryCode = false
+  let recovered: PasswordRecovery | null = null
+  let signInRequired = false
+
   let canSendEmail: boolean | undefined
   let token = ''
 
@@ -47,7 +56,9 @@
       window.history.replaceState(null, '', `${url.pathname}${url.search}`)
     }
   })
-  $: title = complete
+  $: title = proofNeeded
+    ? usingRecoveryCode ? 'Enter your recovery code' : 'Enter your code'
+    : complete
     ? mode === 'forgot-password'
       ? 'Check your email'
       : mode === 'verify-email'
@@ -65,6 +76,24 @@
     error = message
     await tick()
     errorElement?.focus()
+  }
+
+  function finishRecovery(result: PasswordRecovery) {
+    onAuthenticated(result.account)
+    recovered = result
+  }
+
+  async function proveRecovery(proof: SecondStepProof) {
+    finishRecovery(await confirmPasswordRecovery(token, newPassword, proof))
+    newPassword = ''
+    proofNeeded = ''
+    complete = true
+  }
+
+  function startRecoveryAgain(message: string) {
+    newPassword = ''
+    proofNeeded = ''
+    void showError(message)
   }
 
   async function submit(chooseNewPassword = false) {
@@ -88,19 +117,26 @@
       if (mode === 'forgot-password') {
         await requestPasswordRecovery(signInName(identity))
       } else if (mode === 'reset-password') {
-        onAuthenticated(await confirmPasswordRecovery(token, newPassword))
+        finishRecovery(await confirmPasswordRecovery(token, newPassword))
       } else if (mode === 'verify-email') {
         const verification = await confirmEmailVerification(token, chooseNewPassword ? undefined : verifyPassword)
         setupRequired = verification.credentialSetupRequired
         onAuthenticated(verification.account)
       } else {
-        onAuthenticated(await confirmEmailChange(token))
+        const change = await confirmEmailChange(token)
+        signInRequired = change.signInRequired
+        if (change.account) onAuthenticated(change.account)
       }
       complete = true
     } catch (reason) {
+      if (mode === 'reset-password' && reason instanceof ApiError && (reason.code === 'second_step_required' || reason.code === 'recovery_code_required')) {
+        usingRecoveryCode = reason.code === 'recovery_code_required'
+        proofNeeded = usingRecoveryCode ? 'recovery' : 'code'
+        return
+      }
       failure = reason
     } finally {
-      newPassword = ''
+      if (!proofNeeded) newPassword = ''
       confirmPassword = ''
       verifyPassword = ''
       submitting = false
@@ -122,15 +158,22 @@
       <p class="auth-lede">We'll email you a link to choose a new one.</p>
     {/if}
     <div class="auth-form">
-      {#if complete}
-        {#if mode === 'forgot-password'}
+      {#if proofNeeded}
+        <SecondStepForm send={proveRecovery} onStartAgain={startRecoveryAgain} startAgainCodes={['recovery_expired', 'invalid_recovery', 'two_step_changed']} recoveryOnly={proofNeeded === 'recovery'} recoveryWarning={proofNeeded === 'recovery' ? 'Your passkeys are removed.' : 'Your passkeys are removed and two-step sign-in is turned off.'} submitLabel="Set password" sendingLabel="Working…" bind:usingRecoveryCode />
+      {:else if complete}
+        {#if recovered?.recoveryCode}
+          <RecoveryCodeStep code={recovered.recoveryCode} username={recovered.account.username ?? ''} reason="Your old one no longer works." continueLabel="Open account" onDone={() => { recovered = null; window.location.assign('/account') }} />
+        {:else if signInRequired}
+          <p>Every browser was signed out. Sign in with your new email address.</p>
+          <a class="button" href="/login">Sign in</a>
+        {:else if mode === 'forgot-password'}
           <p>If the account has a verified email, a reset link is on its way.</p>
           <a class="button button-secondary" href="/login">Back to sign in</a>
         {:else if mode === 'verify-email' && setupRequired && !passwordSet}
           <p>Your email is verified. Choose a password so you can sign in again, or <a href="/account/security">add a passkey</a>.</p>
           <PasswordSetupForm onComplete={() => (passwordSet = true)} />
         {:else}
-          <p>{mode === 'reset-password' ? 'Other browsers were signed out, your devices were disconnected and your passkeys were removed.' : mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
+          <p>{mode === 'reset-password' ? recovered?.passkeysKept ? 'Other browsers were signed out and your devices were disconnected.' : 'Other browsers were signed out, your devices were disconnected and your passkeys were removed.' : mode === 'confirm-email-change' ? 'Other browsers were signed out and your passkeys were removed.' : passwordSet ? 'You can sign in with your email address and this password.' : 'You can now use your account.'}</p>
           <a class="button" href="/account">Open account</a>
         {/if}
       {:else if mode === 'forgot-password' && canSendEmail === undefined}
@@ -148,12 +191,12 @@
           {:else if mode === 'reset-password'}
             <PasswordField id="flow-password" label="New password" bind:value={newPassword} bind:revealed={showPassword} autocomplete="new-password" minlength={12} describedby="flow-password-note" disabled={submitting} />
             <PasswordField id="flow-password-confirm" label="Confirm new password" bind:value={confirmPassword} revealed={showPassword} toggle={false} autocomplete="new-password" disabled={submitting} />
-            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Other browsers get signed out, your devices are disconnected and your passkeys are removed.</p>
+            <p id="flow-password-note" class="inline-notice inline-info"><Icon name="info" size={15} />12 characters or more. Other browsers get signed out and your devices are disconnected. Passkeys are removed unless two-step sign-in is on.</p>
           {:else if mode === 'verify-email'}
             <p>Enter your account password to finish.</p>
             <PasswordField id="flow-verify-password" label="Your password" bind:value={verifyPassword} bind:revealed={showPassword} autocomplete="current-password" required={false} disabled={submitting} />
           {:else}
-            <p>Use this link to replace the email address on your account. Other browsers get signed out and your passkeys are removed.</p>
+            <p>Use this link to replace the email address on your account. Other browsers get signed out, and your passkeys may be removed.</p>
           {/if}
           {#if statement}<StatementNotice {statement} />{/if}
           {#if error}<p class="inline-notice inline-danger form-error" role="alert" tabindex="-1" bind:this={errorElement}><Icon name="error" size={15} />{error}</p>{/if}

@@ -10,7 +10,8 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | --- | --- | --- | --- |
 | `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code and, when the reason is withheld, its end and how often it was extended. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
 | `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
-| `sesame_account_tokens` | Hashed one-time tokens, and for an email change the new address | Until used or expired | Yes |
+| `sesame_account_tokens` | Hashed one-time tokens, including one for a sign-in that still waits for its second step, and for an email change the new address | Until used or expired | Yes |
+| `sesame_account_two_step` | Whether the account signs in with two steps or only with a passkey, the encrypted secret shared with the person's authenticator app, which code was used last, how many wrong codes were tried and when, and when it was turned on | Until the person turns it off, or 30 minutes for a setup that was not finished | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |

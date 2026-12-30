@@ -36,7 +36,7 @@ test('a recovery code sets a new password and shows the replacement code once', 
   auth.recoverWithCode.mockResolvedValue({ account: recovered, recoveryCode: replacement })
   const onAuthenticated = vi.fn()
   render(RecoverPage, { onAuthenticated })
-  expect(screen.getByText('Other browsers get signed out, your devices are disconnected and your passkeys are removed.')).toBeTruthy()
+  expect(screen.getByText('Other browsers get signed out and your devices are disconnected. Passkeys and two-step sign-in are removed.')).toBeTruthy()
   expect(auth.recoverWithCode).not.toHaveBeenCalled()
   await fill(' Ada ', ' abcde-fghjk-mnpqr-stvwx-yz012 ', 'a long new password')
   expect(await screen.findByRole('heading', { name: 'Your new recovery code' })).toBeTruthy()

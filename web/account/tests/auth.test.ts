@@ -364,3 +364,19 @@ test.each([200, 401, 503])('the session deadline covers a stalled %i response bo
     vi.useRealTimers()
   }
 })
+
+test('the second step sends one proof, and a confirmation sends the code only when there is one', async () => {
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/v1/auth/csrf')
+    ? jsonResponse({ token: 'csrf-test' })
+    : jsonResponse({ user: account(), twoStepTurnedOff: true, recoveryCode: 'NEW-CODE' }))
+  const { finishSecondStep, reauthenticate } = await import('../src/lib/auth')
+  await expect(finishSecondStep({ recoveryCode: 'OLD-CODE' })).resolves.toEqual({ account: account(), twoStepTurnedOff: true, recoveryCode: 'NEW-CODE' })
+  await reauthenticate('fictional password', '123456')
+  await reauthenticate('fictional password')
+  const sent = fetchMock.mock.calls.filter(([url]) => !url.endsWith('/v1/auth/csrf')).map(([url, init]) => [new URL(url).pathname, JSON.parse(init.body)])
+  expect(sent).toEqual([
+    ['/v1/auth/second-step', { recoveryCode: 'OLD-CODE' }],
+    ['/v1/account/reauthenticate', { password: 'fictional password', code: '123456' }],
+    ['/v1/account/reauthenticate', { password: 'fictional password' }],
+  ])
+})

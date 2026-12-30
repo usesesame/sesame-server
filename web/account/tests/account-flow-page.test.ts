@@ -156,9 +156,9 @@ test('a wrong password says so, clears the field and leaves both ways forward op
 
 test('says before and after a reset that it removes every passkey', async () => {
   window.history.replaceState({}, '', `/reset-password#token=${'t'.repeat(40)}`)
-  auth.confirmPasswordRecovery.mockResolvedValue(account)
+  auth.confirmPasswordRecovery.mockResolvedValue({ account, passkeysKept: false, twoStepTurnedOff: false, recoveryCode: '' })
   render(AccountFlowPage, { mode: 'reset-password', onAuthenticated: vi.fn() })
-  expect(screen.getByText(/Other browsers get signed out, your devices are disconnected and your passkeys are removed\./)).toBeTruthy()
+  expect(screen.getByText(/Other browsers get signed out and your devices are disconnected\. Passkeys are removed unless two-step sign-in is on\./)).toBeTruthy()
   await fillPasswords('fictional-reset-password', 'fictional-reset-password')
   expect(auth.confirmPasswordRecovery).not.toHaveBeenCalled()
   await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
@@ -166,10 +166,10 @@ test('says before and after a reset that it removes every passkey', async () => 
   expect(auth.confirmPasswordRecovery).toHaveBeenCalledExactlyOnceWith('t'.repeat(40), 'fictional-reset-password')
 })
 
-test('says before an email change that it removes every passkey', () => {
+test('says before an email change that passkeys may be removed', () => {
   window.history.replaceState({}, '', `/confirm-email-change#token=${'t'.repeat(40)}`)
   render(AccountFlowPage, { mode: 'confirm-email-change', onAuthenticated: vi.fn() })
-  expect(screen.getByText(/Other browsers get signed out and your passkeys are removed/)).toBeTruthy()
+  expect(screen.getByText(/Other browsers get signed out, and your passkeys may be removed/)).toBeTruthy()
 })
 
 test('a forgotten password is reset by username or by email, and the code route is offered', async () => {
@@ -236,5 +236,69 @@ test('a verification link of a suspended account shows the statement', async () 
   await verify()
   expect(await screen.findByText(statement.subject)).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Email verified' })).toBeNull()
+  expect(onAuthenticated).not.toHaveBeenCalled()
+})
+
+const resetPassword = 'fictional-reset-password'
+const resetToken = 't'.repeat(40)
+
+async function askForReset(code: string) {
+  window.history.replaceState({}, '', `/reset-password#token=${resetToken}`)
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('Needs one more step.', { code, status: 403 }))
+  const onAuthenticated = vi.fn()
+  render(AccountFlowPage, { mode: 'reset-password', onAuthenticated })
+  await fillPasswords(resetPassword, resetPassword)
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  return onAuthenticated
+}
+
+test('a reset on an account with two-step sign-in asks for the code and keeps the typed password through a wrong one', async () => {
+  const onAuthenticated = await askForReset('second_step_required')
+  const field = await screen.findByLabelText('Code from your authenticator app')
+  expect(onAuthenticated).not.toHaveBeenCalled()
+
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('That code is wrong or was already used. Wait for the next one.', { code: 'wrong_code', status: 401 }))
+  await fireEvent.input(field, { target: { value: '111111' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('That code is wrong')
+
+  auth.confirmPasswordRecovery.mockResolvedValueOnce({ account, passkeysKept: true, twoStepTurnedOff: false, recoveryCode: '' })
+  await fireEvent.input(screen.getByLabelText('Code from your authenticator app'), { target: { value: '222222' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect(await screen.findByText('Other browsers were signed out and your devices were disconnected.')).toBeTruthy()
+  expect(auth.confirmPasswordRecovery).toHaveBeenLastCalledWith(resetToken, resetPassword, { code: '222222' })
+  expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(account)
+})
+
+test('a reset on a passkey only account takes only the recovery code and shows the new one', async () => {
+  await askForReset('recovery_code_required')
+  const field = await screen.findByLabelText('Recovery code')
+  expect(screen.queryByRole('button', { name: 'Use an authenticator code' })).toBeNull()
+  expect(screen.getByText('Your passkeys are removed.')).toBeTruthy()
+  auth.confirmPasswordRecovery.mockResolvedValueOnce({ account: { ...account, username: 'ada' }, passkeysKept: false, twoStepTurnedOff: true, recoveryCode: 'NEWAA-BBBBB-CCCCC-DDDDD-EEEEE' })
+  await fireEvent.input(field, { target: { value: ' OLDAA-BBBBB-CCCCC-DDDDD-EEEEE ' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect(await screen.findByText('NEWAA-BBBBB-CCCCC-DDDDD-EEEEE')).toBeTruthy()
+  expect(auth.confirmPasswordRecovery).toHaveBeenLastCalledWith(resetToken, resetPassword, { recoveryCode: 'OLDAA-BBBBB-CCCCC-DDDDD-EEEEE' })
+})
+
+test('a reset link that ends while the code is typed goes back and forgets the password', async () => {
+  await askForReset('second_step_required')
+  auth.confirmPasswordRecovery.mockRejectedValueOnce(new ApiError('That recovery link is invalid or expired.', { code: 'recovery_expired', status: 400 }))
+  await fireEvent.input(await screen.findByLabelText('Code from your authenticator app'), { target: { value: '333333' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Set password' }))
+  expect((await screen.findByLabelText('Confirm new password') as HTMLInputElement).value).toBe('')
+  expect((screen.getAllByLabelText(/new password/i)[0] as HTMLInputElement).value).toBe('')
+  expect((await screen.findByRole('alert')).textContent).toContain('That recovery link is invalid or expired.')
+})
+
+test('an email change on a protected account leads to a new sign-in instead of the account', async () => {
+  window.history.replaceState({}, '', `/confirm-email-change#token=${resetToken}`)
+  auth.confirmEmailChange.mockResolvedValue({ account: null, signInRequired: true })
+  const onAuthenticated = vi.fn()
+  render(AccountFlowPage, { mode: 'confirm-email-change', onAuthenticated })
+  await fireEvent.click(screen.getByRole('button', { name: 'Update email' }))
+  expect((await screen.findByRole('link', { name: 'Sign in' })).getAttribute('href')).toBe('/login')
+  expect(screen.queryByRole('link', { name: 'Open account' })).toBeNull()
   expect(onAuthenticated).not.toHaveBeenCalled()
 })

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { LEGAL_VERSION } from '../src/lib/legal'
 
 const auth = vi.hoisted(() => ({
+  finishSecondStep: vi.fn(),
   getRegistrationStatus: vi.fn(),
   register: vi.fn(),
   signIn: vi.fn(),
@@ -49,6 +50,7 @@ afterEach(() => {
   auth.getRegistrationStatus.mockReset()
   auth.register.mockReset()
   auth.signIn.mockReset()
+  auth.finishSecondStep.mockReset()
   auth.checkUsername.mockReset().mockResolvedValue(true)
   auth.confirmRecoveryEmail.mockReset()
   auth.reauthenticate.mockReset()
@@ -711,4 +713,72 @@ test('a sender switched off during signup ends password retries but allows conti
   expect(screen.queryByLabelText('Password')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Continue' }))
   expect(assign).toHaveBeenCalledWith('/account')
+})
+
+async function reachSecondStep(onAuthenticated = vi.fn()) {
+  auth.signIn.mockRejectedValue(new ApiError('Enter the code from your authenticator app.', { code: 'second_step_required', status: 403 }))
+  render(AuthPage, { mode: 'login', onAuthenticated })
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Username or email'), 'ada')
+  await user.type(screen.getByLabelText('Password'), 'correct horse battery staple')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  await screen.findByRole('heading', { name: 'Enter your code' })
+  return { user, onAuthenticated }
+}
+
+test('the right password on an account with two-step sign-in asks for a code before anyone is signed in', async () => {
+  assign = stubLocation(`?next=${encodeURIComponent('/oauth/login?id=request-test')}`)
+  const { user, onAuthenticated } = await reachSecondStep()
+  expect(onAuthenticated).not.toHaveBeenCalled()
+  expect(assign).not.toHaveBeenCalled()
+  const field = screen.getByLabelText('Code from your authenticator app')
+  expect(document.activeElement).toBe(field)
+
+  auth.finishSecondStep.mockRejectedValueOnce(new ApiError('That code is wrong or was already used. Wait for the next one.', { code: 'wrong_code', status: 401 }))
+  await user.type(field, '111111')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('That code is wrong')
+  expect(onAuthenticated).not.toHaveBeenCalled()
+
+  auth.finishSecondStep.mockResolvedValueOnce({ account, twoStepTurnedOff: false, recoveryCode: '' })
+  await user.type(screen.getByLabelText('Code from your authenticator app'), '222222')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(account))
+  expect(auth.finishSecondStep).toHaveBeenLastCalledWith({ code: '222222' })
+  expect(assign).toHaveBeenCalledExactlyOnceWith('/oauth/login?id=request-test')
+})
+
+test('a second step that took too long goes back to the password with the reason', async () => {
+  const { user } = await reachSecondStep()
+  auth.finishSecondStep.mockRejectedValue(new ApiError('That took too long. Sign in again.', { code: 'second_step_expired', status: 401 }))
+  await user.type(screen.getByLabelText('Code from your authenticator app'), '111111')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect(await screen.findByLabelText('Username or email')).toBeTruthy()
+  expect((await screen.findByRole('alert')).textContent).toContain('That took too long. Sign in again.')
+})
+
+test('a recovery code signs in, says two-step sign-in is off, and shows the new code before moving on', async () => {
+  const { user, onAuthenticated } = await reachSecondStep()
+  await user.click(screen.getByRole('button', { name: 'Use your recovery code' }))
+  expect(screen.getByText('This turns two-step sign-in off.')).toBeTruthy()
+  auth.finishSecondStep.mockResolvedValue({ account: newAccount, twoStepTurnedOff: true, recoveryCode })
+  await user.type(screen.getByLabelText('Recovery code'), 'OLDAA-BBBBB-CCCCC-DDDDD-EEEEE')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect(await screen.findByRole('heading', { name: 'Two-step sign-in is off' })).toBeTruthy()
+  expect(auth.finishSecondStep).toHaveBeenCalledExactlyOnceWith({ recoveryCode: 'OLDAA-BBBBB-CCCCC-DDDDD-EEEEE' })
+  expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(newAccount)
+  expect(screen.getByText(recoveryCode)).toBeTruthy()
+  expect(assign).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(assign).toHaveBeenCalledExactlyOnceWith('/account')
+})
+
+test('a passkey can stand in for the code', async () => {
+  passkey.passkeysSupported.mockReturnValue(true)
+  const { user, onAuthenticated } = await reachSecondStep()
+  passkey.signInWithPasskey.mockResolvedValue(account)
+  await user.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
+  await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledExactlyOnceWith(account))
+  expect(auth.finishSecondStep).not.toHaveBeenCalled()
 })

@@ -93,12 +93,15 @@ type PasswordRotation struct {
 }
 
 type TokenPasswordRotation struct {
-	TokenHash        []byte
-	PasswordHash     string
-	SessionTokenHash []byte
-	SessionExpiresAt time.Time
-	SessionLabel     string
-	AuthenticatedAt  time.Time
+	TokenHash            []byte
+	PasswordHash         string
+	SessionTokenHash     []byte
+	SessionExpiresAt     time.Time
+	SessionLabel         string
+	AuthenticatedAt      time.Time
+	TwoStepCodeAccepted  bool
+	RecoveryCodeHash     []byte
+	NextRecoveryCodeHash []byte
 }
 
 type TokenSessionRotation struct {
@@ -112,8 +115,9 @@ type TokenSessionRotation struct {
 }
 
 type EmailChangeResult struct {
-	User          User
-	PreviousEmail string
+	User           User
+	PreviousEmail  string
+	SignInRequired bool
 }
 
 var ErrRegistrationClosed = errors.New("registration closed")
@@ -451,7 +455,11 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 	if err := tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash, username IS NOT NULL, suspended_at IS NOT NULL FROM sesame_accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID).Scan(&wasVerified, &registrationHash, &hasUsername, &suspended); err != nil {
 		return User{}, err
 	}
-	if hasUsername {
+	protection, err := twoStepMethodTx(ctx, tx, accountID)
+	if err != nil {
+		return User{}, err
+	}
+	if hasUsername || protection != "" {
 		return User{}, ErrTokenExpired
 	}
 	if suspended {
@@ -556,6 +564,10 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 	if suspended {
 		return User{}, &SuspendedError{AccountID: accountID}
 	}
+	keepPasskeys, err := passSecondStepForResetTx(ctx, tx, accountID, input)
+	if err != nil {
+		return User{}, err
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET password_hash = $2 WHERE id = $1 AND suspended_at IS NULL`, accountID, input.PasswordHash)
 	if err != nil {
 		return User{}, err
@@ -569,8 +581,10 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 	if err := revokePreVerificationCredentials(ctx, tx, accountID, wasVerified); err != nil {
 		return User{}, err
 	}
-	if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
-		return User{}, err
+	if !keepPasskeys {
+		if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
+			return User{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_desktop_connections WHERE account_id = $1`, accountID); err != nil {
 		return User{}, err
@@ -589,6 +603,29 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 		return User{}, err
 	}
 	return user, nil
+}
+
+func passSecondStepForResetTx(ctx context.Context, tx *sql.Tx, accountID string, input TokenPasswordRotation) (bool, error) {
+	method, err := twoStepMethodTx(ctx, tx, accountID)
+	if err != nil {
+		return false, err
+	}
+	if method == "" {
+		if len(input.RecoveryCodeHash) != 0 {
+			return false, ErrTokenExpired
+		}
+		return false, nil
+	}
+	if len(input.RecoveryCodeHash) != 0 {
+		return false, spendRecoveryCodeTx(ctx, tx, accountID, input.RecoveryCodeHash, input.NextRecoveryCodeHash)
+	}
+	if method == TwoStepPasskey {
+		return false, ErrRecoveryCodeRequired
+	}
+	if !input.TwoStepCodeAccepted {
+		return false, ErrSecondStepRequired
+	}
+	return true, nil
 }
 
 func deletePasskeysTx(ctx context.Context, tx *sql.Tx, accountID string) error {
@@ -711,14 +748,20 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_sessions WHERE account_id = $1`, accountID); err != nil {
 		return EmailChangeResult{}, err
 	}
-	if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
-		return EmailChangeResult{}, err
-	}
 	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
 		return EmailChangeResult{}, err
 	}
-	if err := insertSessionTx(ctx, tx, accountID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.AuthenticatedAt); err != nil {
+	protection, err := twoStepMethodTx(ctx, tx, accountID)
+	if err != nil {
 		return EmailChangeResult{}, err
+	}
+	if protection == "" {
+		if err := deletePasskeysTx(ctx, tx, accountID); err != nil {
+			return EmailChangeResult{}, err
+		}
+		if err := insertSessionTx(ctx, tx, accountID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.AuthenticatedAt); err != nil {
+			return EmailChangeResult{}, err
+		}
 	}
 	user, err := userByIDTx(ctx, tx, accountID)
 	if err != nil {
@@ -727,7 +770,7 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 	if err := tx.Commit(); err != nil {
 		return EmailChangeResult{}, err
 	}
-	return EmailChangeResult{User: user, PreviousEmail: previousEmail}, nil
+	return EmailChangeResult{User: user, PreviousEmail: previousEmail, SignInRequired: protection != ""}, nil
 }
 
 func (s *PostgresStore) EnrollPassword(ctx context.Context, accountID string, expectedGeneration int64, passwordHash string) error {
@@ -741,7 +784,7 @@ func (s *PostgresStore) EnrollPassword(ctx context.Context, accountID string, ex
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE sesame_accounts SET password_hash = $2
-		WHERE id = $1 AND password_hash = '' AND email_verified_at IS NOT NULL AND suspended_at IS NULL
+		WHERE id = $1 AND password_hash = '' AND ready AND suspended_at IS NULL
 	`, accountID, passwordHash)
 	if err != nil {
 		return err
@@ -751,21 +794,24 @@ func (s *PostgresStore) EnrollPassword(ctx context.Context, accountID string, ex
 		return err
 	}
 	if affected > 0 {
+		if err := endProtectionTx(ctx, tx, accountID, nil); err != nil {
+			return err
+		}
 		if err := invalidatePendingCapabilitiesTx(ctx, tx, accountID); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
-	var verified bool
+	var ready bool
 	var hasPassword bool
-	err = tx.QueryRowContext(ctx, `SELECT email_verified_at IS NOT NULL, password_hash <> '' FROM sesame_accounts WHERE id = $1 AND suspended_at IS NULL`, accountID).Scan(&verified, &hasPassword)
+	err = tx.QueryRowContext(ctx, `SELECT ready, password_hash <> '' FROM sesame_accounts WHERE id = $1 AND suspended_at IS NULL`, accountID).Scan(&ready, &hasPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if !verified {
+	if !ready {
 		return ErrEmailUnverified
 	}
 	if hasPassword {

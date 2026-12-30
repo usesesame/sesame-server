@@ -11,6 +11,9 @@ const titles: Record<string, string> = {
   password_changed: 'Changed the account password',
   password_set: 'Set an account password',
   password_recovered: 'Reset the password from an email link',
+  password_removed: 'Removed the account password',
+  two_step_on: 'Turned on two-step sign-in',
+  two_step_off: 'Turned off two-step sign-in',
   account_created: 'Created the account',
   username_chosen: 'Chose a username',
   recovery_code_replaced: 'Made a new recovery code',
@@ -30,6 +33,12 @@ const titles: Record<string, string> = {
   billing_refunded: 'Sesame refunded a Sync payment',
 }
 
+const signInTitles: Record<string, string> = {
+  passkey: 'Signed in with a passkey',
+  authenticator: 'Signed in with your password and a code',
+  recovery_code: 'Signed in with your recovery code',
+}
+
 const genericLabels = new Set(['', 'Sesame account', 'Sesame desktop', 'Passkey', 'Browser', 'Verified private-beta download', 'Sesame Sync'])
 
 export const knownActivityTypes = Object.keys(titles)
@@ -41,8 +50,8 @@ function fallbackTitle(type: string) {
 }
 
 export function describeActivity(event: Pick<AccountActivityEvent, 'type' | 'label' | 'metadata'>): ActivityDescription {
-  const title = event.type === 'sign_in' && event.metadata?.method === 'passkey'
-    ? 'Signed in with a passkey'
+  const title = event.type === 'sign_in' && signInTitles[event.metadata?.method ?? '']
+    ? signInTitles[event.metadata?.method ?? '']
     : event.type === 'password_recovered' && event.metadata?.method === 'recovery_code'
       ? 'Reset the password with the recovery code'
       : titles[event.type] ?? fallbackTitle(event.type)

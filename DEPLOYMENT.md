@@ -81,10 +81,12 @@ the roles; no service uses it at run time.
 
 These values matter most. The comments in the example explain them as well.
 
-- `SESAME_ADMIN_ENCRYPTION_KEY` encrypts every administrator's MFA secret and
-  every queued account-email action link. If it changes, those secrets become
-  unreadable and sign-in fails with the same message a wrong password gets,
-  and queued email can never be delivered. The API refuses to start when SMTP
+- `SESAME_ADMIN_ENCRYPTION_KEY` encrypts every administrator's MFA secret,
+  every customer's authenticator secret and every queued account-email action
+  link. If it changes, those secrets become unreadable. Administrators then
+  get the same message a wrong password gets, customers with two-step sign-in
+  need a passkey or their recovery code, and queued email can never be
+  delivered. The API refuses to start when SMTP
   is configured without this key. Back it up somewhere that survives this
   disk.
 - `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
@@ -767,7 +769,8 @@ it, so rehearse first.
 
 A lost database loses accounts. A lost `SESAME_ADMIN_ENCRYPTION_KEY` locks
 every administrator out while the database stays perfectly intact, which is
-the harder failure to recover from. Back up `deploy/compose/.env.production`
+the harder failure to recover from. Customers with two-step sign-in can then
+sign in only with a passkey or their recovery code. Back up `deploy/compose/.env.production`
 separately, somewhere other than this host.
 
 ### Nightly backups and the off-site copy

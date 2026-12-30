@@ -111,7 +111,7 @@ test('the frame fills the window and the page scrolls inside its sheet', () => {
 
 test('the mono face is kept for what a person types, copies or compares', () => {
   const mono = [...css.matchAll(/([^{}]+)\{[^}]*font-family:\s*var\(--font-code\)/g)].map((match) => match[1].trim())
-  expect(mono.sort()).toEqual(['.code-group', '.code-groups', '.version'])
+  expect(mono.sort()).toEqual(['.code-group', '.code-groups', '.setup-key-groups', '.version'])
   expect(css).not.toMatch(/\.page-fact/)
 })
 

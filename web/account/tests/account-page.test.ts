@@ -3,6 +3,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Account, AccountBootstrap, AccountSession, DesktopDevice, SyncVaultStatus } from '../src/lib/auth'
 
 const auth = vi.hoisted(() => ({
+  beginTwoStep: vi.fn(),
+  confirmTwoStep: vi.fn(),
+  removePassword: vi.fn(),
+  turnOffTwoStep: vi.fn(),
   cancelDesktopLink: vi.fn(),
   changePassword: vi.fn(),
   checkUsername: vi.fn(),
@@ -1902,4 +1906,134 @@ test('without the account details the recovery code has no state, and a new one 
   expect(row.textContent).not.toMatch(/Set|Not set/)
   await fireEvent.click(within(row).getByRole('button', { name: 'New code' }))
   expect(row.textContent).toContain('Any earlier code stops working.')
+})
+
+const accountPassword = 'fictional-account-password'
+const setupDetails = { secret: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Sesame:ada?secret=JBSWY3DPEHPK3PXP&issuer=Sesame' }
+const freshCode = 'ABCDE-FGHJK-MNPQR-STVWX-YZ012'
+
+async function openSecurity(twoStep: 'off' | 'code' | 'passkey', { passkeys = 0, offered = true, who = account, passwordSet = twoStep !== 'passkey' } = {}) {
+  passkey.passkeysSupported.mockReturnValue(true)
+  passkey.listPasskeys.mockResolvedValue(Array.from({ length: passkeys }, (_, index) => ({ id: `passkey-${index}`, name: `Key ${index}`, createdAt: '2026-08-01T10:00:00Z' })))
+  mockAccess(bootstrap({
+    capabilities: { ...bootstrap().capabilities, twoStep: offered },
+    security: { ...bootstrap().security, passwordSet, twoStep, recoveryCodeSet: twoStep !== 'off' },
+  }))
+  render(AccountPage, { account: who, authState: { state: 'authenticated', account: who }, onSignedOut: vi.fn(), tab: 'security' })
+  await vi.waitFor(() => expect(auth.getAccountBootstrap).toHaveBeenCalled())
+}
+
+const type = (label: string, value: string) => fireEvent.input(screen.getByLabelText(label), { target: { value } })
+
+test('two-step sign-in turns on after the password, a scanned key and a right code, and then shows the recovery code', async () => {
+  auth.beginTwoStep.mockResolvedValue(setupDetails)
+  auth.confirmTwoStep.mockRejectedValueOnce(new ApiError('That code is not right.', { code: 'wrong_code', status: 401 })).mockResolvedValueOnce(freshCode)
+  await openSecurity('off')
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on two-step sign-in' }))
+  expect(screen.getByText('Turning it on signs out other browsers.')).toBeTruthy()
+  await type('Account password', accountPassword)
+  await fireEvent.submit(document.getElementById('two-step-form')!)
+
+  expect(await screen.findByRole('img', { name: 'Setup code for your authenticator app' })).toBeTruthy()
+  expect(screen.getByText(setupDetails.secret)).toBeTruthy()
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith(accountPassword)
+  await type('Code from the app', '111111')
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('That code is not right.')
+  await type('Code from the app', '222222')
+  await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+
+  expect(await screen.findByText(freshCode)).toBeTruthy()
+  expect(screen.getByText(/only this code or a passkey gets you back in/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(await screen.findByRole('button', { name: 'Turn off two-step sign-in' })).toBeTruthy()
+  expect(screen.queryByText(freshCode)).toBeNull()
+})
+
+test('turning two-step sign-in on says that Mail is signed out too when there is a mailbox', async () => {
+  passkey.listPasskeys.mockResolvedValue([])
+  mockAccess(bootstrap({ capabilities: { ...bootstrap().capabilities, twoStep: true }, mail: { url: 'https://mail.example.com', hasMailbox: true } }))
+  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on two-step sign-in' }))
+  expect(await screen.findByText('Turning it on signs out other browsers, Sesame Mail and your mail apps.')).toBeTruthy()
+})
+
+test('neither sign-in option is offered by a server that cannot keep the secret', async () => {
+  await openSecurity('off', { offered: false, passkeys: 1 })
+  expect(await screen.findByText('Key 0')).toBeTruthy()
+  expect(screen.queryByText('Two-step sign-in')).toBeNull()
+  expect(screen.queryByText('Passkey only')).toBeNull()
+})
+
+test('with two-step sign-in on, a sensitive change asks for a code and sends nothing without one', async () => {
+  await openSecurity('code', { passkeys: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  await type('Account password', accountPassword)
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove passkey' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Enter the code from your authenticator app.')
+  expect(document.activeElement).toBe(screen.getByLabelText('Authenticator code'))
+  expect(auth.reauthenticate).not.toHaveBeenCalled()
+  await type('Authenticator code', '123456')
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove passkey' }))
+  await vi.waitFor(() => expect(passkey.deletePasskey).toHaveBeenCalledExactlyOnceWith('passkey-0'))
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith(accountPassword, '123456')
+})
+
+test('a page that was open before two-step sign-in was turned on elsewhere starts asking for the code', async () => {
+  await openSecurity('off', { passkeys: 1 })
+  auth.reauthenticate.mockRejectedValueOnce(new ApiError('Enter the code from your authenticator app.', { code: 'second_step_required', status: 403 }))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  expect(screen.queryByLabelText('Authenticator code')).toBeNull()
+  await type('Account password', accountPassword)
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove passkey' }))
+  expect(await screen.findByLabelText('Authenticator code')).toBeTruthy()
+  expect(passkey.deletePasskey).not.toHaveBeenCalled()
+})
+
+test('two-step sign-in turns off with the password and a code, or with a passkey when the app is gone', async () => {
+  auth.turnOffTwoStep.mockResolvedValue(undefined)
+  await openSecurity('code', { passkeys: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn off two-step sign-in' }))
+  passkey.confirmWithPasskey.mockRejectedValueOnce(new Error('The passkey check was cancelled.'))
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use a passkey instead' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
+  expect(auth.turnOffTwoStep).not.toHaveBeenCalled()
+  await type('Account password', accountPassword)
+  await type('Authenticator code', '123456')
+  await fireEvent.submit(document.getElementById('two-step-form')!)
+  expect(await screen.findByText('Two-step sign-in is off. Your recovery code no longer works.')).toBeTruthy()
+  expect(auth.reauthenticate).toHaveBeenCalledExactlyOnceWith(accountPassword, '123456')
+  expect(auth.turnOffTwoStep).toHaveBeenCalledTimes(1)
+  expect(await screen.findByRole('button', { name: 'Turn on two-step sign-in' })).toBeTruthy()
+})
+
+test('the password is removed only after a passkey check, with a warning when there is one passkey', async () => {
+  auth.removePassword.mockResolvedValue(freshCode)
+  await openSecurity('off', { passkeys: 1 })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on passkey only' }))
+  expect(screen.getByText(/Add a second passkey first if you can/)).toBeTruthy()
+  passkey.confirmWithPasskey.mockRejectedValueOnce(new Error('The passkey check was cancelled.'))
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove password' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('The passkey check was cancelled.')
+  expect(auth.removePassword).not.toHaveBeenCalled()
+
+  passkey.confirmWithPasskey.mockResolvedValueOnce(undefined)
+  await fireEvent.click(screen.getByRole('button', { name: 'Remove password' }))
+  expect(await screen.findByText(freshCode)).toBeTruthy()
+  expect(screen.getByText(/If you lose your passkeys, only this code gets you back in/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'I saved my recovery code' }))
+  await fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(await screen.findByText('Removed. You sign in only with a passkey.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Turn on two-step sign-in' })).toBeNull()
+})
+
+test('two passkeys need no warning, and an account without one is not offered passkey only', async () => {
+  await openSecurity('off', { passkeys: 2 })
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on passkey only' }))
+  expect(screen.queryByText(/Add a second passkey first/)).toBeNull()
+  cleanup()
+  await openSecurity('off')
+  expect(await screen.findByText('No passkeys yet.')).toBeTruthy()
+  expect(screen.queryByText('Passkey only')).toBeNull()
 })

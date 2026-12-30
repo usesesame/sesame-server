@@ -38,12 +38,13 @@ func newUsernameEnv(t *testing.T, mode string, workBits int, withNames bool) *pr
 		emails:   &preHijackEmails{links: map[string]string{}, bodies: map[string]string{}, db: store.DB()},
 		ipPrefix: fmt.Sprintf("10.%d.%d.", byte(seed>>20), byte(seed>>4)),
 	}
-	env.handler = New(Config{
+	env.config = Config{
 		Accounts: store, AllowedOrigin: preHijackOrigin, WebBaseURL: preHijackOrigin,
 		RegistrationMode: mode, RegisterWorkBits: workBits, EmailSender: env.emails, Passkeys: wa,
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
-		AdminIPPepper: usernameTestPepper, Names: claims,
-	})
+		AdminIPPepper: usernameTestPepper, Names: claims, TwoStep: testTwoStepSealer(t, 7),
+	}
+	env.handler = New(env.config)
 	t.Cleanup(func() {
 		if err := forgetClientRateLimits(env.db, usernameTestPepper, numberedAddresses(env.ipPrefix, atomic.LoadInt64(&env.ipCounter))...); err != nil {
 			t.Error(err)

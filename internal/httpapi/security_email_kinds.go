@@ -23,6 +23,9 @@ var SecurityEmailKinds = []string{
 	"security-recovery-code",
 	"security-username",
 	"security-recovery-email",
+	"security-two-step-on",
+	"security-two-step-off",
+	"security-passkey-only",
 }
 
 var accountNoticeKinds = map[string]bool{

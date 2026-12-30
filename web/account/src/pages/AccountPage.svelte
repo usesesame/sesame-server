@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte'
   import {
+    beginTwoStep,
     cancelDesktopLink,
     changePassword,
     checkUsername,
     chooseUsername,
     listNotices,
+    removePassword,
     removeRecoveryEmail,
     replaceRecoveryCode,
     requestRecoveryEmail,
@@ -27,6 +29,7 @@
     revokeDesktopDevice,
     renameDesktopDevice,
     revokeSession,
+    turnOffTwoStep,
     type Account,
     type AccountActivityEvent,
     type AccountNotice,
@@ -37,6 +40,8 @@
     type DesktopDevice,
     type DesktopLink,
     type SyncVaultStatus,
+    type TwoStepSetup as TwoStepSetupDetails,
+    type TwoStepState,
     type VerificationEmail,
   } from '../lib/auth'
   import { getBillingState, type BillingState } from '../lib/billing'
@@ -57,6 +62,8 @@
   import Toast from '../lib/Toast.svelte'
   import Icon from '../lib/Icon.svelte'
   import UsernameField from '../lib/UsernameField.svelte'
+  import ConfirmFields from '../lib/ConfirmFields.svelte'
+  import TwoStepSetup from '../lib/TwoStepSetup.svelte'
   import RecoveryCodeStep from '../lib/RecoveryCodeStep.svelte'
   import ContactCodeForm from '../lib/ContactCodeForm.svelte'
   import { emailDeliveryAvailable, emailDisabled } from '../lib/email-delivery'
@@ -85,6 +92,8 @@
   let draft = ''
   let password = ''
   let passwordInput: HTMLInputElement | undefined
+  let code = ''
+  let codeInput: HTMLInputElement | undefined
   let access: AccountAccess | null = null
   let capabilityConfig: CapabilityConfig | null = null
   let accessLoaded = false
@@ -100,13 +109,17 @@
   let billingState: BillingState['state'] | null = null
   let billingRequested = false
   let recoveryCodeSet = false
+  let twoStep: TwoStepState = 'off'
+  let twoStepOffered = false
+  let setup: TwoStepSetupDetails | null = null
 
   let usernameDraft = ''
   let usernamePassword = ''
+  let usernameCode = ''
   let usernameError = ''
   let usernameField: UsernameField | undefined
   let usernameInput: HTMLInputElement | undefined
-  let newCode: { code: string; username: string } | null = null
+  let newCode: { code: string; username: string; reason?: string; notice?: string } | null = null
 
   let canSendEmail: boolean | undefined
   let recoveryEmailPending = ''
@@ -133,6 +146,7 @@
   let copied = false
   let connectOpen = false
   let connectPassword = ''
+  let connectCode = ''
   let connectPasswordInput: HTMLInputElement | undefined
   let linkTotal = 0
   let linkTotalCode = ''
@@ -158,6 +172,10 @@
   $: removeDeviceNote = syncVault && !syncVault.hasVault
     ? 'Its vault stays on it.'
     : `Its vault stays on it. ${syncVault ? 'It' : 'If you use Sync, it'} also stays in your synced vault until you remove it in Sync on another device.`
+  $: codeNeeded = twoStep === 'code'
+  $: twoStepOpen = form === 'two-step' || form === 'two-step-off'
+  $: connectReady = !passwordSet || Boolean(connectPassword && (!codeNeeded || connectCode))
+  $: endsMail = mail?.hasMailbox ? 'other browsers, Sesame Mail and your mail apps' : 'other browsers'
   $: codeShown = link?.state === 'pending' && Boolean(link.code) && linkSeconds > 0
   $: connectShown = connectOpen || codeShown || (devices.length === 0 && (devicesLoaded || Boolean(deviceError)))
   $: linkSeconds = link?.expiresAt ? Math.max(0, Math.ceil((new Date(link.expiresAt).getTime() - now) / 1000)) : 0
@@ -213,6 +231,8 @@
       capabilityConfig = configuration
       credentialSetupRequired = bootstrap.security?.credentialSetupRequired === true
       passwordSet = bootstrap.security?.passwordSet !== false
+      twoStep = bootstrap.security?.twoStep ?? 'off'
+      twoStepOffered = bootstrap.capabilities?.twoStep === true
       recoveryCodeSet = bootstrap.security?.recoveryCodeSet === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
@@ -250,7 +270,7 @@
   function showTab(next: AccountTab) {
     const first = shownTab === null
     shownTab = next
-    if (!first) { closeForm(); connectOpen = false; connectPassword = ''; usernamePassword = '' }
+    if (!first) { closeForm(); setup = null; connectOpen = false; connectPassword = ''; connectCode = ''; usernamePassword = ''; usernameCode = '' }
     if (next === 'security' && canUsePasskey) void loadPasskeys()
     if (next === 'security') { allActivity = false; void loadSessions(); void loadActivity() }
     if (next === 'overview' && !notificationPreferencesLoaded) void loadNotificationPreferences()
@@ -261,7 +281,7 @@
 
   function openForm(name: string, id = '', text = '') {
     form = name; formId = id; formError = ''
-    draft = text; password = ''; newPassword = ''; confirmPassword = ''
+    draft = text; password = ''; code = ''; newPassword = ''; confirmPassword = ''
     error = ''; notice = ''
   }
 
@@ -274,10 +294,11 @@
   }
 
   function passwordMissing(message: string) {
-    if (!passwordSet || password) return false
-    formError = message
-    passwordInput?.focus()
-    passwordInput?.scrollIntoView?.({ block: 'center' })
+    if (!passwordSet || (password && (!codeNeeded || code))) return false
+    formError = password ? 'Enter the code from your authenticator app.' : message
+    const missing = password ? codeInput : passwordInput
+    missing?.focus()
+    missing?.scrollIntoView?.({ block: 'center' })
     return true
   }
 
@@ -307,13 +328,20 @@
     }
   }
 
-  async function confirmSensitive(password: string) {
+  async function confirmSensitive(password: string, enteredCode = code) {
     if (!passwordSet) {
       await confirmWithPasskey()
       return
     }
     if (!password) throw new Error('Enter your website account password to continue.')
-    await reauthenticate(password)
+    if (codeNeeded && !enteredCode.trim()) throw new Error('Enter the code from your authenticator app.')
+    try {
+      await (codeNeeded ? reauthenticate(password, enteredCode.trim()) : reauthenticate(password))
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.code === 'second_step_required') twoStep = 'code'
+      throw reason
+    }
+    code = ''; usernameCode = ''; connectCode = ''
   }
 
   function failureMessage(reason: unknown, fallback: string) {
@@ -343,7 +371,7 @@
         return
       }
       try {
-        await confirmSensitive(usernamePassword)
+        await confirmSensitive(usernamePassword, usernameCode)
         const result = await chooseUsername(name)
         usernamePassword = ''
         usernameDraft = ''
@@ -366,6 +394,66 @@
       recoveryCodeSet = true
       newCode = { code, username: account?.username ?? '' }
     })
+  }
+
+  async function startTwoStep() {
+    await change('two-step', 'Two-step sign-in could not be started.', async () => {
+      await confirmSensitive(password)
+      const details = await beginTwoStep()
+      closeForm()
+      setup = details
+    })
+  }
+
+  function twoStepTurnedOn(recoveryCode: string) {
+    setup = null
+    twoStep = 'code'
+    protectionStarted(recoveryCode, 'If you lose your authenticator app, only this code or a passkey gets you back in.', 'Two-step sign-in is on.')
+  }
+
+  function protectionStarted(recoveryCode: string, reason: string, done: string) {
+    recoveryCodeSet = true
+    newCode = { code: recoveryCode, username: account?.username ?? '', reason, notice: done }
+    changes += 1
+    void loadSessions()
+    void loadActivity()
+  }
+
+  function codeSaved() {
+    notice = newCode?.notice ?? ''
+    newCode = null
+    recoveryCodeSet = true
+  }
+
+  async function stopTwoStep(confirm: () => Promise<void>) {
+    await change('two-step-off', 'Two-step sign-in could not be turned off.', async () => {
+      await confirm()
+      await turnOffTwoStep()
+      closeForm()
+      twoStep = 'off'
+      if (account?.username) { notice = 'Two-step sign-in is off.'; return }
+      recoveryCodeSet = false
+      notice = 'Two-step sign-in is off. Your recovery code no longer works.'
+    })
+  }
+
+  async function usePasskeyOnly() {
+    await change('passkey-only', 'The password could not be removed.', async () => {
+      await confirmWithPasskey()
+      const recoveryCode = await removePassword()
+      closeForm()
+      passwordSet = false
+      twoStep = 'passkey'
+      protectionStarted(recoveryCode, 'If you lose your passkeys, only this code gets you back in.', 'Password removed.')
+    })
+  }
+
+  function passwordAdded() {
+    if (twoStep === 'passkey' && !account?.username) recoveryCodeSet = false
+    twoStep = 'off'
+    passwordSet = true; credentialSetupRequired = false
+    closeForm()
+    notice = 'Password set.'
   }
 
   async function sendRecoveryEmailCode() {
@@ -555,7 +643,7 @@
     let state: DesktopLink
     try { state = await fresh(getDesktopLink) } catch { return }
     const waited = link?.state === 'pending' && state.state === 'connected'
-    if (waited && codeShown) { connectOpen = false; connectPassword = '' }
+    if (waited && codeShown) { connectOpen = false; connectPassword = ''; connectCode = '' }
     link = link?.code && state.state === 'pending' && state.linkId === link.linkId ? { ...state, code: link.code } : state
     if (!waited) return
     notice = 'Device connected.'
@@ -572,7 +660,7 @@
   }
 
   function closeConnect() {
-    connectOpen = false; connectPassword = ''; error = ''
+    connectOpen = false; connectPassword = ''; connectCode = ''; error = ''
   }
 
   async function loadBillingState() {
@@ -608,7 +696,7 @@
     closeForm()
     connectOpen = true; copied = false
     await change('code', 'A code could not be made. Try again.', async () => {
-      await confirmSensitive(connectPassword)
+      await confirmSensitive(connectPassword, connectCode)
       link = await createDesktopLink()
       connectPassword = ''
     })
@@ -623,7 +711,7 @@
   async function cancelLink() {
     closeForm()
     await change('cancel-code', 'The code could not be cancelled.', async () => {
-      await confirmSensitive(connectPassword)
+      await confirmSensitive(connectPassword, connectCode)
       await cancelDesktopLink()
       connectPassword = ''; link = { state: 'none' }; connectOpen = false
     })
@@ -658,8 +746,10 @@
     {#if newCode}
       <section class="group" aria-labelledby="new-code-title">
         <h2 class="section-title" id="new-code-title">Save your recovery code</h2>
-        <RecoveryCodeStep code={newCode.code} username={newCode.username} continueLabel="Done" onDone={() => { newCode = null; recoveryCodeSet = true }} />
+        <RecoveryCodeStep code={newCode.code} username={newCode.username} reason={newCode.reason} continueLabel="Done" onDone={codeSaved} />
       </section>
+    {:else if setup}
+      <TwoStepSetup {setup} onDone={twoStepTurnedOn} onCancel={() => { setup = null }} />
     {:else if tab === 'overview'}
       {#if account.ready && !account.username}
         <section class="group" aria-labelledby="username-title" transition:fold>
@@ -668,7 +758,7 @@
           <div class="rows">
             <form class="account-form username-choice" on:submit|preventDefault={submitUsername} novalidate>
               <UsernameField id="choose-username" bind:this={usernameField} bind:value={usernameDraft} bind:input={usernameInput} error={usernameError} />
-              {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={usernamePassword} required /></label>{/if}
+              <ConfirmFields {passwordSet} {codeNeeded} bind:password={usernamePassword} bind:code={usernameCode} />
               <div class="button-row"><button class="button" type="submit">{busy === 'username' ? 'Saving…' : 'Choose username'}</button></div>
             </form>
           </div>
@@ -741,7 +831,7 @@
             {#if form === 'recovery-email' || form === 'remove-recovery-email'}
               <form id="recovery-email-form" class="account-form row-form" aria-labelledby="recovery-email-title" on:submit|preventDefault={form === 'recovery-email' ? sendRecoveryEmailCode : dropRecoveryEmail}>
                 {#if form === 'recovery-email'}<label>Recovery email<input type="email" autocomplete="email" bind:value={draft} required maxlength="254" /></label>{/if}
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
                 {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 <div class="button-row">
                   {#if form === 'recovery-email'}<button class="button button-secondary" type="submit">{busy === 'recovery-email' ? 'Sending…' : 'Send code'}</button>
@@ -760,7 +850,7 @@
             {#if form === 'email'}
               <form id="email-form" class="account-form row-form" aria-labelledby="email-title" on:submit|preventDefault={startEmailChange}>
                 <label>New email<input type="email" autocomplete="email" bind:value={draft} required maxlength="254" /></label>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
                 {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 <div class="button-row"><button class="button button-secondary" type="submit">Send link</button></div>
               </form>
@@ -797,9 +887,9 @@
             {#if form !== 'delete'}<button class="button button-danger-text button-sm" type="button" aria-label="Delete account" on:click={() => openForm('delete')}>Delete</button>{/if}
             {#if form === 'delete'}
               <form class="account-form row-form" on:submit|preventDefault={confirmDelete}>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
                 <label>Type DELETE<input type="text" autocomplete="off" bind:value={draft} /></label>
-                <div class="button-row"><button class="button button-danger" type="submit" disabled={draft !== 'DELETE' || (passwordSet && !password)}>{busy === 'delete' ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                <div class="button-row"><button class="button button-danger" type="submit" disabled={draft !== 'DELETE' || (passwordSet && (!password || (codeNeeded && !code)))}>{busy === 'delete' ? 'Deleting…' : 'Delete permanently'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
               </form>
             {/if}
           </div>
@@ -816,7 +906,7 @@
               <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'password'} aria-controls="password-form" aria-label="Change password" on:click={() => toggleForm('password')}>Change</button>
               {#if form === 'password'}
                 <form id="password-form" class="account-form row-form" aria-labelledby="password-title" on:submit|preventDefault={submitPassword}>
-                  <label>Current password<input type="password" autocomplete="current-password" bind:value={password} required /></label>
+                  <ConfirmFields {passwordSet} {codeNeeded} label="Current password" bind:password bind:code />
                   <label>New password<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" required /></label>
                   <label>Confirm new password<input type="password" autocomplete="new-password" bind:value={confirmPassword} required /></label>
                   {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
@@ -826,21 +916,55 @@
             </div>
           {:else}
             <div class="settings-row" {@attach grow}>
-              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">Not set. Add one to sign in without a passkey.</p></div>
+              <div class="row-text"><h3 class="row-title" id="password-title">Password</h3><p class="row-meta">{twoStep === 'passkey' ? 'Removed. You sign in only with a passkey.' : 'Not set. Add one to sign in without a passkey.'}</p></div>
               <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'set-password'} aria-controls="password-setup" on:click={() => toggleForm('set-password')}>Set a password</button>
               {#if form === 'set-password'}
-                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={() => { passwordSet = true; credentialSetupRequired = false; closeForm(); notice = 'Password set.' }} /></div>
+                <div id="password-setup" class="row-form"><PasswordSetupForm beforeSubmit={credentialSetupRequired ? undefined : confirmWithPasskey} onComplete={passwordAdded} /></div>
               {/if}
             </div>
           {/if}
-          {#if account.username}
+          {#if codeNeeded || (twoStepOffered && passwordSet && account.ready)}
+            <div class="settings-row" {@attach grow}>
+              <div class="row-text"><h3 class="row-title" id="two-step-title">Two-step sign-in</h3><p class="row-meta">{codeNeeded ? 'On. Your password also needs a code from your authenticator app.' : 'Off. Your password alone signs in.'}</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={twoStepOpen} aria-controls="two-step-form" aria-label={twoStepOpen ? undefined : codeNeeded ? 'Turn off two-step sign-in' : 'Turn on two-step sign-in'} on:click={() => toggleForm(codeNeeded ? 'two-step-off' : 'two-step')}>{twoStepOpen ? 'Cancel' : codeNeeded ? 'Turn off' : 'Turn on'}</button>
+              {#if form === 'two-step'}
+                <form id="two-step-form" class="account-form row-form" aria-labelledby="two-step-title" on:submit|preventDefault={startTwoStep}>
+                  <p class="field-hint">Turning it on signs out {endsMail}.</p>
+                  <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
+                  {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                  <div class="button-row"><button class="button" type="submit">{busy === 'two-step' ? 'Checking…' : 'Continue'}</button></div>
+                </form>
+              {:else if form === 'two-step-off'}
+                <form id="two-step-form" class="account-form row-form" aria-labelledby="two-step-title" on:submit|preventDefault={() => stopTwoStep(() => confirmSensitive(password))}>
+                  <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
+                  <p class="field-hint">Lost the app? Sign out, then sign in with your recovery code.</p>
+                  {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                  <div class="button-row"><button class="button button-danger" type="submit">{busy === 'two-step-off' ? 'Turning off…' : 'Turn off'}</button>{#if canUsePasskey && passkeys.length > 0}<button class="button button-secondary" type="button" on:click={() => stopTwoStep(confirmWithPasskey)}>Use a passkey instead</button>{/if}</div>
+                </form>
+              {/if}
+            </div>
+          {/if}
+          {#if twoStepOffered && canUsePasskey && passwordSet && account.ready && passkeys.length > 0}
+            <div class="settings-row" transition:fold {@attach grow}>
+              <div class="row-text"><h3 class="row-title" id="passkey-only-title">Passkey only</h3><p class="row-meta">Removes your password, so only a passkey signs in.</p></div>
+              <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'passkey-only'} aria-controls="passkey-only-form" aria-label={form === 'passkey-only' ? undefined : 'Turn on passkey only'} on:click={() => toggleForm('passkey-only')}>{form === 'passkey-only' ? 'Cancel' : 'Turn on'}</button>
+              {#if form === 'passkey-only'}
+                <form id="passkey-only-form" class="account-form row-form" aria-labelledby="passkey-only-title" on:submit|preventDefault={usePasskeyOnly}>
+                  <p class="field-hint">Turning it on signs out {endsMail}.{passkeys.length === 1 ? ' Add a second passkey first if you can, in case you lose this one.' : ''}</p>
+                  {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
+                  <div class="button-row"><button class="button button-danger" type="submit">{busy === 'passkey-only' ? 'Checking…' : 'Remove password'}</button></div>
+                </form>
+              {/if}
+            </div>
+          {/if}
+          {#if account.username || twoStep !== 'off'}
           <div class="settings-row" {@attach grow}>
             <div class="row-text"><h3 class="row-title" id="recovery-code-title">Recovery code</h3>{#if recoveryCodeSet || accessLoaded}<p class="row-meta">{recoveryCodeSet ? 'Set' : 'Not set'}</p>{/if}</div>
             <button class="button button-secondary button-sm" type="button" aria-expanded={form === 'recovery-code'} aria-controls="recovery-code-form" on:click={() => toggleForm('recovery-code')}>New code</button>
             {#if form === 'recovery-code'}
               <form id="recovery-code-form" class="account-form row-form" aria-labelledby="recovery-code-title" on:submit|preventDefault={makeRecoveryCode}>
                 <p class="field-hint">Any earlier code stops working.</p>
-                {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
+                <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
                 {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 <div class="button-row"><button class="button button-secondary" type="submit">{busy === 'recovery-code' ? 'Making…' : 'Make a new code'}</button></div>
               </form>
@@ -858,7 +982,7 @@
                 <li class="list-row" class:confirming={form === 'remove-passkey' && formId === passkey.id} transition:fold {@attach grow}>
                   {#if form === 'remove-passkey' && formId === passkey.id}
                     <div class="row-text"><p class="row-title">Remove the passkey "{passkey.name}"?</p> <p class="row-meta">It can no longer sign in to this account.</p></div>
-                    <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)}>{busy === 'remove-passkey' ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                    <div class="row-actions"><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code bind:input={passwordInput} bind:codeInput inRow /><button class="button button-danger" type="button" on:click={() => removePasskey(passkey.id)}>{busy === 'remove-passkey' ? 'Removing…' : 'Remove passkey'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
                     {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                   {:else}
                     <div class="row-text"><p class="row-name"><strong>{passkey.name}</strong></p><p class="row-meta">Added {when(passkey.createdAt)}</p></div>
@@ -869,11 +993,13 @@
             {#if passkeysLoaded && passkeys.length === 0 && form !== 'passkey'}<li class="list-row"><p class="row-meta">No passkeys yet.</p></li>{/if}
             {#if form === 'passkey'}
               <li class="settings-row" transition:fold {@attach grow}>
-                <form class="account-form inline-form" on:submit|preventDefault={addPasskey}>
+                <form class="account-form inline-form" class:with-code={passwordSet && codeNeeded} on:submit|preventDefault={addPasskey}>
                   <label>Name<input type="text" bind:value={draft} bind:this={passkeyNameInput} maxlength="64" placeholder="This laptop" /></label>
-                  {#if passwordSet}<label>Account password<input type="password" autocomplete="current-password" bind:value={password} required /></label>{/if}
-                  <button class="button" type="submit">Add passkey</button>
-                  <button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button>
+                  <ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code />
+                  <div class="inline-form-actions">
+                    <button class="button" type="submit">Add passkey</button>
+                    <button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button>
+                  </div>
                   {#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 </form>
               </li>
@@ -891,7 +1017,7 @@
               <li class="list-row" class:confirming={form === 'session' && formId === session.id} transition:fold {@attach grow}>
                 {#if form === 'session' && formId === session.id}
                   <div class="row-text"><p class="row-title">{session.current ? 'Sign out this browser?' : `Sign out ${session.label || 'this browser'}?`}</p>{#if !session.current}<p class="row-meta">{sentenceCase(used)}</p>{/if}</div>
-                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeSession(session)}>{busy === 'session' ? 'Signing out…' : 'Sign out'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  <div class="row-actions"><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code bind:input={passwordInput} bind:codeInput inRow /><button class="button button-danger" type="button" on:click={() => removeSession(session)}>{busy === 'session' ? 'Signing out…' : 'Sign out'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
                   {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 {:else}
                   <DeviceIcon kind={browserKind(session.label)} />
@@ -904,7 +1030,7 @@
               <li class="list-row" class:confirming={form === 'all-sessions'} transition:fold {@attach grow}>
                 {#if form === 'all-sessions'}
                   <div class="row-text"><p class="row-title" id="revoke-all-title">Sign out everywhere?</p> <p class="row-meta">This browser too, and your devices are disconnected.</p></div>
-                  <div class="row-actions" role="group" aria-labelledby="revoke-all-title">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={removeAllSessions}>{busy === 'all-sessions' ? 'Signing out…' : 'Sign out everywhere'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  <div class="row-actions" role="group" aria-labelledby="revoke-all-title"><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code bind:input={passwordInput} bind:codeInput inRow /><button class="button button-danger" type="button" on:click={removeAllSessions}>{busy === 'all-sessions' ? 'Signing out…' : 'Sign out everywhere'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
                   {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 {:else}
                   <button class="button button-danger-text button-flush" type="button" on:click={() => openForm('all-sessions')}>Sign out everywhere</button>
@@ -949,15 +1075,15 @@
                 <button class="button button-secondary button-sm" type="button" on:click={copyDesktopCode}>{#if copied}<span class="tick"><Icon name="check" size={14} /></span>Copied{:else}<Icon name="copy" size={14} />Copy code{/if}</button>
               </div>
               <div class="code-card-manage">
-                {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={connectPassword} /></label>{/if}
-                <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={passwordSet && !connectPassword}>New code</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={passwordSet && !connectPassword}>Cancel code</button></div>
+                <ConfirmFields {passwordSet} {codeNeeded} bind:password={connectPassword} bind:code={connectCode} inRow />
+                <div class="code-card-actions"><button class="button button-text button-sm" type="button" on:click={makeDesktopLink} disabled={!connectReady}>New code</button><button class="button button-danger-text button-sm" type="button" on:click={cancelLink} disabled={!connectReady}>Cancel code</button></div>
               </div>
             </div>
           {:else}
             <p class="group-note">Get a code here and enter it in Sesame on that device. Your vault is not uploaded. <a href={`${siteOrigin}/releases`}>Download Sesame</a></p>
             <div class="password-action">
-              {#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={connectPassword} bind:this={connectPasswordInput} /></label>{/if}
-              <button class="button" type="button" on:click={makeDesktopLink} disabled={passwordSet && !connectPassword}>{busy === 'code' ? 'Creating…' : link?.state === 'expired' ? 'Get a new code' : 'Get a code'}</button>
+              <ConfirmFields {passwordSet} {codeNeeded} bind:password={connectPassword} bind:code={connectCode} bind:input={connectPasswordInput} inRow />
+              <button class="button" type="button" on:click={makeDesktopLink} disabled={!connectReady}>{busy === 'code' ? 'Creating…' : link?.state === 'expired' ? 'Get a new code' : 'Get a code'}</button>
               {#if devices.length > 0}<button class="button button-secondary" type="button" on:click={closeConnect}>Cancel</button>{/if}
             </div>
           {/if}
@@ -972,12 +1098,12 @@
               <li class="list-row" class:confirming={form === 'remove-device' && formId === device.deviceId} class:renaming={form === 'rename' && formId === device.deviceId} transition:fold {@attach grow}>
                 {#if form === 'remove-device' && formId === device.deviceId}
                   <div class="row-text"><p class="row-title">Remove {device.deviceName || 'this device'}?</p> <p class="row-meta">{removeDeviceNote}</p></div>
-                  <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={() => removeDevice(device)}>{busy === 'remove-device' ? 'Removing…' : 'Remove device'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                  <div class="row-actions"><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code bind:input={passwordInput} bind:codeInput inRow /><button class="button button-danger" type="button" on:click={() => removeDevice(device)}>{busy === 'remove-device' ? 'Removing…' : 'Remove device'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
                   {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
                 {:else}
                   <DeviceIcon kind={kindOfDevice(device)} />
                   <div class="row-text">
-                    {#if form === 'rename' && formId === device.deviceId}<div class="row-fields"><label class="row-rename-label" for="device-rename-{device.deviceId}">Device name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={draft} maxlength="64" />{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} /></label>{/if}{#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}</div>{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame'}</strong></p>
+                    {#if form === 'rename' && formId === device.deviceId}<div class="row-fields"><label class="row-rename-label" for="device-rename-{device.deviceId}">Device name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={draft} maxlength="64" /><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code inRow />{#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}</div>{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame'}</strong></p>
                     <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}{#if device.appVersion}&nbsp;<span class="version">{device.appVersion}</span>{/if}</span><span>Last active {when(device.lastSeenAt)}</span>{:else}<span>Connected {when(device.connectedAt)}</span>{/if}{#if update}<a class="row-link" href={`${siteOrigin}/releases`}>Update to {update}</a>{/if}</p>
                     {#if endsSoon(device, now)}<p class="row-meta row-warn">Open Sesame on it before {when(device.expiresAt)} to keep it connected.</p>{/if}{/if}
                   </div>
@@ -997,7 +1123,7 @@
             <div class="list-row" class:confirming={form === 'vault'} {@attach grow} role="group" aria-labelledby="sync-vault-row-title">
               {#if form === 'vault'}
                 <div class="row-text"><p class="row-title" id="sync-vault-row-title">Delete the synced vault?</p> <p class="row-meta">The vault on each device stays.</p></div>
-                <div class="row-actions">{#if passwordSet}<label class="row-password">Account password<input type="password" autocomplete="current-password" bind:value={password} bind:this={passwordInput} /></label>{/if}<button class="button button-danger" type="button" on:click={removeSyncVault}>{busy === 'vault' ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
+                <div class="row-actions"><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code bind:input={passwordInput} bind:codeInput inRow /><button class="button button-danger" type="button" on:click={removeSyncVault}>{busy === 'vault' ? 'Deleting…' : 'Delete synced vault'}</button><button class="button button-secondary" type="button" on:click={closeForm}>Cancel</button></div>
                 {#if formError}<p class="inline-notice inline-danger row-error" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}
               {:else if syncVault}
                 <DeviceIcon kind="vault" />

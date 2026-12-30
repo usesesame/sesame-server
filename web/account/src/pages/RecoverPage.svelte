@@ -76,7 +76,7 @@
       </div>
     {:else}
       <h1>Use your recovery code</h1>
-      <p class="auth-lede">Other browsers get signed out, your devices are disconnected and your passkeys are removed.</p>
+      <p class="auth-lede">Other browsers get signed out and your devices are disconnected. Passkeys and two-step sign-in are removed.</p>
       <div class="auth-form">
       <form class="account-form" on:submit|preventDefault={submit} novalidate>
         <div class="field">

@@ -199,6 +199,14 @@ func main() {
 		slog.Error("Sesame API email configuration is invalid", "error", err)
 		os.Exit(1)
 	}
+	var twoStep *accounts.TwoStepSealer
+	if adminKey != nil {
+		twoStep, err = accounts.NewTwoStepSealer(adminKey)
+		if err != nil {
+			slog.Error("Sesame API two-step sign-in configuration is invalid", "error", err)
+			os.Exit(1)
+		}
+	}
 	var jobs []backgroundJob
 	if worker != nil {
 		jobs = append(jobs, backgroundJob{name: "email", run: worker.Run})
@@ -223,6 +231,7 @@ func main() {
 		RecentAuthDuration:        10 * time.Minute,
 		TrustedProxies:            trustedProxies,
 		Passkeys:                  buildPasskeys(webOrigin, env("SESAME_RP_ID", ""), env("SESAME_RP_NAME", "Sesame")),
+		TwoStep:                   twoStep,
 		Admin:                     adminService,
 		AdminOrigin:               adminOrigin,
 		AdminSecure:               adminSecure,
