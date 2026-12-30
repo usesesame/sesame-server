@@ -368,6 +368,16 @@ The host holds only public recipients, so it can encrypt every backup and read
 none of them. The deploy tool refuses to take a backup while this value is
 empty. The Backups section has the restore procedure and the quarterly drill.
 
+Set `SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS` to the public recipient of a second
+identity, made the same way and kept in another place. The nightly copy of
+`.env.production` is then encrypted to that key, so a stolen database backup
+and its key don't also open the settings that decrypt parts of it. The backup
+refuses to run when both values name the same key. Before you rely on it, run
+one backup and decrypt its `.env.age` file with the new identity. Copies made
+earlier still open with the database identity until they are pruned here and
+removed from the bucket. Losing the settings identity and the host together
+leaves encrypted columns unreadable, so keep a second copy of it.
+
 ### Mail sending limits
 
 People can send outside Sesame as soon as they verify their account email.
@@ -843,8 +853,9 @@ then the only alert.
 
 To restore from the bucket, download the newest pair with your own
 credentials rather than the host's, then follow the restore steps above with
-the `.sql.gz.age` file, and decrypt the `.env.age` file with the same
-identity to get the secrets back.
+the `.sql.gz.age` file, and decrypt the `.env.age` file with the settings
+identity, or with the same identity when
+`SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS` is empty, to get the secrets back.
 
 Restore one backup at least quarterly: decrypt it with the identity, load it
 into a scratch database, and check the schema version and a known account row.

@@ -54,7 +54,16 @@ export function readBackupSettings(env) {
   if (!/^\d+$/.test(keepText ?? '14') || !Number.isInteger(keep) || keep < 1 || keep > MAX_KEEP) {
     throw new Error(`SESAME_BACKUP_KEEP must be a whole number from 1 to ${MAX_KEEP}.`)
   }
-  return { recipients, keep, offsite: readOffsiteSettings(env) }
+  return { recipients, settingsRecipients: readSettingsRecipients(env, recipients), keep, offsite: readOffsiteSettings(env) }
+}
+
+function readSettingsRecipients(env, databaseRecipients) {
+  const recipients = parseBackupRecipients(env.get('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS'))
+  if (recipients.length === 0) return databaseRecipients
+  if (recipients.some((recipient) => databaseRecipients.includes(recipient))) {
+    throw new Error('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS must not share a key with SESAME_BACKUP_AGE_RECIPIENTS, or one key opens both the database and the settings that decrypt it.')
+  }
+  return recipients
 }
 
 function readOffsiteSettings(env) {
@@ -296,7 +305,7 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
       await io.takeBackup(dumpPath, settings.recipients)
       await assertAgeFile(io, dumpPath)
       result.files.push(names.dump)
-      await writeEncryptedCopy(envPath, { encrypt: (staging) => io.encryptEnvFile(staging, settings.recipients), readHead: io.readHead })
+      await writeEncryptedCopy(envPath, { encrypt: (staging) => io.encryptEnvFile(staging, settings.settingsRecipients), readHead: io.readHead })
       result.files.push(names.env)
     })
     let uploadError = null
