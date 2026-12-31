@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	argonMemory      = 19 * 1024
+	argonMemory      = 64 * 1024
 	argonIterations  = 2
 	argonParallelism = 1
 	argonKeyLength   = 32
@@ -34,10 +34,19 @@ func argonConcurrencyLimit(cpus int) int {
 	return min(max(cpus, 2), 4)
 }
 
+func deriveAtCurrentCost(password, salt []byte, iterations, memory uint32, parallelism uint8) []byte {
+	key := deriveKey(password, salt, iterations, memory, parallelism, argonKeyLength)
+	const wanted, fillerIterations = argonIterations * argonMemory, 2
+	if spent := uint64(iterations) * uint64(memory); spent < wanted {
+		_ = deriveKey(password, salt, fillerIterations, uint32((wanted-spent)/fillerIterations), argonParallelism, argonKeyLength)
+	}
+	return key
+}
+
 func deriveArgon2id(password, salt []byte, iterations, memory uint32, parallelism uint8) []byte {
 	argonSlots <- struct{}{}
 	defer func() { <-argonSlots }()
-	return deriveKey(password, salt, iterations, memory, parallelism, argonKeyLength)
+	return deriveAtCurrentCost(password, salt, iterations, memory, parallelism)
 }
 
 func acquireArgonSlot(ctx context.Context) error {
@@ -70,7 +79,7 @@ func deriveArgon2idContext(ctx context.Context, password, salt []byte, iteration
 		return nil, err
 	}
 	defer func() { <-argonSlots }()
-	return deriveKey(password, salt, iterations, memory, parallelism, argonKeyLength), nil
+	return deriveAtCurrentCost(password, salt, iterations, memory, parallelism), nil
 }
 
 func newArgonSalt() ([]byte, error) {

@@ -47,7 +47,7 @@ func RecordAccountEventOn(ctx context.Context, writer accountEventWriter, event 
 		event.CreatedAt = time.Now().UTC()
 	}
 	if event.ExpiresAt.IsZero() {
-		event.ExpiresAt = event.CreatedAt.Add(180 * 24 * time.Hour)
+		event.ExpiresAt = event.CreatedAt.Add(90 * 24 * time.Hour)
 	}
 	metadata, err := json.Marshal(event.Metadata)
 	if err != nil {
@@ -90,4 +90,22 @@ func (s *PostgresStore) AccountEvents(ctx context.Context, accountID string, lim
 		events = append(events, event)
 	}
 	return events, rows.Err()
+}
+
+func keepOnlyTheDayOfLastUse(ctx context.Context, db *sql.DB) error {
+	for _, statement := range []string{
+		`UPDATE sesame_sessions SET last_seen_at = date_trunc('day', last_seen_at, 'UTC')
+		 WHERE last_seen_at <> date_trunc('day', last_seen_at, 'UTC')`,
+		`UPDATE sesame_desktop_connections SET last_seen_at = date_trunc('day', last_seen_at, 'UTC'),
+		     browser_helper_last_observed_at = date_trunc('day', browser_helper_last_observed_at, 'UTC')
+		 WHERE last_seen_at <> date_trunc('day', last_seen_at, 'UTC')
+		    OR browser_helper_last_observed_at <> date_trunc('day', browser_helper_last_observed_at, 'UTC')`,
+		`UPDATE sesame_mail_app_passwords SET last_used_at = date_trunc('day', last_used_at, 'UTC')
+		 WHERE last_used_at <> date_trunc('day', last_used_at, 'UTC')`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }

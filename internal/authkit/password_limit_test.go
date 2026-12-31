@@ -51,7 +51,7 @@ func TestArgonConcurrencyLimitStaysBetweenTwoAndFour(t *testing.T) {
 func TestConcurrentPasswordWorkNeverExceedsTheLimit(t *testing.T) {
 	const callers = 24
 	probe := installDerivationProbe(t, callers)
-	encoded := "$argon2id$v=19$m=19456,t=2,p=1$ZmljdGlvbmFsLXNhbHQtMQ$" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	encoded := "$argon2id$v=19$m=65536,t=2,p=1$ZmljdGlvbmFsLXNhbHQtMQ$" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	var group sync.WaitGroup
 	for index := range callers {
 		group.Add(1)

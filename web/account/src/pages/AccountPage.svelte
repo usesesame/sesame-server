@@ -54,7 +54,7 @@
   import { describeActivity } from '../lib/activity'
   import { accountPath, accountTabLabel, type AccountTab } from '../lib/account-routes'
   import { browserKind, endsSoon, kindOfDevice, newerVersion, platformName } from '../lib/devices'
-  import { sentenceCase, when } from '../lib/when'
+  import { sentenceCase, when, whenLastSeen } from '../lib/when'
   import { fold, grow } from '../lib/motion'
   import DeviceIcon from '../lib/DeviceIcon.svelte'
   import PageHeader from '../lib/PageHeader.svelte'
@@ -1013,7 +1013,7 @@
         {#if sessions.length > 0}
           <ul class="rows">
             {#each sessions as session (session.id)}
-              {@const used = `last used ${when(session.lastSeenAt, { withTime: true })}`}
+              {@const used = `signed in ${when(session.createdAt, { withTime: true })}, last used ${whenLastSeen(session.lastSeenAt)}`}
               <li class="list-row" class:confirming={form === 'session' && formId === session.id} transition:fold {@attach grow}>
                 {#if form === 'session' && formId === session.id}
                   <div class="row-text"><p class="row-title">{session.current ? 'Sign out this browser?' : `Sign out ${session.label || 'this browser'}?`}</p>{#if !session.current}<p class="row-meta">{sentenceCase(used)}</p>{/if}</div>
@@ -1104,7 +1104,7 @@
                   <DeviceIcon kind={kindOfDevice(device)} />
                   <div class="row-text">
                     {#if form === 'rename' && formId === device.deviceId}<div class="row-fields"><label class="row-rename-label" for="device-rename-{device.deviceId}">Device name</label><input id="device-rename-{device.deviceId}" class="row-rename-input" type="text" bind:value={draft} maxlength="64" /><ConfirmFields {passwordSet} {codeNeeded} bind:password bind:code inRow />{#if formError}<p class="inline-notice inline-danger" role="alert"><Icon name="error" size={15} />{formError}</p>{/if}</div>{:else}<p class="row-name"><strong>{device.deviceName || 'Sesame'}</strong></p>
-                    <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}{#if device.appVersion}&nbsp;<span class="version">{device.appVersion}</span>{/if}</span><span>Last active {when(device.lastSeenAt)}</span>{:else}<span>Connected {when(device.connectedAt)}</span>{/if}{#if update}<a class="row-link" href={`${siteOrigin}/releases`}>Update to {update}</a>{/if}</p>
+                    <p class="row-meta row-facts">{#if device.platform}<span>{platformName(device.platform)}{#if device.appVersion}&nbsp;<span class="version">{device.appVersion}</span>{/if}</span><span>Last active {whenLastSeen(device.lastSeenAt)}</span>{:else}<span>Connected {when(device.connectedAt)}</span>{/if}{#if update}<a class="row-link" href={`${siteOrigin}/releases`}>Update to {update}</a>{/if}</p>
                     {#if endsSoon(device, now)}<p class="row-meta row-warn">Open Sesame on it before {when(device.expiresAt)} to keep it connected.</p>{/if}{/if}
                   </div>
                   <div class="row-actions">{#if form === 'rename' && formId === device.deviceId}<button class="button button-text" type="button" on:click={() => renameDevice(device)}>{busy === 'rename' ? 'Saving…' : 'Save name'}</button><button class="button button-text" type="button" on:click={closeForm}>Cancel</button>{:else}<button class="button button-text" type="button" aria-label={`Rename ${device.deviceName || 'this device'}`} on:click={() => openForm('rename', device.deviceId, device.deviceName)}>Rename</button><button class="button button-danger-text" type="button" aria-label={`Remove ${device.deviceName || 'this device'}`} on:click={() => openForm('remove-device', device.deviceId)}>Remove</button>{/if}</div>

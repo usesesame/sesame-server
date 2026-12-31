@@ -1369,7 +1369,7 @@ func (s *Service) VerifyAppPassword(ctx context.Context, loginIdentifier, rawSec
 		return DirectoryRecord{}, ErrAppPasswordInvalid
 	}
 	_, _ = s.db.ExecContext(ctx, `
-		UPDATE sesame_mail_app_passwords SET last_used_at = $2 WHERE id = $1
+		UPDATE sesame_mail_app_passwords SET last_used_at = date_trunc('day', $2::timestamptz, 'UTC') WHERE id = $1
 	`, passwordID, now)
 	return s.loadDirectoryRecordByAccountID(ctx, accountID, now)
 }
