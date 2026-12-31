@@ -132,7 +132,7 @@ func lockInviteMode(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func lockRegistrationInvite(ctx context.Context, tx *sql.Tx, hash []byte, email string) (bool, error) {
+func (s *PostgresStore) lockRegistrationInvite(ctx context.Context, tx *sql.Tx, hash []byte, email string) (bool, error) {
 	var bound sql.NullString
 	var available, valid bool
 	err := tx.QueryRowContext(ctx, `
@@ -149,8 +149,17 @@ func lockRegistrationInvite(ctx context.Context, tx *sql.Tx, hash []byte, email 
 	if err != nil {
 		return false, err
 	}
-	if !valid || (bound.Valid && (email == "" || bound.String != email)) {
+	if !valid {
 		return false, ErrNotEligible
+	}
+	if bound.Valid {
+		invited, err := s.text.OpenAddress(bound.String)
+		if err != nil {
+			return false, err
+		}
+		if email == "" || invited != email {
+			return false, ErrNotEligible
+		}
 	}
 	return available, nil
 }
@@ -187,14 +196,14 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	uniform := false
 	inviteUsable := false
 	if !eligible && len(input.InviteHash) > 0 {
-		inviteUsable, err = lockRegistrationInvite(ctx, tx, input.InviteHash, input.Email)
+		inviteUsable, err = s.lockRegistrationInvite(ctx, tx, input.InviteHash, input.Email)
 		if err != nil {
 			return User{}, err
 		}
 	}
 	if !eligible {
 		var status string
-		err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, input.Email).Scan(&status)
+		err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, s.text.StoredAddress(input.Email)).Scan(&status)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
@@ -226,7 +235,7 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 			privacy_acknowledged_at, privacy_version
 		)
 		VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7)
-	`, user.ID, user.Email, input.PasswordHash,
+	`, user.ID, s.text.StoredAddress(user.Email), input.PasswordHash,
 		input.TermsAcceptedAt, input.TermsVersion,
 		input.PrivacyAcknowledgedAt, input.PrivacyVersion)
 	if isUniqueViolation(err) {
@@ -241,7 +250,7 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	`, input.VerificationTokenHash, user.ID, TokenVerifyEmail, input.VerificationExpiresAt); err != nil {
 		return User{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_eligibility SET status = 'registered', registered_at = NOW() WHERE email = $1`, input.Email); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_eligibility SET status = 'registered', registered_at = NOW() WHERE email = $1`, s.text.StoredAddress(input.Email)); err != nil {
 		return User{}, err
 	}
 	if inviteUsed {
@@ -269,7 +278,7 @@ func (s *PostgresStore) SessionForToken(ctx context.Context, tokenHash []byte) (
 			AND account.suspended_at IS NULL
 		RETURNING account.id, COALESCE(account.username, ''), COALESCE(account.email, ''), account.email_verified_at IS NOT NULL, account.ready, account.beta_access, account.security_generation,
 			session.id, session.label, session.created_at, session.last_seen_at, session.authenticated_at, session.expires_at
-	`, tokenHash).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &session.SecurityGeneration,
+	`, tokenHash).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess, &session.SecurityGeneration,
 		&session.ID, &session.Label, &session.CreatedAt, &session.LastSeenAt, &session.AuthenticatedAt, &session.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, SessionInfo{}, ErrNotFound
@@ -493,7 +502,7 @@ func (s *PostgresStore) VerifyEmail(ctx context.Context, input TokenSessionRotat
 		UPDATE sesame_accounts SET email_verified_at = COALESCE(email_verified_at, NOW())
 		WHERE id = $1
 		RETURNING id, COALESCE(username, ''), COALESCE(email, ''), TRUE, ready, beta_access
-	`, accountID).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	`, accountID).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	if err != nil {
 		return User{}, err
 	}
@@ -526,8 +535,8 @@ func (s *PostgresStore) CreatePasswordRecovery(ctx context.Context, email string
 	}
 	defer tx.Rollback()
 	var user User
-	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) FOR NO KEY UPDATE`, email).
-		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	err = tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) FOR NO KEY UPDATE`, s.text.StoredAddress(email)).
+		Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	found := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
 		if user.ID, err = newID(); err != nil {
@@ -599,7 +608,7 @@ func (s *PostgresStore) ResetPasswordAndRotateSession(ctx context.Context, input
 	if err := insertSessionTx(ctx, tx, accountID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.AuthenticatedAt); err != nil {
 		return User{}, err
 	}
-	user, err := userByIDTx(ctx, tx, accountID)
+	user, err := s.userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return User{}, err
 	}
@@ -686,7 +695,7 @@ func (s *PostgresStore) CreateEmailChange(ctx context.Context, accountID string,
 		return ErrEmailUnverified
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND id <> $2)`, newEmail, accountID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_accounts WHERE email = $1 AND (username IS NULL OR email_verified_at IS NOT NULL) AND id <> $2)`, s.text.StoredAddress(newEmail), accountID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists {
@@ -698,7 +707,7 @@ func (s *PostgresStore) CreateEmailChange(ctx context.Context, accountID string,
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sesame_account_tokens (token_hash, account_id, purpose, payload, expires_at, security_generation)
 		VALUES ($1, $2, $3, $4, $5, $6)
-	`, tokenHash, accountID, TokenChangeEmail, newEmail, expiresAt, expectedGeneration); err != nil {
+	`, tokenHash, accountID, TokenChangeEmail, s.text.StoredAddress(newEmail), expiresAt, expectedGeneration); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -719,7 +728,7 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 	var verified bool
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(email, ''), security_generation, email_verified_at IS NOT NULL AND username IS NULL FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&previousEmail, &accountGeneration, &verified); err != nil {
+	`, accountID).Scan(s.text.ReadAddress(&previousEmail), &accountGeneration, &verified); err != nil {
 		return EmailChangeResult{}, err
 	}
 	var tokenGeneration int64
@@ -735,11 +744,15 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 	if !verified || accountGeneration != tokenGeneration {
 		return EmailChangeResult{}, ErrTokenExpired
 	}
-	_, newEmail, err := consumeAccountToken(ctx, tx, input.TokenHash, TokenChangeEmail, input.AuthenticatedAt)
+	_, payload, err := consumeAccountToken(ctx, tx, input.TokenHash, TokenChangeEmail, input.AuthenticatedAt)
 	if err != nil {
 		return EmailChangeResult{}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, newEmail, input.AuthenticatedAt)
+	newEmail, err := s.text.OpenAddress(payload)
+	if err != nil {
+		return EmailChangeResult{}, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, s.text.StoredAddress(newEmail), input.AuthenticatedAt)
 	if isUniqueViolation(err) {
 		return EmailChangeResult{}, ErrEmailTaken
 	}
@@ -767,7 +780,7 @@ func (s *PostgresStore) ConfirmEmailChangeAndRotateSession(ctx context.Context, 
 			return EmailChangeResult{}, err
 		}
 	}
-	user, err := userByIDTx(ctx, tx, accountID)
+	user, err := s.userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return EmailChangeResult{}, err
 	}
@@ -938,10 +951,10 @@ func insertSessionTx(ctx context.Context, tx *sql.Tx, accountID string, tokenHas
 	return err
 }
 
-func userByIDTx(ctx context.Context, tx *sql.Tx, accountID string) (User, error) {
+func (s *PostgresStore) userByIDTx(ctx context.Context, tx *sql.Tx, accountID string) (User, error) {
 	var user User
 	err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE id = $1`, accountID).
-		Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
+		Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

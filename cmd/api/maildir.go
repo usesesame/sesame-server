@@ -32,6 +32,7 @@ func startMail(ctx context.Context, getenv func(string) string, db *sql.DB, now 
 	if service == nil {
 		return nil
 	}
+	service.UseTextSealer(config.StoredText)
 	config.MailDir = service
 	config.MailInternalSecret = internalSecret
 	config.MailOrigin = origin

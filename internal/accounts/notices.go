@@ -80,10 +80,21 @@ func RecordNotice(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSeal
 	if inserted, _ := result.RowsAffected(); inserted == 0 {
 		return nil, ErrNotFound
 	}
-	return NoticeAddresses(ctx, tx, accountID)
+	return noticeAddresses(ctx, tx, sealer, accountID)
 }
 
-func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]string, error) {
+func HasNoticeAddress(ctx context.Context, tx *sql.Tx, accountID string) (bool, error) {
+	var found bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM sesame_accounts
+			WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
+		) OR EXISTS (SELECT 1 FROM sesame_mail_mailboxes WHERE account_id = $1)
+	`, accountID).Scan(&found)
+	return found, err
+}
+
+func noticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, accountID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT email FROM sesame_accounts
 		WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
@@ -97,7 +108,7 @@ func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]
 	var addresses []string
 	for rows.Next() {
 		var address string
-		if err := rows.Scan(&address); err != nil {
+		if err := rows.Scan(sealer.ReadAddress(&address)); err != nil {
 			return nil, fmt.Errorf("scan notice address: %w", err)
 		}
 		addresses = append(addresses, address)
@@ -210,7 +221,7 @@ func (s *PostgresStore) StartRecoveryEmail(ctx context.Context, accountID string
 		ON CONFLICT (account_id) DO UPDATE
 		SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash, delivery_id = EXCLUDED.delivery_id,
 			security_generation = EXCLUDED.security_generation, attempts = 0, expires_at = EXCLUDED.expires_at
-	`, accountID, email, codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
+	`, accountID, s.text.StoredAddress(email), codeHash, expectedGeneration, expiresAt.UTC()); err != nil {
 		return err
 	}
 	if enqueue == nil {
@@ -261,7 +272,7 @@ func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID stri
 		JOIN sesame_accounts AS account ON account.id = code.account_id
 		WHERE code.account_id = $1
 		FOR UPDATE OF code
-	`, accountID).Scan(&email, &codeHash, &codeGeneration, &attempts, &expiresAt, &previous, &previousVerified)
+	`, accountID).Scan(s.text.ReadAddress(&email), &codeHash, &codeGeneration, &attempts, &expiresAt, s.text.ReadAddress(&previous), &previousVerified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrContactCodeInvalid
 	}
@@ -286,7 +297,7 @@ func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID stri
 		}
 		return User{}, ErrContactCodeInvalid
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, email, now.UTC())
+	_, err = tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = $2, email_verified_at = $3 WHERE id = $1`, accountID, s.text.StoredAddress(email), now.UTC())
 	if isUniqueViolation(err) {
 		return User{}, ErrEmailTaken
 	}
@@ -299,7 +310,7 @@ func (s *PostgresStore) ConfirmRecoveryEmail(ctx context.Context, accountID stri
 	if !previousVerified || previous == email {
 		previous = ""
 	}
-	return commitRecoveryEmail(ctx, tx, accountID, previous, notify)
+	return s.commitRecoveryEmail(ctx, tx, accountID, previous, notify)
 }
 
 func (s *PostgresStore) endContactCode(ctx context.Context, tx *sql.Tx, accountID string) error {
@@ -329,7 +340,7 @@ func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID strin
 	if err := tx.QueryRowContext(ctx, `
 		SELECT email IS NOT NULL, CASE WHEN email_verified_at IS NOT NULL THEN COALESCE(email, '') ELSE '' END
 		FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&hasEmail, &previous); err != nil {
+	`, accountID).Scan(&hasEmail, s.text.ReadAddress(&previous)); err != nil {
 		return User{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sesame_contact_codes WHERE account_id = $1`, accountID); err != nil {
@@ -344,14 +355,14 @@ func (s *PostgresStore) RemoveRecoveryEmail(ctx context.Context, accountID strin
 	if _, err := tx.ExecContext(ctx, `UPDATE sesame_accounts SET email = NULL, email_verified_at = NULL WHERE id = $1`, accountID); err != nil {
 		return User{}, err
 	}
-	return commitRecoveryEmail(ctx, tx, accountID, previous, notify)
+	return s.commitRecoveryEmail(ctx, tx, accountID, previous, notify)
 }
 
-func commitRecoveryEmail(ctx context.Context, tx *sql.Tx, accountID, previous string, notify RecoveryEmailNotice) (User, error) {
+func (s *PostgresStore) commitRecoveryEmail(ctx context.Context, tx *sql.Tx, accountID, previous string, notify RecoveryEmailNotice) (User, error) {
 	if err := deletePendingAccountTokens(ctx, tx, accountID, TokenRecoverPassword); err != nil {
 		return User{}, err
 	}
-	user, err := userByIDTx(ctx, tx, accountID)
+	user, err := s.userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return User{}, err
 	}
@@ -378,7 +389,7 @@ func (s *PostgresStore) CreatePasswordRecoveryForUsername(ctx context.Context, u
 		SELECT id, username, email, email_verified_at IS NOT NULL, ready, beta_access FROM sesame_accounts
 		WHERE username = $1 AND email IS NOT NULL AND email_verified_at IS NOT NULL
 		FOR NO KEY UPDATE
-	`, username).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	`, username).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	found := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
 		if user.ID, err = newID(); err != nil {

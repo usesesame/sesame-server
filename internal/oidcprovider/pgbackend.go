@@ -5,14 +5,22 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"usesesame.app/backend/internal/authkit"
 )
 
 type PostgresBackend struct {
-	db *sql.DB
+	db   *sql.DB
+	text *authkit.TextSealer
 }
 
 func NewPostgresBackend(db *sql.DB) *PostgresBackend {
 	return &PostgresBackend{db: db}
+}
+
+func (b *PostgresBackend) WithTextSealer(sealer *authkit.TextSealer) *PostgresBackend {
+	b.text = sealer
+	return b
 }
 
 func (b *PostgresBackend) Ping(ctx context.Context) error {
@@ -494,7 +502,7 @@ func (b *PostgresBackend) LookupActiveAccessToken(ctx context.Context, tokenID s
 	`, tokenID, now.UTC()).Scan(
 		&token.ID, &token.FamilyID, &authReqID, &token.AccountID, &sessionID, &token.ClientID,
 		&token.SecurityGeneration, &scopes, &authTime, &token.ExpiresAt,
-		&snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
+		&snapshot.Username, b.text.ReadAddress(&snapshot.Email), &snapshot.EmailVerified, &snapshot.Suspended, &snapshot.SecurityGeneration,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccessTokenRecord{}, AccountSnapshot{}, ErrInvalidToken
@@ -536,7 +544,7 @@ func (b *PostgresBackend) LookupAccountSnapshot(ctx context.Context, accountID s
 	err := b.db.QueryRowContext(ctx, `
 		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, suspended_at IS NOT NULL, security_generation
 		FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&snapshot.ID, &snapshot.Username, &snapshot.Email, &snapshot.EmailVerified, &ready, &snapshot.Suspended, &snapshot.SecurityGeneration)
+	`, accountID).Scan(&snapshot.ID, &snapshot.Username, b.text.ReadAddress(&snapshot.Email), &snapshot.EmailVerified, &ready, &snapshot.Suspended, &snapshot.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountSnapshot{}, ErrAccountIneligible
 	}

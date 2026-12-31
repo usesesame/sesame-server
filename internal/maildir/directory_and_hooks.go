@@ -918,7 +918,7 @@ func (s *Service) pauseMailboxAndAlertTx(ctx context.Context, tx *sql.Tx, mailbo
 		FROM sesame_mail_mailboxes m
 		JOIN sesame_accounts a ON a.id = m.account_id
 		WHERE m.id = $1
-	`, mailboxID).Scan(&pause.AccountID, &pause.Email); err != nil {
+	`, mailboxID).Scan(&pause.AccountID, s.text.ReadAddress(&pause.Email)); err != nil {
 		return fmt.Errorf("load account for pause statement: %w", err)
 	}
 	if err := s.pauseNotifier(ctx, tx, pause); err != nil {

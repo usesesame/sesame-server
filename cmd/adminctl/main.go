@@ -12,6 +12,7 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/authkit"
 )
 
 func main() {
@@ -75,6 +76,15 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+	if strings.TrimSpace(os.Getenv("SESAME_ENCRYPT_ADDRESSES")) == "on" {
+		sealer, err := authkit.NewTextSealer(key)
+		if err != nil {
+			slog.Error("could not prepare address encryption", "error", err)
+			os.Exit(1)
+		}
+		sealer.SealAddresses()
+		store.UseTextSealer(sealer)
+	}
 	var token string
 	if os.Args[1] == "invite" {
 		webOrigin := strings.TrimSuffix(strings.TrimSpace(os.Getenv("SESAME_WEB_ORIGIN")), "/")

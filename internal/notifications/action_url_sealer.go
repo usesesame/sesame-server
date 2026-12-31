@@ -57,6 +57,10 @@ func NewActionURLSealer(key []byte) (*ActionURLSealer, error) {
 	return &ActionURLSealer{aead: aead, text: text}, nil
 }
 
+func (s *ActionURLSealer) UseTextSealer(sealer *authkit.TextSealer) {
+	s.text = sealer
+}
+
 func (s *ActionURLSealer) Seal(kind, to, actionURL string) (string, error) {
 	if actionURL == "" {
 		return "", nil

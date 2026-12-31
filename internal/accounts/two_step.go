@@ -417,7 +417,7 @@ func (s *PostgresStore) FinishPendingSignIn(ctx context.Context, input TokenSess
 		return User{}, err
 	}
 	defer tx.Rollback()
-	user, err := consumePendingSignInTx(ctx, tx, input)
+	user, err := s.consumePendingSignInTx(ctx, tx, input)
 	if err != nil {
 		return User{}, err
 	}
@@ -433,7 +433,7 @@ func (s *PostgresStore) FinishPendingSignInWithRecoveryCode(ctx context.Context,
 		return User{}, err
 	}
 	defer tx.Rollback()
-	user, err := consumePendingSignInTx(ctx, tx, input)
+	user, err := s.consumePendingSignInTx(ctx, tx, input)
 	if err != nil {
 		return User{}, err
 	}
@@ -449,19 +449,19 @@ func (s *PostgresStore) FinishPendingSignInWithRecoveryCode(ctx context.Context,
 	if err := insertSessionTx(ctx, tx, user.ID, input.SessionTokenHash, input.SessionExpiresAt, input.SessionLabel, input.AuthenticatedAt); err != nil {
 		return User{}, err
 	}
-	user, err = userByIDTx(ctx, tx, user.ID)
+	user, err = s.userByIDTx(ctx, tx, user.ID)
 	if err != nil {
 		return User{}, err
 	}
 	return user, tx.Commit()
 }
 
-func consumePendingSignInTx(ctx context.Context, tx *sql.Tx, input TokenSessionRotation) (User, error) {
+func (s *PostgresStore) consumePendingSignInTx(ctx context.Context, tx *sql.Tx, input TokenSessionRotation) (User, error) {
 	accountID, err := lockAccountForToken(ctx, tx, input.TokenHash, TokenSecondStep, input.AuthenticatedAt)
 	if err != nil {
 		return User{}, err
 	}
-	user, err := userByIDTx(ctx, tx, accountID)
+	user, err := s.userByIDTx(ctx, tx, accountID)
 	if err != nil {
 		return User{}, err
 	}

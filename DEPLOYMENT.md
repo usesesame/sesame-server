@@ -86,7 +86,10 @@ These values matter most. The comments in the example explain them as well.
   every queued email. If it changes, all of that becomes unreadable.
   Administrators then get the same message a wrong password gets, customers
   with two-step sign-in need a passkey or their recovery code, old tickets and
-  notices cannot be opened, and queued email can never be delivered. The API refuses to start when SMTP
+  notices cannot be opened, and queued email can never be delivered. With
+  `SESAME_ENCRYPT_ADDRESSES` on, the API doesn't start with another key, and
+  without the old key nobody who signs in with an email address can be found.
+  The API refuses to start when SMTP
   is configured without this key. Back it up somewhere that survives this
   disk.
 - `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
@@ -256,6 +259,27 @@ These settings are optional or have a default:
   therefore uses host-only cookies and the key id `capability-v1`. Add a
   variable to the `api` service in `compose.prod.yaml` if you need another
   value.
+
+### Encrypt email addresses
+
+`SESAME_ENCRYPT_ADDRESSES` is empty at first, and email addresses in the
+database stay readable. Set it to `on` and recreate the API to encrypt them. The
+API changes every row in one transaction before it answers requests, so it
+starts a little later that one time. Do this only when:
+
+1. A release with migration 0093 runs well and you don't expect to go back.
+2. `SESAME_ADMIN_ENCRYPTION_KEY` is backed up away from this host.
+3. You have a fresh database backup.
+
+To go back, set it to `off` and recreate the API. That makes every address
+readable again. Do this before you start a release from before migration 0093,
+because that release can't find anyone by an encrypted address. Don't empty the
+setting while addresses are encrypted, because the API then refuses to start.
+
+The same address always gives the same encrypted text, so someone who reads the
+database still sees which rows belong to one address. Usernames and
+administrators' addresses stay readable. Backups made before the change still
+hold readable addresses.
 
 ### Sign in with Sesame and Sesame Mail
 
@@ -669,6 +693,9 @@ If a stage fails, the failure is contained and recorded:
   and notices, and a release with migration 0092 reads them again. Older rows
   are first encrypted one hour after the API starts, so an automatic rollback
   leaves them as they were.
+- A release before migration 0093 cannot find people by an encrypted email
+  address. Set `SESAME_ENCRYPT_ADDRESSES` to `off` and recreate the API before
+  you go back to one.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
@@ -776,7 +803,9 @@ it, so rehearse first.
 A lost database loses accounts. A lost `SESAME_ADMIN_ENCRYPTION_KEY` locks
 every administrator out while the database stays perfectly intact, which is
 the harder failure to recover from. Customers with two-step sign-in can then
-sign in only with a passkey or their recovery code. Back up `deploy/compose/.env.production`
+sign in only with a passkey or their recovery code. With
+`SESAME_ENCRYPT_ADDRESSES` on, a lost key also loses every customer's email
+address. Back up `deploy/compose/.env.production`
 separately, somewhere other than this host.
 
 ### Nightly backups and the off-site copy

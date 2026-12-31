@@ -89,7 +89,7 @@ func (s *Store) SetSendingLimit(ctx context.Context, actor Account, accountID, i
 	}
 	detail := map[string]any{"hour": change.Limit.Hour, "day": change.Limit.Day, "reason": change.Reason, "source": change.Source, "hasDetails": change.HasDetails, "statementEmailed": false}
 	return s.mutate(ctx, actor, "mail.limit.set", "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		current, err := lockRestriction(ctx, tx, MeasureMailPause, accountID)
+		current, err := s.lockRestriction(ctx, tx, MeasureMailPause, accountID)
 		if err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func (s *Store) ClearSendingLimit(ctx context.Context, actor Account, accountID,
 	}
 	detail := map[string]any{"statementEmailed": false}
 	return s.mutate(ctx, actor, "mail.limit.clear", "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		current, err := lockRestriction(ctx, tx, MeasureMailPause, accountID)
+		current, err := s.lockRestriction(ctx, tx, MeasureMailPause, accountID)
 		if err != nil {
 			return err
 		}
@@ -212,7 +212,7 @@ func (s *Store) PeopleHeldBack(ctx context.Context, actor Account, after HeldBac
 	for rows.Next() {
 		var person HeldBackPerson
 		var since time.Time
-		if err := rows.Scan(&person.AccountID, &person.Username, &person.Email, &person.Paused, &person.PausedReason, &person.PausedUntil, &person.LimitUntil, &since); err != nil {
+		if err := rows.Scan(&person.AccountID, &person.Username, s.text.ReadAddress(&person.Email), &person.Paused, &person.PausedReason, &person.PausedUntil, &person.LimitUntil, &since); err != nil {
 			return nil, "", err
 		}
 		people = append(people, person)

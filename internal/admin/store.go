@@ -109,6 +109,10 @@ func newID() (string, error) {
 	return token[:32], nil
 }
 
+func (s *Store) UseTextSealer(sealer *authkit.TextSealer) {
+	s.text = sealer
+}
+
 func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
 func (s *Store) BootstrapSuper(ctx context.Context, email string, expiresAt time.Time) (string, error) {
@@ -491,9 +495,9 @@ func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) 
 			(SELECT COUNT(*) FROM sesame_sessions session WHERE session.account_id = account.id AND session.expires_at > NOW()),
 			(SELECT COUNT(*) FROM sesame_desktop_connections device WHERE device.account_id = account.id AND device.expires_at > NOW())
 		FROM sesame_accounts account
-		WHERE LOWER(account.email) = LOWER($1) OR account.username = LOWER($1) OR account.id = $1
+		WHERE LOWER(account.email) = LOWER($2) OR account.username = LOWER($1) OR account.id = $1
 		ORDER BY account.created_at DESC LIMIT 2
-	`, term)
+	`, term, s.text.StoredAddress(normalizeEmail(term)))
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +505,7 @@ func (s *Store) Users(ctx context.Context, query string) ([]UserSummary, error) 
 	users := make([]UserSummary, 0)
 	for rows.Next() {
 		var user UserSummary
-		if err := rows.Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.CreatedAt, &user.SessionCount, &user.DeviceCount); err != nil {
+		if err := rows.Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.CreatedAt, &user.SessionCount, &user.DeviceCount); err != nil {
 			return nil, err
 		}
 		users = append(users, user)
@@ -515,7 +519,7 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 		SELECT id, COALESCE(username, ''), COALESCE(email, ''), email_verified_at IS NOT NULL, ready, beta_access, suspended_at,
 			COALESCE(suspended_reason, ''), CASE WHEN suspended_reason = $2 THEN suspended_until END, suspension_extensions, created_at
 		FROM sesame_accounts WHERE id = $1
-	`, id, ReasonWithheld).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.SuspendedUntil, &user.SuspensionExtensions, &user.CreatedAt)
+	`, id, ReasonWithheld).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.SuspendedAt, &user.SuspendedReason, &user.SuspendedUntil, &user.SuspensionExtensions, &user.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserDetail{}, ErrNotFound
 	}
@@ -635,7 +639,7 @@ func (s *Store) SetBeta(ctx context.Context, actor Account, accountID string, en
 func (s *Store) CreateBetaInvite(ctx context.Context, actor Account, email string, expiresAt time.Time, ipHash string) (string, error) {
 	var boundTo any
 	if normalized := normalizeEmail(email); normalized != "" {
-		boundTo = normalized
+		boundTo = s.text.StoredAddress(normalized)
 	}
 	token, tokenHash, err := NewToken()
 	if err != nil {
@@ -680,7 +684,7 @@ func (s *Store) SetSuspendedWithNotice(ctx context.Context, actor Account, accou
 		detail["statementEmailed"] = false
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		current, err := lockRestriction(ctx, tx, MeasureSuspension, accountID)
+		current, err := s.lockRestriction(ctx, tx, MeasureSuspension, accountID)
 		if err != nil {
 			return err
 		}

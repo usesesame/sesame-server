@@ -106,5 +106,21 @@ func OpenStoredRow(sealer *authkit.TextSealer, table string, row map[string]json
 			return err
 		}
 	}
+	for _, place := range addressColumns {
+		var stored string
+		if place.table != table || json.Unmarshal(row[place.column], &stored) != nil {
+			continue
+		}
+		address, err := sealer.OpenAddress(stored)
+		if errors.Is(err, authkit.ErrTextUnreadable) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if row[place.column], err = json.Marshal(address); err != nil {
+			return err
+		}
+	}
 	return nil
 }

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"usesesame.app/backend/internal/authkit"
 )
 
 const (
@@ -74,6 +76,7 @@ type Store struct {
 	prices  map[string]string
 	retired map[string]bool
 	live    bool
+	text    *authkit.TextSealer
 
 	discoveryMu       sync.Mutex
 	discoveryAfter    time.Time
@@ -103,6 +106,11 @@ func (s *Store) WithProductPrices(product string, priceIDs ...string) *Store {
 			s.prices[price] = product
 		}
 	}
+	return s
+}
+
+func (s *Store) WithTextSealer(sealer *authkit.TextSealer) *Store {
+	s.text = sealer
 	return s
 }
 

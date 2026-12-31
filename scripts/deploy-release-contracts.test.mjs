@@ -1260,6 +1260,13 @@ test('production and the candidate check take the desktop version bounds from th
   }
 })
 
+test('production and the candidate check take the address encryption setting from the env file', () => {
+  for (const file of ['compose.prod.yaml', 'compose.candidate-check.yaml']) {
+    assert.ok(stackFile('deploy', 'compose', file).includes('SESAME_ENCRYPT_ADDRESSES: ${SESAME_ENCRYPT_ADDRESSES:-}'), `${file} must pass SESAME_ENCRYPT_ADDRESSES`)
+  }
+  assert.match(stackFile('deploy', 'compose', '.env.production.example'), /^SESAME_ENCRYPT_ADDRESSES=$/m)
+})
+
 test('the development stack reads its cookie flags from the env file and production keeps them on', () => {
   const development = stackFile('deploy', 'compose', 'compose.yaml')
   assert.ok(development.includes('SESAME_SESSION_SECURE: ${SESAME_SESSION_SECURE:-false}'))

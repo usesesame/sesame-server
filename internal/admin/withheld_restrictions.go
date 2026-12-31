@@ -131,6 +131,15 @@ func lockRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID
 	return current, err
 }
 
+func (s *Store) lockRestriction(ctx context.Context, tx *sql.Tx, measure Measure, accountID string) (restriction, error) {
+	current, err := lockRestriction(ctx, tx, measure, accountID)
+	if err != nil {
+		return restriction{}, err
+	}
+	current.email, err = s.text.OpenAddress(current.email)
+	return current, err
+}
+
 func checkRestrictionChange(actor Account, current restriction, reason string, notice RestrictionNotice, now time.Time) error {
 	if (current.withheld() || reason == ReasonWithheld) && actor.Role != RoleSuper {
 		return ErrOwnerOnly
@@ -181,8 +190,8 @@ func tellPerson(ctx context.Context, tx *sql.Tx, accountID string, detail map[st
 	if storedOnly {
 		return nil
 	}
-	addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
-	detail["statementEmailed"] = len(addresses) > 0
+	emailed, err := accounts.HasNoticeAddress(ctx, tx, accountID)
+	detail["statementEmailed"] = emailed
 	return err
 }
 

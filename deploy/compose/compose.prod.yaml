@@ -88,6 +88,7 @@ services:
       SESAME_DESKTOP_UPDATE_BASE_URL: ${SESAME_DESKTOP_UPDATE_BASE_URL:-}
       SESAME_CAPABILITY_SIGNING_KEY: ${SESAME_CAPABILITY_SIGNING_KEY:?}
       SESAME_ADMIN_ENCRYPTION_KEY: ${SESAME_ADMIN_ENCRYPTION_KEY:?}
+      SESAME_ENCRYPT_ADDRESSES: ${SESAME_ENCRYPT_ADDRESSES:-}
       SESAME_ADMIN_IP_PEPPER: ${SESAME_ADMIN_IP_PEPPER:?}
       # Hashes the account id into the Sync vault owner key. Sync stays closed
       # until this holds at least 32 characters, and changing it later orphans

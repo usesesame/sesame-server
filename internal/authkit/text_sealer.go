@@ -1,6 +1,7 @@
 package authkit
 
 import (
+	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,7 +18,10 @@ const (
 var ErrTextUnreadable = errors.New("stored text cannot be read with the configured key")
 
 type TextSealer struct {
-	key []byte
+	key             []byte
+	addresses       cipher.AEAD
+	addressNonceKey []byte
+	sealsAddresses  bool
 }
 
 func NewTextSealer(deploymentKey []byte) (*TextSealer, error) {
@@ -28,7 +32,19 @@ func NewTextSealer(deploymentKey []byte) (*TextSealer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("text sealer: %w", err)
 	}
-	return &TextSealer{key: key}, nil
+	addressKey, err := hkdf.Key(sha256.New, deploymentKey, nil, addressKeyInfo, 32)
+	if err != nil {
+		return nil, fmt.Errorf("text sealer: %w", err)
+	}
+	addresses, err := newGCM(addressKey)
+	if err != nil {
+		return nil, fmt.Errorf("text sealer: %w", err)
+	}
+	nonceKey, err := hkdf.Key(sha256.New, deploymentKey, nil, addressNonceInfo, 32)
+	if err != nil {
+		return nil, fmt.Errorf("text sealer: %w", err)
+	}
+	return &TextSealer{key: key, addresses: addresses, addressNonceKey: nonceKey}, nil
 }
 
 func (s *TextSealer) Seal(column, owner, text string) (string, error) {

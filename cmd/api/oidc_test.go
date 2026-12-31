@@ -16,13 +16,13 @@ import (
 
 func TestOIDCProviderFromEnvironment(t *testing.T) {
 	empty := func(string) string { return "" }
-	provider, err := oidcProviderFromEnvironment(empty, nil, "https://account.example.invalid")
+	provider, err := oidcProviderFromEnvironment(empty, nil, "https://account.example.invalid", nil)
 	if err != nil || provider != nil {
 		t.Fatalf("unset env = (%v, %v), want (nil, nil)", provider, err)
 	}
 
 	partial := map[string]string{"SESAME_OIDC_ISSUER": "https://account.example.invalid"}
-	if _, err := oidcProviderFromEnvironment(func(k string) string { return partial[k] }, nil, "https://account.example.invalid"); err == nil {
+	if _, err := oidcProviderFromEnvironment(func(k string) string { return partial[k] }, nil, "https://account.example.invalid", nil); err == nil {
 		t.Fatal("partial OIDC env unexpectedly succeeded")
 	}
 
@@ -43,7 +43,7 @@ func TestOIDCProviderFromEnvironment(t *testing.T) {
 		"SESAME_OIDC_CRYPTO_KEY":     base64.RawURLEncoding.EncodeToString(cryptoBytes),
 		"SESAME_OIDC_CLIENTS_JSON":   `[{"id":"sesame-mail","redirectUris":["https://mail.example.invalid/callback"],"secretSha256Hex":"` + secretHex + `"}]`,
 	}
-	if _, err := oidcProviderFromEnvironment(func(k string) string { return valid[k] }, nil, "https://account.example.invalid"); err == nil {
+	if _, err := oidcProviderFromEnvironment(func(k string) string { return valid[k] }, nil, "https://account.example.invalid", nil); err == nil {
 		t.Fatal("valid env with nil db should fail")
 	}
 
@@ -53,7 +53,7 @@ func TestOIDCProviderFromEnvironment(t *testing.T) {
 	}
 	defer db.Close()
 
-	configured, err := oidcProviderFromEnvironment(func(k string) string { return valid[k] }, db, "https://account.example.invalid")
+	configured, err := oidcProviderFromEnvironment(func(k string) string { return valid[k] }, db, "https://account.example.invalid", nil)
 	if err != nil || configured == nil {
 		t.Fatalf("valid env with db = (%v, %v), want non-nil provider", configured, err)
 	}
@@ -66,7 +66,7 @@ func TestOIDCProviderFromEnvironment(t *testing.T) {
 		ipv6[k] = v
 	}
 	ipv6["SESAME_OIDC_ISSUER"] = "http://[::1]:8787"
-	ipv6Provider, err := oidcProviderFromEnvironment(func(k string) string { return ipv6[k] }, db, "http://[::1]:8787")
+	ipv6Provider, err := oidcProviderFromEnvironment(func(k string) string { return ipv6[k] }, db, "http://[::1]:8787", nil)
 	if err != nil || ipv6Provider == nil {
 		t.Fatalf("IPv6 loopback env = (%v, %v), want non-nil provider", ipv6Provider, err)
 	}

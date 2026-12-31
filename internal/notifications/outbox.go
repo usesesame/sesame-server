@@ -125,7 +125,7 @@ func enqueueOutboxMessage(ctx context.Context, db outboxInserter, sealer *Action
 		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, support_message_id, status, next_attempt_at)
 		VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'pending', now())
 		RETURNING id`,
-		message.Kind, message.To, sealed, message.ExpiresAt.UTC(), message.SupportMessageID,
+		message.Kind, sealer.text.StoredAddress(message.To), sealed, message.ExpiresAt.UTC(), message.SupportMessageID,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("enqueue email outbox message: %w", err)
@@ -193,7 +193,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	var items []OutboxItem
 	for rows.Next() {
 		var item OutboxItem
-		if err := rows.Scan(&item.ID, &item.Kind, &item.To, &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt, &item.LeaseUntil); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, o.sealer.text.ReadAddress(&item.To), &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt, &item.LeaseUntil); err != nil {
 			return nil, fmt.Errorf("scan email outbox row: %w", err)
 		}
 		items = append(items, item)

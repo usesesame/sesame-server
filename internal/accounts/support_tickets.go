@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/support"
@@ -91,7 +92,7 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id, priority)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open',
 			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()), $11)
-	`, id, owner, input.Email, subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority); err != nil {
+	`, id, owner, s.text.StoredAddress(input.Email), subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority); err != nil {
 		return "", err
 	}
 	if err := s.addUserMessage(ctx, tx, messageID, id, input.Message); err != nil {
@@ -463,8 +464,8 @@ func (s *PostgresStore) AttachSupportTicket(ctx context.Context, accountID, tick
 	var ticketEmail string
 	var owner sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT LOWER(email), account_id FROM sesame_support_requests WHERE id = $1 FOR UPDATE
-	`, ticketID).Scan(&ticketEmail, &owner)
+		SELECT email, account_id FROM sesame_support_requests WHERE id = $1 FOR UPDATE
+	`, ticketID).Scan(s.text.ReadAddress(&ticketEmail), &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SupportTicketDetail{}, ErrNotFound
 	}
@@ -477,8 +478,8 @@ func (s *PostgresStore) AttachSupportTicket(ctx context.Context, accountID, tick
 	var accountEmail string
 	var verified bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT COALESCE(LOWER(email), ''), email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1
-	`, accountID).Scan(&accountEmail, &verified)
+		SELECT COALESCE(email, ''), email_verified_at IS NOT NULL FROM sesame_accounts WHERE id = $1
+	`, accountID).Scan(s.text.ReadAddress(&accountEmail), &verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SupportTicketDetail{}, ErrNotFound
 	}
@@ -488,7 +489,7 @@ func (s *PostgresStore) AttachSupportTicket(ctx context.Context, accountID, tick
 	if !verified {
 		return SupportTicketDetail{}, ErrEmailUnverified
 	}
-	if ticketEmail != accountEmail {
+	if !strings.EqualFold(ticketEmail, accountEmail) {
 		return SupportTicketDetail{}, ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sesame_support_requests SET account_id = $2 WHERE id = $1`, ticketID, accountID); err != nil {

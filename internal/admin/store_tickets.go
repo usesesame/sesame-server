@@ -54,12 +54,12 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	}
 	defer tx.Rollback()
 	if filter.Query != "" {
-		matches, err := s.ticketsWithSubject(ctx, tx, filter.Query, strings.Join(conditions, " AND "), args)
+		matches, err := s.ticketsWithWords(ctx, tx, filter.Query, strings.Join(conditions, " AND "), args)
 		if err != nil {
 			return nil, 0, err
 		}
 		args = append(args, "%"+filter.Query+"%", matches)
-		conditions = append(conditions, fmt.Sprintf("(t.email ILIKE $%d OR t.id = ANY($%d) OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args)-1, len(args), len(args)-1))
+		conditions = append(conditions, fmt.Sprintf("(t.id = ANY($%d) OR EXISTS (SELECT 1 FROM sesame_accounts a WHERE a.id = t.account_id AND a.username ILIKE $%d))", len(args), len(args)-1))
 	}
 	where := strings.Join(conditions, " AND ")
 	var total int
@@ -88,7 +88,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		var now time.Time
 		var assigned sql.NullString
 		var firstResponse, closedAt sql.NullTime
-		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
+		if err := rows.Scan(&t.ID, s.text.ReadAddress(&t.Email), &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
 		if t.Subject, err = s.text.Open(accounts.TicketSubjectText, t.ID, t.Subject); err != nil {
@@ -115,22 +115,26 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	return tickets, total, rows.Err()
 }
 
-func (s *Store) ticketsWithSubject(ctx context.Context, tx *sql.Tx, words, where string, args []any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT t.id, t.subject FROM sesame_support_requests t WHERE "+where, args...)
+func containsFold(text, words string) bool {
+	return strings.Contains(strings.ToLower(text), strings.ToLower(words))
+}
+
+func (s *Store) ticketsWithWords(ctx context.Context, tx *sql.Tx, words, where string, args []any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT t.id, t.email, t.subject FROM sesame_support_requests t WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	matches := []string{}
 	for rows.Next() {
-		var id, subject string
-		if err := rows.Scan(&id, &subject); err != nil {
+		var id, email, subject string
+		if err := rows.Scan(&id, s.text.ReadAddress(&email), &subject); err != nil {
 			return nil, err
 		}
 		if subject, err = s.text.Open(accounts.TicketSubjectText, id, subject); err != nil {
 			return nil, err
 		}
-		if strings.Contains(strings.ToLower(subject), strings.ToLower(words)) {
+		if containsFold(email, words) || containsFold(subject, words) {
 			matches = append(matches, id)
 		}
 	}
@@ -162,7 +166,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
 		LEFT JOIN sesame_accounts account ON account.id = request.account_id
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &abuseReleasedAt, &d.AccountUsername)
+	`, ticketID).Scan(&d.ID, s.text.ReadAddress(&d.Email), &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &abuseReleasedAt, &d.AccountUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}
@@ -302,7 +306,7 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 	}, func(tx *sql.Tx) error {
 		var status, requesterEmail string
 		var accountID sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT status, email, account_id FROM sesame_support_requests WHERE id = $1 FOR UPDATE`, ticketID).Scan(&status, &requesterEmail, &accountID); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT status, email, account_id FROM sesame_support_requests WHERE id = $1 FOR UPDATE`, ticketID).Scan(&status, s.text.ReadAddress(&requesterEmail), &accountID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -323,7 +327,7 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 			return err
 		}
 		if email != nil && len(email.AccessTokenHash) > 0 && !accountID.Valid {
-			if err := support.IssueAccessLink(ctx, tx, ticketID, requesterEmail, email.AccessTokenHash, email.ExpiresAt, time.Now().UTC()); err != nil {
+			if err := support.IssueAccessLink(ctx, tx, ticketID, s.text.StoredAddress(requesterEmail), email.AccessTokenHash, email.ExpiresAt, time.Now().UTC()); err != nil {
 				return err
 			}
 		}

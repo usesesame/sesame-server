@@ -43,7 +43,7 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 		detail["statementEmailed"] = false
 	}
 	return s.mutate(ctx, actor, action, "account", accountID, ipHash, detail, func(tx *sql.Tx) error {
-		current, err := lockRestriction(ctx, tx, MeasureMailPause, accountID)
+		current, err := s.lockRestriction(ctx, tx, MeasureMailPause, accountID)
 		if err != nil {
 			return err
 		}
@@ -79,7 +79,7 @@ func (s *Store) SetMailOutboundPausedWithNotice(ctx context.Context, actor Accou
 func (s *Store) WarnUser(ctx context.Context, actor Account, accountID, reason, ipHash string, send func(tx *sql.Tx, email string) error) error {
 	return s.mutate(ctx, actor, "user.warn", "account", accountID, ipHash, map[string]any{"reason": reason}, func(tx *sql.Tx) error {
 		var email string
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(email, '') FROM sesame_accounts WHERE id = $1`, accountID).Scan(&email)
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(email, '') FROM sesame_accounts WHERE id = $1`, accountID).Scan(s.text.ReadAddress(&email))
 		if err == sql.ErrNoRows {
 			return ErrNotFound
 		}
@@ -108,7 +108,7 @@ func (s *Store) RecordAbuseDecision(ctx context.Context, actor Account, ticketID
 			FROM sesame_support_requests
 			WHERE id = $1
 			FOR UPDATE
-		`, ticketID).Scan(&category, &status, &requesterEmail, &existingOutcome); err != nil {
+		`, ticketID).Scan(&category, &status, s.text.ReadAddress(&requesterEmail), &existingOutcome); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}

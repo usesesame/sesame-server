@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/oidcprovider"
 )
 
@@ -22,7 +23,7 @@ type envOIDCClient struct {
 	AllowedScopes          []string `json:"allowedScopes,omitempty"`
 }
 
-func oidcProviderFromEnvironment(getenv func(string) string, db *sql.DB, webOrigin string) (*oidcprovider.Provider, error) {
+func oidcProviderFromEnvironment(getenv func(string) string, db *sql.DB, webOrigin string, storedText *authkit.TextSealer) (*oidcprovider.Provider, error) {
 	issuer := strings.TrimSpace(getenv("SESAME_OIDC_ISSUER"))
 	signingKeyRaw := strings.TrimSpace(getenv("SESAME_OIDC_SIGNING_KEY"))
 	signingKeyID := strings.TrimSpace(getenv("SESAME_OIDC_SIGNING_KEY_ID"))
@@ -82,7 +83,7 @@ func oidcProviderFromEnvironment(getenv func(string) string, db *sql.DB, webOrig
 		CryptoKey:             cryptoKey,
 		AllowInsecureLoopback: allowLoopback,
 		Clients:               clients,
-		Backend:               oidcprovider.NewPostgresBackend(db),
+		Backend:               oidcprovider.NewPostgresBackend(db).WithTextSealer(storedText),
 	})
 }
 

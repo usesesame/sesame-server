@@ -114,8 +114,7 @@ func WithheldRestrictionNews(sender EmailSender, webBaseURL string) adminstore.R
 			if err := transactional.SendAccountEmailTx(ctx, tx, message); err != nil {
 				return false, err
 			}
-			addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
-			return len(addresses) > 0, err
+			return accounts.HasNoticeAddress(ctx, tx, accountID)
 		}
 		return false, storedNotices{}.SendAccountEmailTx(ctx, tx, message)
 	}

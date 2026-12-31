@@ -195,20 +195,21 @@ func main() {
 	} else {
 		slog.Warn("Sesame admin API is disabled", "reason", "SESAME_ADMIN_ENCRYPTION_KEY is not configured")
 	}
-	emailSender, outbox, worker, err := buildEmailSender(ctx, store.DB(), adminKey)
+	storedText, err := openStoredText(ctx, store, adminKey, os.Getenv("SESAME_ENCRYPT_ADDRESSES"), backgroundJobsOn)
+	if err != nil {
+		slog.Error("Sesame API stored text configuration is invalid", "error", err)
+		os.Exit(1)
+	}
+	if adminService != nil {
+		adminService.UseTextSealer(storedText)
+	}
+	emailSender, outbox, worker, err := buildEmailSender(ctx, store.DB(), adminKey, storedText)
 	if err != nil {
 		slog.Error("Sesame API email configuration is invalid", "error", err)
 		os.Exit(1)
 	}
 	var twoStep *accounts.TwoStepSealer
-	var storedText *authkit.TextSealer
 	if adminKey != nil {
-		storedText, err = authkit.NewTextSealer(adminKey)
-		if err != nil {
-			slog.Error("Sesame API stored text configuration is invalid", "error", err)
-			os.Exit(1)
-		}
-		store.UseTextSealer(storedText)
 		twoStep, err = accounts.NewTwoStepSealer(adminKey)
 		if err != nil {
 			slog.Error("Sesame API two-step sign-in configuration is invalid", "error", err)
@@ -289,9 +290,9 @@ func main() {
 		entitlingPrices = stripeClient.Prices()
 		retiredPrices = stripeClient.RetiredPrices()
 	}
-	billingStore := billing.NewStore(store.DB(), entitlingPrices...).WithRetiredPrices(retiredPrices...).WithLiveMode(stripeClient != nil && stripeClient.Live())
+	billingStore := billing.NewStore(store.DB(), entitlingPrices...).WithRetiredPrices(retiredPrices...).WithLiveMode(stripeClient != nil && stripeClient.Live()).WithTextSealer(storedText)
 	config.Billing = billingStore
-	oidcProvider, oidcErr := oidcProviderFromEnvironment(os.Getenv, store.DB(), webOrigin)
+	oidcProvider, oidcErr := oidcProviderFromEnvironment(os.Getenv, store.DB(), webOrigin, storedText)
 	if oidcErr != nil {
 		slog.Error("Sesame API OIDC configuration is invalid", "error", oidcErr)
 		os.Exit(1)
@@ -550,7 +551,7 @@ func supportNotifyAddress(value string) (string, error) {
 	return value, nil
 }
 
-func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte) (httpapi.EmailSender, notifications.Outbox, *notifications.Worker, error) {
+func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte, storedText *authkit.TextSealer) (httpapi.EmailSender, notifications.Outbox, *notifications.Worker, error) {
 	address := strings.TrimSpace(os.Getenv("SESAME_SMTP_ADDR"))
 	if address == "" {
 		return nil, nil, nil, nil
@@ -562,6 +563,7 @@ func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte) (ht
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	sealer.UseTextSealer(storedText)
 	from := strings.TrimSpace(os.Getenv("SESAME_SMTP_FROM"))
 	localCapture := envBool("SESAME_SMTP_ALLOW_INSECURE_LOCAL", false)
 	if localCapture && env("SESAME_ENV", "") != "development" {

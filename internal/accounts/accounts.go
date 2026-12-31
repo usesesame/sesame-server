@@ -253,7 +253,7 @@ func (s *PostgresStore) Register(ctx context.Context, email, passwordHash string
 		return User{}, err
 	}
 	user := User{ID: accountID, Email: email}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $2, $3)`, user.ID, user.Email, passwordHash); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $2, $3)`, user.ID, s.text.StoredAddress(user.Email), passwordHash); err != nil {
 		if isUniqueViolation(err) {
 			return User{}, ErrEmailTaken
 		}
@@ -279,7 +279,7 @@ func (s *PostgresStore) FindByEmail(ctx context.Context, email string) (User, st
 	if email == "" {
 		return User{}, "", ErrNotFound
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), password_hash, email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE email = $1 AND username IS NULL`, email).Scan(&user.ID, &user.Username, &user.Email, &passwordHash, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
+	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), password_hash, email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE email = $1 AND username IS NULL`, s.text.StoredAddress(email)).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &passwordHash, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
@@ -289,7 +289,7 @@ func (s *PostgresStore) FindByEmail(ctx context.Context, email string) (User, st
 func (s *PostgresStore) FindByID(ctx context.Context, accountID string) (User, string, error) {
 	var user User
 	var passwordHash string
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), password_hash, email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&user.ID, &user.Username, &user.Email, &passwordHash, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
+	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(username, ''), COALESCE(email, ''), password_hash, email_verified_at IS NOT NULL, ready, beta_access, suspended_at IS NOT NULL, security_generation FROM sesame_accounts WHERE id = $1`, accountID).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &passwordHash, &user.EmailVerified, &user.Ready, &user.BetaAccess, &user.Suspended, &user.SecurityGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
@@ -381,7 +381,7 @@ func (s *PostgresStore) UserBySession(ctx context.Context, tokenHash []byte) (Us
 		FROM sesame_sessions AS session
 		JOIN sesame_accounts AS account ON account.id = session.account_id
 		WHERE session.token_hash = $1 AND session.expires_at > NOW() AND account.suspended_at IS NULL
-	`, tokenHash).Scan(&user.ID, &user.Username, &user.Email, &user.EmailVerified, &user.Ready, &user.BetaAccess)
+	`, tokenHash).Scan(&user.ID, &user.Username, s.text.ReadAddress(&user.Email), &user.EmailVerified, &user.Ready, &user.BetaAccess)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

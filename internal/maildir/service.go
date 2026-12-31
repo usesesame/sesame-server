@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/names"
 	"usesesame.app/backend/internal/oidcprovider"
 	"usesesame.app/backend/internal/pgpcheck"
@@ -31,6 +32,7 @@ type Service struct {
 	cfg            Config
 	allowedDomains map[string]struct{}
 	pauseNotifier  PauseNotifier
+	text           *authkit.TextSealer
 }
 
 type AutomatedPause struct {
@@ -44,6 +46,10 @@ type PauseNotifier func(ctx context.Context, tx *sql.Tx, pause AutomatedPause) e
 
 func (s *Service) SetPauseNotifier(notifier PauseNotifier) {
 	s.pauseNotifier = notifier
+}
+
+func (s *Service) UseTextSealer(sealer *authkit.TextSealer) {
+	s.text = sealer
 }
 
 type accountState struct {
