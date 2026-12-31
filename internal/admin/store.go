@@ -536,7 +536,7 @@ func (s *Store) User(ctx context.Context, id string) (UserDetail, error) {
 		return UserDetail{}, err
 	}
 	user.Sessions = []Session{}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, label, created_at, last_seen_at, expires_at FROM sesame_sessions WHERE account_id = $1 AND expires_at > NOW() ORDER BY last_seen_at DESC`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, label, created_at, last_seen_at, expires_at FROM sesame_sessions WHERE account_id = $1 AND expires_at > NOW() ORDER BY last_seen_at DESC, created_at DESC`, id)
 	if err != nil {
 		return UserDetail{}, err
 	}

@@ -263,7 +263,7 @@ func (s *PostgresStore) SessionForToken(ctx context.Context, tokenHash []byte) (
 	var session SessionInfo
 	err := s.db.QueryRowContext(ctx, `
 		UPDATE sesame_sessions AS session
-		SET last_seen_at = NOW()
+		SET last_seen_at = date_trunc('day', NOW(), 'UTC')
 		FROM sesame_accounts AS account
 		WHERE session.token_hash = $1 AND session.expires_at > NOW() AND account.id = session.account_id
 			AND account.suspended_at IS NULL
@@ -278,7 +278,7 @@ func (s *PostgresStore) SessionForToken(ctx context.Context, tokenHash []byte) (
 }
 
 func (s *PostgresStore) MarkSessionAuthenticated(ctx context.Context, tokenHash []byte, authenticatedAt time.Time) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE sesame_sessions SET authenticated_at = $2, last_seen_at = $2 WHERE token_hash = $1 AND expires_at > $2`, tokenHash, authenticatedAt)
+	result, err := s.db.ExecContext(ctx, `UPDATE sesame_sessions SET authenticated_at = $2, last_seen_at = date_trunc('day', $2::timestamptz, 'UTC') WHERE token_hash = $1 AND expires_at > $2`, tokenHash, authenticatedAt)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (s *PostgresStore) MarkSessionAuthenticated(ctx context.Context, tokenHash 
 
 func (s *PostgresStore) ConfirmSession(ctx context.Context, tokenHash []byte, confirmedAt time.Time) error {
 	result, err := s.db.ExecContext(ctx, `
-		UPDATE sesame_sessions SET authenticated_at = $2, last_seen_at = $2, confirmed_at = $2
+		UPDATE sesame_sessions SET authenticated_at = $2, last_seen_at = date_trunc('day', $2::timestamptz, 'UTC'), confirmed_at = $2
 		WHERE token_hash = $1 AND expires_at > $2
 	`, tokenHash, confirmedAt)
 	if err != nil {
@@ -315,7 +315,7 @@ func (s *PostgresStore) SessionsForAccount(ctx context.Context, accountID string
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, label, created_at, last_seen_at, authenticated_at, expires_at
 		FROM sesame_sessions WHERE account_id = $1 AND expires_at > NOW()
-		ORDER BY last_seen_at DESC
+		ORDER BY last_seen_at DESC, created_at DESC
 	`, accountID)
 	if err != nil {
 		return nil, err
@@ -933,7 +933,7 @@ func insertSessionTx(ctx context.Context, tx *sql.Tx, accountID string, tokenHas
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $6)
+		VALUES ($1, $2, $3, $4, $5, $6, date_trunc('day', $6::timestamptz, 'UTC'))
 	`, id, tokenHash, accountID, expiresAt, sessionLabel(label), authenticatedAt)
 	return err
 }

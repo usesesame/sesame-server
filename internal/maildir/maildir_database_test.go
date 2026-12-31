@@ -1676,6 +1676,10 @@ func TestUsernameAccountsUseMailWithNoEmail(t *testing.T) {
 	if _, err := svc.VerifyAppPassword(ctx, mb.PrimaryAddress, ap.Secret); err != nil {
 		t.Fatalf("verify app password: %v", err)
 	}
+	var usedOnlyADay bool
+	if err := store.DB().QueryRowContext(ctx, `SELECT last_used_at = date_trunc('day', last_used_at, 'UTC') FROM sesame_mail_app_passwords WHERE id = $1`, ap.ID).Scan(&usedOnlyADay); err != nil || !usedOnlyADay {
+		t.Fatalf("the last use of an app password is stored as a day: %v, %v", usedOnlyADay, err)
+	}
 
 	if resp, err := burstHook(svc, mb, 1); err != nil || resp.Action != "reject" || resp.Response == nil || !strings.Contains(resp.Response.Message, "Verify your email") {
 		t.Fatalf("unverified Plus submission = %+v err=%v, want verification required", resp, err)

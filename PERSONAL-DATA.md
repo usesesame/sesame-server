@@ -9,12 +9,12 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
 | `sesame_accounts` | Username, the sign-in email or the optional recovery email, password hash, sign-up and verification times, the accepted terms and privacy versions, beta access, and a suspension time with a reason code and, when the reason is withheld, its end and how often it was extended. Migration 0063 cleared the typed reasons of older suspensions | While the account exists | Yes |
-| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, and sign-in times, also counted without names in the project numbers | 30 days | Yes |
+| `sesame_sessions` | A browser and system label such as "Firefox on Linux", made from the user agent, sign-in times and the day it was last used, also counted without names in the project numbers | 30 days | Yes |
 | `sesame_account_tokens` | Hashed one-time tokens, including one for a sign-in that still waits for its second step, and for an email change the new address | Until used or expired | Yes |
 | `sesame_account_two_step` | Whether the account signs in with two steps or only with a passkey, the encrypted secret shared with the person's authenticator app, which code was used last, how many wrong codes were tried and when, and when it was turned on | Until the person turns it off, or 30 minutes for a setup that was not finished | Yes |
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
-| `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 180 days | Yes |
+| `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 90 days | Yes |
 | `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to or stored in the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to. The subject and text are encrypted with a key kept outside the database | 180 days, and a statement of reasons stays while the account is suspended | Yes |
 | `sesame_owed_end_notices` | That an account still has to be told that a suspension or mail pause with a withheld reason ended, which of the two it was and since when | Until the notice is sent, usually within two minutes | Yes |
 | `sesame_owed_start_notices` | That an account still has to be told about a suspension or mail pause that migration 0085 gave an end, which of the two it is, when it started and since when the notice is owed | Until the notice is sent, or the restriction has been lifted or changed, usually within a minute of background jobs running | Yes |
@@ -32,7 +32,7 @@ The hourly maintenance pass in `cmd/api/main.go` runs the clean-up, and `PurgeEx
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_desktop_connections` | Device name, app version, platform, architecture, update channel and last seen time | 90 days without use | Yes |
+| `sesame_desktop_connections` | Device name, app version, platform, architecture, update channel and the day it was last seen | 90 days without use | Yes |
 | `sesame_desktop_link_codes` | Hashed linking codes | 1 day | Yes |
 | `sesame_download_tickets` | Hashed download tickets with a platform and release | Until used or expired | Yes |
 | `sesame_desktop_update_tickets` | Hashed update tickets with a device id and release | Until they expire | Yes |
@@ -63,7 +63,7 @@ The server stores only mail directory metadata, verified OpenPGP public keys, ab
 | `sesame_mail_mailboxes` | Primary Sesame Mail address, pairwise mail subject id, mail shard, verified OpenPGP public key fingerprint, armor, binary bytes and expiry, storage quota and usage, and outbound pause state with its end and number of extensions when the reason is withheld, and a temporary sending limit with its start and end | While the mailbox exists | Yes |
 | `sesame_mail_aliases` | Email aliases, domains, Web Key Directory hashes and active flags | While the mailbox exists | Yes |
 | `sesame_mail_custom_domains` | Claimed custom domains, DNS verification tokens, DKIM selector and public key, verification status and pending expiry | Pending claims for 7 days; verified domains while configured | Yes |
-| `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation and last-use times | Until revoked or the account is deleted | Yes |
+| `sesame_mail_app_passwords` | Per-device IMAP and SMTP app password labels, Argon2id hashes, security generation and revocation time and the day it was last used | Until revoked or the account is deleted | Yes |
 | `sesame_mail_preferences` | Whether remote images load and whether summary cards show, with a version number and update time | While the mailbox exists | Yes |
 | `sesame_mail_key_pins` | The saved recipient key list, encrypted and signed in the browser with the person's own OpenPGP key so the server cannot read it, with a version number and update time | While the mailbox exists | Yes |
 | `sesame_mail_key_backups` | The person's OpenPGP private key, locked in the browser with their Mail passphrase before it is sent, with the key's fingerprint, a version number and update time. The passphrase is never sent, so the server cannot open it | Until the person removes it or publishes a different key. The version number and update time stay while the mailbox exists | Yes |

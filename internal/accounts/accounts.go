@@ -264,7 +264,7 @@ func (s *PostgresStore) Register(ctx context.Context, email, passwordHash string
 		return User{}, err
 	}
 	now := time.Now().UTC()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at) VALUES ($1, $2, $3, $4, 'Browser', $5, $5)`, sessionID, tokenHash, user.ID, expiresAt, now); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at) VALUES ($1, $2, $3, $4, 'Browser', $5, date_trunc('day', $5::timestamptz, 'UTC'))`, sessionID, tokenHash, user.ID, expiresAt, now); err != nil {
 		return User{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -304,7 +304,7 @@ func (s *PostgresStore) CreateSession(ctx context.Context, accountID string, exp
 	now := time.Now().UTC()
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO sesame_sessions (id, token_hash, account_id, expires_at, label, authenticated_at, last_seen_at)
-		SELECT $1, $2, id, $4, $7, $5, $5 FROM sesame_accounts
+		SELECT $1, $2, id, $4, $7, $5, date_trunc('day', $5::timestamptz, 'UTC') FROM sesame_accounts
 		WHERE id = $3 AND security_generation = $6 AND suspended_at IS NULL
 		FOR SHARE
 	`, sessionID, tokenHash, accountID, expiresAt, now, expectedGeneration, sessionLabel(label))
@@ -509,11 +509,11 @@ func (s *PostgresStore) RedeemDesktopLink(ctx context.Context, codeHash []byte, 
 		return DesktopConnection{}, err
 	}
 	now := time.Now().UTC()
-	connection := DesktopConnection{AccountID: accountID, DeviceID: deviceID, DeviceName: deviceName, ConnectedAt: now, LastSeenAt: now, ExpiresAt: expiresAt.UTC(), ProtocolVersion: 1}
+	connection := DesktopConnection{AccountID: accountID, DeviceID: deviceID, DeviceName: deviceName, ConnectedAt: now, LastSeenAt: now.Truncate(24 * time.Hour), ExpiresAt: expiresAt.UTC(), ProtocolVersion: 1}
 	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_desktop_connections (token_hash, account_id, device_id, device_name, expires_at, last_seen_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
-	`, tokenHash, accountID, connection.DeviceID, connection.DeviceName, expiresAt, now); err != nil {
+	`, tokenHash, accountID, connection.DeviceID, connection.DeviceName, expiresAt, connection.LastSeenAt); err != nil {
 		return DesktopConnection{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE sesame_desktop_link_codes SET connected_device_id = $2 WHERE id = $1`, linkID, connection.DeviceID); err != nil {
@@ -607,8 +607,8 @@ func (s *PostgresStore) HeartbeatDesktopConnection(ctx context.Context, tokenHas
 		UPDATE sesame_desktop_connections AS connection
 		SET app_version = $2, platform = $3, architecture = $4, update_channel = $5,
 			protocol_version = $6, browser_helper_capable = $7,
-			browser_helper_last_observed_at = CASE WHEN $8 THEN NOW() ELSE connection.browser_helper_last_observed_at END,
-			last_seen_at = NOW(),
+			browser_helper_last_observed_at = CASE WHEN $8 THEN date_trunc('day', NOW(), 'UTC') ELSE connection.browser_helper_last_observed_at END,
+			last_seen_at = date_trunc('day', NOW(), 'UTC'),
 			expires_at = CASE
 				WHEN connection.expires_at < NOW() + make_interval(secs => $10) AND EXISTS (
 					SELECT 1 FROM sesame_accounts AS owner WHERE owner.id = connection.account_id AND owner.suspended_at IS NULL
@@ -665,7 +665,7 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		DELETE FROM sesame_download_tickets WHERE expires_at <= NOW() OR redeemed_at IS NOT NULL;
 		DELETE FROM sesame_desktop_update_tickets WHERE expires_at <= NOW();
 		DELETE FROM sesame_beta_invites WHERE expires_at <= NOW() OR revoked_at IS NOT NULL;
-		DELETE FROM sesame_account_events WHERE expires_at <= NOW();
+		DELETE FROM sesame_account_events WHERE expires_at <= NOW() OR created_at <= NOW() - INTERVAL '90 days';
 		DELETE FROM sesame_account_notices AS notice
 		WHERE notice.created_at <= NOW() - INTERVAL '180 days'
 		  AND NOT (notice.kind = 'statement-of-reasons' AND EXISTS (
@@ -689,6 +689,9 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.PurgeExpiredDiagnosticsReports(ctx, time.Now()); err != nil {
+		return err
+	}
+	if err := keepOnlyTheDayOfLastUse(ctx, s.db); err != nil {
 		return err
 	}
 	return purgeSupportHistory(ctx, s.db)
