@@ -103,3 +103,65 @@ func TestTheLastUseOfABrowserOrDesktopIsStoredAsADay(t *testing.T) {
 	requireDay("a desktop checking in", desktopDay, desktop)
 	requireDay("a browser helper checking in", `SELECT browser_helper_last_observed_at = date_trunc('day', NOW(), 'UTC') FROM sesame_desktop_connections WHERE token_hash = $1`, desktop)
 }
+
+func TestCleanupKeepsOnlyTheDayOfEarlierLastUses(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	const accountID = "acct-earlier-use"
+	seedSecurityAccount(t, db, accountID, true)
+	expires := time.Now().Add(time.Hour)
+	session, desktop := bytes.Repeat([]byte{0x75}, 32), bytes.Repeat([]byte{0x76}, 32)
+	if err := store.CreateSession(ctx, accountID, securityGenerationOf(t, db, accountID), session, expires, "Firefox on Linux"); err != nil {
+		t.Fatal(err)
+	}
+	code := issueDesktopLinkCode(t, store, db, accountID, 0x77)
+	if _, err := store.RedeemDesktopLink(ctx, code, "Fictional desktop", desktop, expires); err != nil {
+		t.Fatal(err)
+	}
+	used := time.Date(2026, 11, 3, 21, 14, 9, 0, time.UTC)
+	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	for _, change := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE sesame_sessions SET last_seen_at = $2, authenticated_at = $2 WHERE token_hash = $1`, []any{session, used}},
+		{`UPDATE sesame_desktop_connections SET last_seen_at = $2, browser_helper_last_observed_at = $2 WHERE token_hash = $1`, []any{desktop, used}},
+		{`INSERT INTO sesame_mail_app_passwords (id, account_id, label, secret_hash, security_generation, last_used_at)
+		  VALUES ('fictional-used-password', $1, 'Phone', 'fictional-secret-hash', 0, $2), ('fictional-unused-password', $1, 'Tablet', 'fictional-secret-hash', 0, NULL)`, []any{accountID, used}},
+	} {
+		if _, err := db.ExecContext(ctx, change.query, change.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.PurgeExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, check := range []struct {
+		name, query string
+		arg         any
+		want        time.Time
+	}{
+		{"a browser", `SELECT last_seen_at FROM sesame_sessions WHERE token_hash = $1`, session, day},
+		{"a sign-in", `SELECT authenticated_at FROM sesame_sessions WHERE token_hash = $1`, session, used},
+		{"a desktop", `SELECT last_seen_at FROM sesame_desktop_connections WHERE token_hash = $1`, desktop, day},
+		{"a browser helper", `SELECT browser_helper_last_observed_at FROM sesame_desktop_connections WHERE token_hash = $1`, desktop, day},
+		{"an app password", `SELECT last_used_at FROM sesame_mail_app_passwords WHERE id = $1`, "fictional-used-password", day},
+	} {
+		var stored time.Time
+		if err := db.QueryRowContext(ctx, check.query, check.arg).Scan(&stored); err != nil {
+			t.Fatalf("%s: %v", check.name, err)
+		}
+		if !stored.Equal(check.want) {
+			t.Errorf("%s keeps %v, want %v", check.name, stored.UTC(), check.want)
+		}
+	}
+	var unused bool
+	if err := db.QueryRowContext(ctx, `SELECT last_used_at IS NULL FROM sesame_mail_app_passwords WHERE id = 'fictional-unused-password'`).Scan(&unused); err != nil {
+		t.Fatal(err)
+	}
+	if !unused {
+		t.Error("an app password nobody used now has a last use")
+	}
+}

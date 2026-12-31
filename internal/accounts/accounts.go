@@ -690,6 +690,9 @@ func (s *PostgresStore) PurgeExpired(ctx context.Context) error {
 	if _, err := s.PurgeExpiredDiagnosticsReports(ctx, time.Now()); err != nil {
 		return err
 	}
+	if err := keepOnlyTheDayOfLastUse(ctx, s.db); err != nil {
+		return err
+	}
 	return purgeSupportHistory(ctx, s.db)
 }
 
