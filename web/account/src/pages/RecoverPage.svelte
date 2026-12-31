@@ -51,7 +51,7 @@
     } catch (reason) {
       failure = reason
     } finally {
-      code = ''
+      if (!(failure instanceof ApiError && failure.code === 'common_password')) code = ''
       newPassword = ''
       confirmPassword = ''
       submitting = false

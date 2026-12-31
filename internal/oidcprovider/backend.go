@@ -33,6 +33,7 @@ type AuthRequestRecord struct {
 	CodeRedeemed        bool
 	RedemptionToken     string
 	ReplayDetected      bool
+	RequestedAt         time.Time
 	ExpiresAt           time.Time
 }
 
@@ -60,6 +61,7 @@ type AccessTokenRecord struct {
 	ClientID           string
 	SecurityGeneration int64
 	Scopes             []string
+	AuthTime           time.Time
 	ExpiresAt          time.Time
 }
 

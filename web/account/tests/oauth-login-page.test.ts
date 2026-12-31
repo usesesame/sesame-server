@@ -8,18 +8,30 @@ const oidc = vi.hoisted(() => ({
 }))
 
 vi.mock('../src/lib/oidc', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/oidc')>()), ...oidc }))
-vi.mock('../src/lib/auth', () => ({ requestEmailVerification: vi.fn(), signOut: vi.fn() }))
+const confirming = vi.hoisted(() => ({
+  bootstrap: vi.fn(),
+  reauthenticate: vi.fn(),
+  signOut: vi.fn(),
+  confirmWithPasskey: vi.fn(),
+  listPasskeys: vi.fn(async () => [] as unknown[]),
+}))
+
+vi.mock('../src/lib/auth', () => ({ requestEmailVerification: vi.fn(), signOut: confirming.signOut, getAccountBootstrap: confirming.bootstrap, reauthenticate: confirming.reauthenticate }))
+vi.mock('../src/lib/passkey', () => ({ passkeysSupported: () => true, listPasskeys: confirming.listPasskeys, confirmWithPasskey: confirming.confirmWithPasskey }))
 
 import OAuthLoginPage from '../src/pages/OAuthLoginPage.svelte'
+import { ApiError } from '../src/lib/api'
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   oidc.getOIDCRequest.mockReset()
   oidc.approveOIDCRequest.mockReset()
+  for (const mock of Object.values(confirming)) mock.mockReset()
+  confirming.listPasskeys.mockResolvedValue([])
 })
 
-const request = { requestId: 'req-1', clientId: 'other-app', skipConfirm: false, redirectUri: 'https://mail.example.invalid/callback', scopes: ['openid', 'email', 'profile'], expiresAt: '2099-01-01T00:00:00Z' }
+const request = { requestId: 'req-1', clientId: 'other-app', skipConfirm: false, signInAgain: false, redirectUri: 'https://mail.example.invalid/callback', scopes: ['openid', 'email', 'profile'], expiresAt: '2099-01-01T00:00:00Z' }
 
 test('a username account with no email can approve a Sesame app sign-in', async () => {
   oidc.getOIDCRequest.mockResolvedValue(request)
@@ -94,4 +106,96 @@ test('an older account that is not ready is asked to verify and the request is n
   expect(await screen.findByText('Verify your email first')).toBeTruthy()
   expect(screen.getByText('Signed in as old@example.invalid.')).toBeTruthy()
   expect(oidc.getOIDCRequest).not.toHaveBeenCalled()
+})
+
+const mailAsks = { ...request, clientId: 'sesame-mail', signInAgain: true }
+const mailConfirmed = { ...mailAsks, signInAgain: false, skipConfirm: true }
+
+test('Mail opens only after the person types their password', async () => {
+  const replace = watchLocation()
+  oidc.getOIDCRequest.mockResolvedValueOnce(mailAsks).mockResolvedValueOnce(mailConfirmed)
+  oidc.approveOIDCRequest.mockResolvedValue(callback)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: true, twoStep: 'off' } })
+  render(OAuthLoginPage, signedIn)
+  const password = await screen.findByLabelText('Account password')
+  expect(screen.getByRole('heading', { name: "Confirm it's you" })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Back to Sesame Mail' }).getAttribute('href')).toBe('https://mail.example.invalid/')
+  expect(screen.queryByRole('button', { name: 'Use a passkey' })).toBeNull()
+  expect(oidc.approveOIDCRequest).not.toHaveBeenCalled()
+
+  confirming.reauthenticate.mockRejectedValueOnce(new ApiError('Your account password is incorrect.', { code: 'invalid_credentials', status: 401 }))
+  await fireEvent.input(password, { target: { value: 'fictional wrong password' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Your account password is incorrect.')
+  expect(oidc.approveOIDCRequest).not.toHaveBeenCalled()
+  expect((screen.getByLabelText('Account password') as HTMLInputElement).value).toBe('')
+
+  confirming.reauthenticate.mockResolvedValueOnce(undefined)
+  await fireEvent.input(screen.getByLabelText('Account password'), { target: { value: 'fictional river stone lamp' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(callback))
+  expect(confirming.reauthenticate).toHaveBeenLastCalledWith('fictional river stone lamp')
+})
+
+test('two-step sign-in also asks for the code', async () => {
+  watchLocation()
+  oidc.getOIDCRequest.mockResolvedValueOnce(mailAsks).mockResolvedValueOnce(mailConfirmed)
+  oidc.approveOIDCRequest.mockResolvedValue(callback)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: true, twoStep: 'code' } })
+  render(OAuthLoginPage, signedIn)
+  await fireEvent.input(await screen.findByLabelText('Account password'), { target: { value: 'fictional river stone lamp' } })
+  await fireEvent.input(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123 456' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  await waitFor(() => expect(confirming.reauthenticate).toHaveBeenCalledWith('fictional river stone lamp', '123 456'))
+})
+
+test('the code field appears when the page did not know about two-step sign-in', async () => {
+  watchLocation()
+  oidc.getOIDCRequest.mockResolvedValue(mailAsks)
+  confirming.bootstrap.mockRejectedValue(new Error('offline'))
+  confirming.reauthenticate.mockRejectedValue(new ApiError('Enter the code.', { code: 'second_step_required', status: 403 }))
+  render(OAuthLoginPage, signedIn)
+  await fireEvent.input(await screen.findByLabelText('Account password'), { target: { value: 'fictional river stone lamp' } })
+  await fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  const code = await screen.findByLabelText('Code from your authenticator app')
+  await waitFor(() => expect(document.activeElement).toBe(code))
+  expect((screen.getByLabelText('Account password') as HTMLInputElement).value).toBe('fictional river stone lamp')
+})
+
+test('an account without a password confirms with its passkey', async () => {
+  const replace = watchLocation()
+  oidc.getOIDCRequest.mockResolvedValueOnce(mailAsks).mockResolvedValueOnce(mailConfirmed)
+  oidc.approveOIDCRequest.mockResolvedValue(callback)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: false, twoStep: 'passkey' } })
+  confirming.listPasskeys.mockResolvedValue([{ id: 'one' }])
+  render(OAuthLoginPage, signedIn)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Continue with a passkey' }))
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(callback))
+  expect(confirming.confirmWithPasskey).toHaveBeenCalledTimes(1)
+  expect(screen.queryByLabelText('Account password')).toBeNull()
+})
+
+test('another app still shows what it asks for after the person confirms', async () => {
+  watchLocation()
+  oidc.getOIDCRequest.mockResolvedValueOnce({ ...request, signInAgain: true }).mockResolvedValueOnce(request)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: true, twoStep: 'off' } })
+  confirming.listPasskeys.mockResolvedValue([{ id: 'one' }])
+  render(OAuthLoginPage, signedIn)
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use a passkey' }))
+  expect(await screen.findByText('Read your Sesame username')).toBeTruthy()
+  expect(oidc.approveOIDCRequest).not.toHaveBeenCalled()
+})
+
+test('someone signed in to the wrong account can switch and keeps the Mail request', async () => {
+  watchLocation()
+  oidc.getOIDCRequest.mockResolvedValue(mailAsks)
+  confirming.bootstrap.mockResolvedValue({ security: { passwordSet: true, twoStep: 'off' } })
+  confirming.signOut.mockRejectedValueOnce(new Error('Sign out is temporarily unavailable.')).mockResolvedValueOnce(undefined)
+  render(OAuthLoginPage, signedIn)
+  const change = await screen.findByRole('button', { name: 'Use a different account' })
+  await fireEvent.click(change)
+  expect((await screen.findByRole('alert')).textContent).toContain('Sign out is temporarily unavailable.')
+  expect(window.location.assign).not.toHaveBeenCalled()
+  await fireEvent.click(change)
+  await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith(`/login?next=${encodeURIComponent('/oauth/login?id=req-1')}`))
 })

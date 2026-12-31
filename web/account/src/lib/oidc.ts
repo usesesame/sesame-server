@@ -8,6 +8,7 @@ export interface OIDCAuthRequest {
   requestId: string
   clientId: string
   skipConfirm: boolean
+  signInAgain: boolean
   redirectUri: string
   scopes: string[]
   expiresAt: string
@@ -35,6 +36,15 @@ export function describeOIDCScope(scope: string): string {
   }
 }
 
+export function appAddress(request: OIDCAuthRequest): string {
+  try {
+    const { origin, protocol } = new URL(request.redirectUri)
+    return protocol === 'https:' || protocol === 'http:' ? `${origin}/` : ''
+  } catch {
+    return ''
+  }
+}
+
 export async function getOIDCRequest(requestId: string): Promise<OIDCAuthRequest> {
   if (!isValidOIDCRequestId(requestId)) {
     throw new ApiError('This sign-in request is invalid or expired.', { code: 'invalid_oidc_request', status: 400 })
@@ -49,6 +59,7 @@ export async function getOIDCRequest(requestId: string): Promise<OIDCAuthRequest
     requestId: body.requestId,
     clientId: body.clientId,
     skipConfirm: body.skipConfirm === true,
+    signInAgain: body.signInAgain === true,
     redirectUri: typeof body.redirectUri === 'string' ? body.redirectUri : '',
     scopes: body.scopes.filter((item): item is string => typeof item === 'string'),
     expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',

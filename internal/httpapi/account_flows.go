@@ -268,6 +268,9 @@ func (a *api) confirmPasswordRecovery(response http.ResponseWriter, request *htt
 		writeError(response, http.StatusBadRequest, "invalid_recovery", "That recovery link is invalid, expired, or the new password is too short.")
 		return
 	}
+	if refuseCommonPassword(response, input.NewPassword) {
+		return
+	}
 	passwordHash, err := hashPassword(response, request, input.NewPassword)
 	if errors.Is(err, accounts.ErrPasswordWorkBusy) {
 		return
@@ -1113,13 +1116,22 @@ func (a *api) recentSessionWithoutConfirmation(response http.ResponseWriter, req
 	if !ok {
 		return accounts.User{}, accounts.SessionInfo{}, false
 	}
-	if store, ok := a.config.Accounts.(accounts.SessionConfirmationStore); ok {
-		if _, err := store.ConsumeSessionConfirmation(request.Context(), tokenHash, time.Now().UTC(), sessionConfirmationTTL); err != nil {
-			writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
-			return accounts.User{}, accounts.SessionInfo{}, false
-		}
+	if !a.dropSessionConfirmation(response, request, tokenHash) {
+		return accounts.User{}, accounts.SessionInfo{}, false
 	}
 	return user, session, true
+}
+
+func (a *api) dropSessionConfirmation(response http.ResponseWriter, request *http.Request, tokenHash []byte) bool {
+	store, ok := a.config.Accounts.(accounts.SessionConfirmationStore)
+	if !ok {
+		return true
+	}
+	if _, err := store.ConsumeSessionConfirmation(request.Context(), tokenHash, time.Now().UTC(), sessionConfirmationTTL); err != nil {
+		writeError(response, http.StatusServiceUnavailable, "confirmation_unavailable", "Confirming it's you is temporarily unavailable.")
+		return false
+	}
+	return true
 }
 
 func (a *api) sendAccountEmail(ctx context.Context, discard bool, kind, email, token string, expiresAt time.Time) error {
