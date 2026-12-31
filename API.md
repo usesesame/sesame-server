@@ -496,7 +496,7 @@ The default recent-auth window is ten minutes.
 `Session` is
 `{id,label,createdAt,lastSeenAt,authenticatedAt,expiresAt,current}`. Session
 labels are coarse browser/OS names; raw User-Agent strings and IP addresses are
-not stored.
+not stored. `lastSeenAt` is midnight UTC of the day the session was last used.
 
 Recent authentication is required before password changes, passkey removal,
 desktop-link cancellation, connected-device revocation, synced vault deletion,

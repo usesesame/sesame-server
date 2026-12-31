@@ -60,7 +60,7 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 		('\x0c01'::bytea, 'numbers-account', 'numbers-device-live', 'Casey laptop', 'linux', '0.7.0', NOW() + INTERVAL '30 days', NOW()),
 		('\x0c02'::bytea, 'numbers-account', 'numbers-device-expired', 'Old laptop', 'windows', '0.6.0', NOW() - INTERVAL '1 minute', NOW()),
 		('\x0c03'::bytea, 'numbers-account', 'numbers-device-odd', 'Casey tower', 'casey@example.invalid', '0.7.0-casey', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days'),
-		('\x0c04'::bytea, 'numbers-account', 'numbers-device-spaced', 'Casey desk', ' linux ', ' 0.7.0 ', NOW() + INTERVAL '30 days', NOW() - INTERVAL '8 days')`)
+		('\x0c04'::bytea, 'numbers-account', 'numbers-device-spaced', 'Casey desk', ' linux ', ' 0.7.0 ', NOW() + INTERVAL '30 days', date_trunc('day', NOW() - INTERVAL '7 days', 'UTC'))`)
 	exec(`INSERT INTO sesame_desktop_connections (token_hash, account_id, device_id, device_name, platform, app_version, created_at, expires_at, last_seen_at) VALUES ('\x0c05'::bytea, 'numbers-account', 'numbers-device-future', 'Casey spare', 'macos', '0.7.0', NOW() + INTERVAL '1 hour', NOW() + INTERVAL '30 days', NOW())`)
 	exec(`INSERT INTO sesame_accounts (id, email, password_hash) VALUES ('numbers-event-only', 'numbers-event-only@example.invalid', 'fictional-hash')`)
 	t.Cleanup(func() {
@@ -76,7 +76,7 @@ func TestTheOverviewCountsOnlyLiveDesktopsAndGroupsTextItDoesNotKnow(t *testing.
 		"accounts":        {before.Accounts, after.Accounts - 2},
 		"new accounts":    {before.NewAccounts30d, after.NewAccounts30d - 2},
 		"desktops linked": {before.DesktopsLinked, after.DesktopsLinked - 3},
-		"desktops active": {before.DesktopsActive7d, after.DesktopsActive7d - 1},
+		"desktops active": {before.DesktopsActive7d, after.DesktopsActive7d - 2},
 		"sync licences":   {before.SyncLicences, after.SyncLicences - 1},
 		"signed in":       {before.WebActive30d, after.WebActive30d - 2},
 		"linux":           {namedCount(before.Platforms, "linux"), namedCount(after.Platforms, "linux") - 2},

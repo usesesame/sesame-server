@@ -35,7 +35,7 @@ func ProjectTotalsAt(ctx context.Context, q rowQuerier, asOf, newSince time.Time
 				SELECT account_id FROM sesame_sessions WHERE created_at >= $1::timestamptz - INTERVAL '30 days' AND created_at < $1
 			) signed_in),
 			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE `+linkedDesktopCondition("$1")+`),
-			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE `+linkedDesktopCondition("$1")+` AND last_seen_at >= $1::timestamptz - INTERVAL '7 days'),
+			(SELECT COUNT(*) FROM sesame_desktop_connections WHERE `+linkedDesktopCondition("$1")+` AND last_seen_at >= date_trunc('day', $1::timestamptz - INTERVAL '7 days', 'UTC')),
 			(SELECT COUNT(*) FROM sesame_sync3_vaults WHERE created_at < $1),
 			(SELECT COUNT(DISTINCT licence.account_id) FROM sesame_licences licence JOIN sesame_accounts account ON account.id = licence.account_id
 				WHERE account.ready AND licence.product = $3 AND licence.issued_at < $1 AND `+liveLicenceCondition("$1")+`)

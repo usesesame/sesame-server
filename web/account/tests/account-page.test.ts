@@ -62,7 +62,7 @@ vi.mock('../src/lib/runtime-config', () => ({ siteOrigin: 'https://website.test.
 
 import AccountPage from '../src/pages/AccountPage.svelte'
 import { ApiError } from '../src/lib/api'
-import { when } from '../src/lib/when'
+import { when, whenLastSeen } from '../src/lib/when'
 
 const account: Account = { id: 'account-test', email: 'tester@example.invalid', emailVerified: true, ready: true, betaAccess: true }
 const authenticated = { state: 'authenticated', account } as const
@@ -385,7 +385,7 @@ test('a wrong password is reported on the desktop row that was confirmed', async
 
 const sessions: AccountSession[] = [
   { id: 'session-here', label: 'Firefox on Linux', current: true, lastSeenAt: '2026-11-15T09:00:00Z', expiresAt: '2026-12-15T09:00:00Z' },
-  { id: 'session-other', label: 'Safari on macOS', current: false, lastSeenAt: '2026-11-10T09:00:00Z', expiresAt: '2026-12-10T09:00:00Z' },
+  { id: 'session-other', label: 'Safari on macOS', current: false, createdAt: '2026-11-08T09:00:00Z', lastSeenAt: '2026-11-10T09:00:00Z', expiresAt: '2026-12-10T09:00:00Z' },
 ] as AccountSession[]
 
 async function openSessions() {
@@ -1484,10 +1484,10 @@ test('a device row shows what it is, when it was last active and only the facts 
   await vi.waitFor(() => expect(within(computer).getByRole('link', { name: 'Update to 0.9.1' }).getAttribute('href')).toBe('https://website.test.invalid/releases'))
   expect(computer.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('computer')
   expect(computer.textContent).toMatch(/Windows\s0\.9\.0/)
-  expect(computer.textContent).toContain('Last active today at')
+  expect(computer.textContent).toMatch(/Last active today(?! at)/)
   expect(computer.textContent).toContain('to keep it connected.')
   expect(phone.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('phone')
-  expect(phone.textContent).toContain('Last active yesterday at')
+  expect(phone.textContent).toMatch(/Last active yesterday(?! at)/)
   expect(phone.textContent).not.toMatch(/Update to|keep it connected|expires/)
   expect(silent.querySelector('.row-icon')?.getAttribute('data-kind')).toBe('phone')
   expect(silent.textContent).toContain('Connected yesterday at')
@@ -1580,20 +1580,20 @@ test('a password change says what it ends before it is sent, checks the password
   expect(await screen.findByText('Firefox on Linux')).toBeTruthy()
 })
 
-test('two browsers with one name are told apart by when they were used, also in the question', async () => {
+test('two browsers with one name are told apart by when they signed in, also in the question', async () => {
   mockAccess()
-  auth.listSessions.mockResolvedValue([sessions[0], { ...sessions[1], id: 'morning', lastSeenAt: '2026-11-10T07:15:00' }, { ...sessions[1], id: 'evening', lastSeenAt: '2026-11-10T19:45:00' }, { ...sessions[1], id: 'phone', label: 'Safari on iPhone' }])
+  auth.listSessions.mockResolvedValue([sessions[0], { ...sessions[1], id: 'morning', createdAt: '2026-11-10T07:15:00' }, { ...sessions[1], id: 'evening', createdAt: '2026-11-10T19:45:00' }, { ...sessions[1], id: 'phone', label: 'Safari on iPhone' }])
   render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'security' })
   const buttons = await screen.findAllByRole('button', { name: /^Sign out Safari on macOS/ })
   expect(new Set(buttons.map((button) => button.getAttribute('aria-label'))).size).toBe(2)
   const row = buttons[1].closest('li') as HTMLElement
   expect(row.querySelector('svg')?.innerHTML).toBe(screen.getByText('Firefox on Linux').closest('li')?.querySelector('svg')?.innerHTML)
   expect(row.querySelector('svg')?.innerHTML).not.toBe(screen.getByText('Safari on iPhone').closest('li')?.querySelector('svg')?.innerHTML)
-  const used = when('2026-11-10T19:45:00', { withTime: true })
-  expect(row.textContent).toContain(`Last used ${used}`)
+  const used = `Signed in ${when('2026-11-10T19:45:00', { withTime: true })}, last used ${whenLastSeen('2026-11-10T00:00:00Z')}`
+  expect(row.textContent).toContain(used)
   await fireEvent.click(buttons[1])
   expect(row.textContent).toContain(`Sign out Safari on macOS?`)
-  expect(row.textContent).toContain(`Last used ${used}`)
+  expect(row.textContent).toContain(used)
 })
 
 test('a deletion that is being sent can no longer be cancelled, and a refused one can', async () => {
