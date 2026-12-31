@@ -2,6 +2,8 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 
 	"usesesame.app/backend/internal/authkit"
@@ -82,4 +84,27 @@ func (s *PostgresStore) sealTextBatch(ctx context.Context, name, table, column, 
 		}
 	}
 	return len(found), nil
+}
+
+func OpenStoredRow(sealer *authkit.TextSealer, table string, row map[string]json.RawMessage) error {
+	for _, column := range sealedColumns {
+		if column.table != table {
+			continue
+		}
+		var stored, owner string
+		if json.Unmarshal(row[column.column], &stored) != nil || json.Unmarshal(row[column.owner], &owner) != nil {
+			continue
+		}
+		text, err := sealer.Open(column.name, owner, stored)
+		if errors.Is(err, authkit.ErrTextUnreadable) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if row[column.column], err = json.Marshal(text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
