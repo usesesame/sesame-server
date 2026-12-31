@@ -30,7 +30,7 @@ func occupyArgonSlots(t *testing.T, wait time.Duration) func() {
 	return release
 }
 
-const fictionalEncodedHash = "$argon2id$v=19$m=19456,t=2,p=1$ZmljdGlvbmFsLXNhbHQtMQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+const fictionalEncodedHash = "$argon2id$v=19$m=65536,t=2,p=1$ZmljdGlvbmFsLXNhbHQtMQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 func TestPasswordWorkGivesUpWhenEverySlotStaysBusy(t *testing.T) {
 	probe := installDerivationProbe(t, 8)
