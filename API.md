@@ -576,7 +576,8 @@ refuses the sign-in instead of creating a session.
 - `GET /v1/account/notices` returns `{notices:[{id,kind,subject,body,createdAt}]}`,
   the account's own 100 newest notices, newest first. A notice is every
   security email, a billing withdrawal or refund confirmation, an abuse
-  warning and a statement of reasons. Each one is saved in the same
+  warning, a statement of reasons and a `service-change` notice sent to every
+  account with `adminctl notify-all`. Each one is saved in the same
   transaction that queues its emails, and it is sent once to every address of
   the account. An account that signs in by email uses its sign-in address, an
   account with a username uses its verified recovery email, and an account

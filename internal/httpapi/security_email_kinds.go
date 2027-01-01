@@ -34,6 +34,7 @@ var accountNoticeKinds = map[string]bool{
 	"billing-refund":       true,
 	"abuse-warning":        true,
 	"statement-of-reasons": true,
+	"service-change":       true,
 }
 
 func IsAccountNoticeKind(kind string) bool {

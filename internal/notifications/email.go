@@ -79,7 +79,7 @@ var actionLabels = map[string]string{
 }
 
 func isMultiParagraphKind(kind string) bool {
-	return kind == "abuse-decision" || kind == "statement-of-reasons"
+	return kind == "abuse-decision" || kind == "statement-of-reasons" || kind == "service-change"
 }
 
 func splitEmailParagraphs(body string) []string {

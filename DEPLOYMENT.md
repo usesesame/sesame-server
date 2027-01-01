@@ -952,6 +952,23 @@ Those are normal.
   that carries a single-use token and clears its link, so those users request
   a new one. Queued notifications without a token stay pending and send, with
   their link cleared.
+- **Write to every account** when the terms, the privacy policy or the service
+  changes in a way people have to know about. Put the text in a file, with an
+  empty line between paragraphs, and run:
+
+  ```bash
+  docker compose -f deploy/compose/compose.prod.yaml \
+    --env-file deploy/compose/.env.production \
+    run --rm -T --entrypoint /sesame-adminctl api \
+    notify-all "The Sesame terms change on 1 March" < notice.txt
+  ```
+
+  This shows the text and the number of accounts and sends nothing. Add
+  `--send` after the subject to send it. Every account gets the notice on its
+  account page, and every confirmed address gets an email. It ignores the
+  email choices people made, so never use it for advertising. One subject can
+  be sent once, and the administrator log keeps when it was sent and to how
+  many accounts. For a correction, use a new subject.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a
