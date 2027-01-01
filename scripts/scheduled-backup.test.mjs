@@ -5,7 +5,7 @@ import { createWriteStream } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import test from 'node:test'
@@ -19,6 +19,7 @@ import {
   makePrivateDirectory,
   readHead,
   curlUploadConfig,
+  deployBackupsToPrune,
   namesToPrune,
   pendingUploads,
   readBackupSettings,
@@ -61,11 +62,13 @@ async function fakeAgeEncrypt(source, destination) {
 }
 
 async function withDirectory(run) {
-  const dir = await mkdtemp(join(tmpdir(), 'sesame-scheduled-backup-'))
+  const root = await mkdtemp(join(tmpdir(), 'sesame-scheduled-backup-'))
+  const dir = join(root, 'scheduled')
+  await mkdir(dir)
   try {
     return await run(dir)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 }
 
@@ -586,6 +589,41 @@ test('a file that is not age output is removed and fails the run', async () => {
     assert.equal(result.ok, false)
     assert.match(result.error, /env file encryption step did not write an age file/)
     assert.deepEqual(await readdir(dir), ['sesame-20261130T033000Z.sql.gz.age'])
+  })
+})
+
+test('backups from before an update go after 90 days but the newest one stays', () => {
+  const now = '2026-11-30T03:30:00.000Z'
+  const old = ['sesame-0.6.0-20260801-104327.sql.gz', 'sesame-0.7.0-rc.1-20260830-104327.sql.gz.age', 'sesame-0.7.1-20260901-032959.sql.gz.age']
+  const interrupted = 'sesame-0.7.2-20260901-033000.sql.gz.age.part-0123456789abcdef01234567'
+  const unrelated = [
+    'scheduled',
+    'sesame-20260101T033000Z.sql.gz.age',
+    'sesame-2026-01-01.sql.gz.age',
+    'sesame-manual-20260101-033000.sql.gz.age',
+    'sesame-0.6.0-20260801-104327.sql.gz.age.bak',
+    'db-20260101T033000Z.sql.gz.age',
+  ]
+  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated, 'sesame-0.7.2-20260901-033000.sql.gz.age'], now), old)
+  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated], now), old.slice(0, 2))
+  assert.deepEqual(deployBackupsToPrune([...old, interrupted], '2027-11-30T03:30:00.000Z'), [...old.slice(0, 2), interrupted])
+  assert.deepEqual(deployBackupsToPrune(unrelated, now), [])
+})
+
+test('the nightly run deletes old backups from before an update only after its own backup worked', async () => {
+  await withDirectory(async (dir) => {
+    const updates = dirname(dir)
+    const old = 'sesame-0.6.0-20260801-104327.sql.gz.age'
+    const recent = 'sesame-0.7.0-20261120-104327.sql.gz.age'
+    for (const name of [old, recent]) await writeFile(join(updates, name), 'fictional')
+    const broken = backupIO(dir, { takeBackup: async () => { throw new Error('dump interrupted') } })
+    assert.equal((await runScheduledBackup(broken.io, { dir, env: env(), ping })).ok, false)
+    assert.deepEqual((await readdir(updates)).sort(), ['scheduled', old, recent])
+    const result = await runScheduledBackup(backupIO(dir).io, { dir, env: env(), ping })
+    assert.equal(result.ok, true, result.error)
+    assert.deepEqual(result.pruned, [old])
+    assert.deepEqual((await readdir(updates)).sort(), ['scheduled', recent])
+    assert.equal((await readdir(dir)).length, 2)
   })
 })
 

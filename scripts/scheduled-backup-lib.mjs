@@ -2,12 +2,14 @@ import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { chmod, link, mkdir, open, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { assertBackupRecipients, parseBackupRecipients } from './deploy-release-lib.mjs'
 
 export const DEFAULT_KEEP = 14
 export const MIN_FREE_BYTES = 1024 * 1024 * 1024
 const MAX_KEEP = 365
+const DEPLOY_BACKUP_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
+const DEPLOY_BACKUP_NAME = /^sesame-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(\d{8}-\d{6})\.sql\.gz(?:\.age)?(\.part-[0-9a-f]{24})?$/
 const BACKUP_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age$/
 const MARKER_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.uploaded$/
 const STAGING_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.part-[0-9a-f]{24}$/
@@ -276,6 +278,20 @@ export function namesToPrune(names, keep, protectedStamp, { requireUploaded = fa
   }).sort()
 }
 
+export function deployBackupsToPrune(names, now) {
+  const backups = []
+  for (const name of names) {
+    const match = name.match(DEPLOY_BACKUP_NAME)
+    if (match) backups.push({ name, stamp: match[1], finished: match[2] === undefined })
+  }
+  const newest = backups.filter((backup) => backup.finished).map((backup) => backup.stamp).sort().pop()
+  const oldestKept = scheduledStamp(new Date(Date.parse(now) - DEPLOY_BACKUP_MAX_AGE_MS).toISOString()).replace('T', '-')
+  return backups
+    .filter((backup) => backup.stamp < oldestKept && !(backup.finished && backup.stamp === newest))
+    .map((backup) => backup.name)
+    .sort()
+}
+
 export function pendingUploads(names) {
   const present = new Set(names)
   return names.filter((name) => BACKUP_NAME.test(name) && !present.has(`${name}.uploaded`)).sort()
@@ -307,6 +323,11 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
     const prune = namesToPrune(await io.listDir(dir), settings.keep, result.stamp, { requireUploaded: Boolean(settings.offsite) })
     for (const name of prune) {
       await io.unlink(join(dir, name))
+      result.pruned.push(name)
+    }
+    const deployBackupDir = dirname(dir)
+    for (const name of deployBackupsToPrune(await io.listDir(deployBackupDir), io.now())) {
+      await io.unlink(join(deployBackupDir, name))
       result.pruned.push(name)
     }
     if (uploadError) throw uploadError

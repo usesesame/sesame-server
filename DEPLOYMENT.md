@@ -784,8 +784,8 @@ separately, somewhere other than this host.
 writes the encrypted dump and an age-encrypted copy of `.env.production`
 under `deploy/state/backups/scheduled/` as `sesame-<stamp>.sql.gz.age` and
 `sesame-<stamp>.env.age`, and it keeps the newest 14 of each unless
-`SESAME_BACKUP_KEEP` says otherwise. It never deletes the backups a deploy
-takes. A deploy or a rollback holds `deploy/state/operation.lock` while it
+`SESAME_BACKUP_KEEP` says otherwise. It also deletes the backups a deploy took
+more than 90 days ago, but always keeps the newest of them. A deploy or a rollback holds `deploy/state/operation.lock` while it
 runs, and a backup holds it only while it dumps the database and copies the
 env file, so an upload to a slow bucket never blocks a rollback. A second
 backup refuses to start while `deploy/state/backup.lock` is held. Both are
