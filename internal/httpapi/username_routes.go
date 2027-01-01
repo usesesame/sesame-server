@@ -87,7 +87,7 @@ func (a *api) registerUsername(response http.ResponseWriter, request *http.Reque
 		}
 		recoveryEmail = email
 	}
-	if !a.spendWorkProof(response, request, "register", input.Work) {
+	if !a.spendWorkProof(response, request, "register", input.Work) || !a.allowRequest(response, request, "register-day", signUpLimit, signUpWindow) {
 		return
 	}
 	if !input.TermsAccepted || !input.PrivacyAcknowledged || input.TermsVersion != termsVersion || input.PrivacyVersion != privacyVersion {

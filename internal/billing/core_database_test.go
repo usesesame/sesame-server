@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -331,13 +332,13 @@ func (e *coreEnv) account(id string) string {
 	return id
 }
 
-func (e *coreEnv) syncAllowed(accountID string) accounts.SyncAccess {
+func (e *coreEnv) paidForSync(accountID string) bool {
 	e.t.Helper()
-	access, err := e.accounts.SyncAccess(context.Background(), accountID)
+	products, err := e.accounts.ActiveProducts(context.Background(), accountID)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return access
+	return slices.Contains(products, accounts.SyncProduct)
 }
 
 func (e *coreEnv) liveLicence(accountID string) (status string, expires, grace sql.NullTime) {
@@ -380,7 +381,7 @@ func TestAnActiveSubscriptionGrantsSyncUntilThePeriodEndPlusTheMargin(t *testing
 		if state != "active" || !expires.Valid || !expires.Time.Equal(periodEnd.Add(ActiveMargin)) {
 			t.Fatalf("%s gave licence %q ending %v, want active ending %v", status, state, expires.Time, periodEnd.Add(ActiveMargin))
 		}
-		if !env.syncAllowed(account).Allowed {
+		if !env.paidForSync(account) {
 			t.Fatalf("%s did not allow Sync", status)
 		}
 	}
@@ -419,7 +420,7 @@ func TestEndingStatusesEndTheLicenceAndIncompleteGrantsNothing(t *testing.T) {
 		if state, _, _ := env.liveLicence(account); state != "" {
 			t.Fatalf("%s left a %s licence", status, state)
 		}
-		if env.syncAllowed(account).Allowed {
+		if env.paidForSync(account) {
 			t.Fatalf("%s still allows Sync", status)
 		}
 	}
@@ -462,7 +463,7 @@ func TestPastDueGivesThreeDaysFromTheFirstFailureAndPayingRestoresSync(t *testin
 		t.Fatalf("a second failure moved the grace end from %v to %v", grace.Time, again.Time)
 	}
 	env.store.now = func() time.Time { return time.Now().UTC() }
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("Sync stopped inside the grace period")
 	}
 	if _, err := env.db.Exec(`UPDATE sesame_billing_subscriptions SET first_failure_at = NOW() - INTERVAL '73 hours' WHERE provider_subscription_id = 'sub_pastdue'`); err != nil {
@@ -474,8 +475,8 @@ func TestPastDueGivesThreeDaysFromTheFirstFailureAndPayingRestoresSync(t *testin
 	if expired, err := env.store.Sweep(ctx); err != nil || expired < 1 {
 		t.Fatalf("sweep ended %d licences: %v", expired, err)
 	}
-	if access := env.syncAllowed(account); access.Allowed || access.Denial != accounts.SyncDeniedPaymentDue {
-		t.Fatalf("after the grace period Sync access = %+v, want payment due", access)
+	if env.paidForSync(account) {
+		t.Fatalf("the Sync licence outlived its grace period")
 	}
 	if err := env.store.Apply(ctx, "fake", account, view("sub_pastdue", account, StatusPastDue, periodEnd), "test"); err != nil {
 		t.Fatal(err)
@@ -486,7 +487,7 @@ func TestPastDueGivesThreeDaysFromTheFirstFailureAndPayingRestoresSync(t *testin
 	if err := env.store.Apply(ctx, "fake", account, view("sub_pastdue", account, StatusActive, periodEnd.Add(30*24*time.Hour)), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("paying again did not restore Sync")
 	}
 	var first sql.NullTime
@@ -512,7 +513,7 @@ func TestASubscriptionOrCustomerBoundToOneAccountCannotMoveToAnother(t *testing.
 	if err := env.store.Apply(ctx, "fake", bravo, other, "test"); !errors.Is(err, ErrBindingConflict) {
 		t.Fatalf("binding alpha's customer to bravo = %v", err)
 	}
-	if env.syncAllowed(bravo).Allowed {
+	if env.paidForSync(bravo) {
 		t.Fatalf("bravo got Sync from alpha's subscription")
 	}
 	if err := env.store.Apply(ctx, "fake", "billing-core-nobody", view("sub_nobody", "billing-core-nobody", StatusActive, periodEnd), "test"); !errors.Is(err, ErrAccountNotFound) {
@@ -568,7 +569,7 @@ func TestEventsInReverseOrderEndInTheProvidersCurrentState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("a cancelled subscription allows Sync after out of order events")
 	}
 	if env.count(`SELECT COUNT(*) FROM sesame_licences WHERE account_id = $1`, account) != 0 {
@@ -599,7 +600,7 @@ func TestTheAccountComesFromTheStoredBindingAndMismatchesAreRejected(t *testing.
 	if result, err := env.store.HandleEvent(ctx, env.provider, forged); err != nil || result.Outcome != OutcomeRejected {
 		t.Fatalf("a checkout naming another account = %+v %v", result, err)
 	}
-	if env.syncAllowed(alpha).Allowed || env.syncAllowed(bravo).Allowed {
+	if env.paidForSync(alpha) || env.paidForSync(bravo) {
 		t.Fatalf("a mismatched checkout granted Sync")
 	}
 	if !env.provider.cancelled("sub_claim_forged") || !env.provider.refunded("sub_claim_forged") {
@@ -613,7 +614,7 @@ func TestTheAccountComesFromTheStoredBindingAndMismatchesAreRejected(t *testing.
 	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_claim_ok", Type: "checkout.session.completed", SubscriptionID: "sub_claim", ReferenceAccountID: alpha}); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(alpha).Allowed {
+	if !env.paidForSync(alpha) {
 		t.Fatalf("a matching checkout did not grant Sync")
 	}
 	moved := view("sub_claim", bravo, StatusPastDue, periodEnd)
@@ -621,7 +622,7 @@ func TestTheAccountComesFromTheStoredBindingAndMismatchesAreRejected(t *testing.
 	if result, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_claim_move", Type: "customer.subscription.updated", SubscriptionID: "sub_claim"}); err != nil || result.Outcome != OutcomeApplied {
 		t.Fatalf("metadata naming another account on a bound subscription = %+v %v", result, err)
 	}
-	if env.syncAllowed(bravo).Allowed || env.provider.cancelled("sub_claim") {
+	if env.paidForSync(bravo) || env.provider.cancelled("sub_claim") {
 		t.Fatalf("a metadata edit moved or cancelled a bound subscription")
 	}
 	if status, _, _ := env.liveLicence(alpha); status != "grace_period" {
@@ -662,7 +663,7 @@ func TestASubscriptionWhoseCustomerBelongsToAnotherAccountIsCancelledAndRefunded
 	if !env.provider.cancelled("sub_customer_b") || !env.provider.refunded("sub_customer_b") {
 		t.Fatalf("it was left charging: cancels=%v refunds=%v", env.provider.cancels, env.provider.refunds)
 	}
-	if env.syncAllowed(bravo).Allowed || !env.syncAllowed(alpha).Allowed || env.count(`SELECT COUNT(*) FROM sesame_billing_subscriptions WHERE provider_subscription_id = 'sub_customer_b'`) != 0 {
+	if env.paidForSync(bravo) || !env.paidForSync(alpha) || env.count(`SELECT COUNT(*) FROM sesame_billing_subscriptions WHERE provider_subscription_id = 'sub_customer_b'`) != 0 {
 		t.Fatalf("the conflicting subscription was bound or moved access")
 	}
 }
@@ -687,7 +688,7 @@ func TestASecondLiveSubscriptionForOneAccountIsCancelled(t *testing.T) {
 	if env.count(`SELECT COUNT(*) FROM sesame_billing_subscriptions WHERE account_id = $1 AND status = 'active'`, account) != 1 {
 		t.Fatalf("an account kept two live subscriptions")
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("the first subscription lost Sync")
 	}
 }
@@ -708,13 +709,13 @@ func TestAReversalCancelsAtTheProviderAndEndsSync(t *testing.T) {
 	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_refund_old", Type: "charge.refunded", SubscriptionID: "sub_refund", RefundedInvoiceID: "in_older"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(env.provider.cancels) != 0 || !env.syncAllowed(account).Allowed {
+	if len(env.provider.cancels) != 0 || !env.paidForSync(account) {
 		t.Fatalf("a refund of an older invoice ended a period the person paid for")
 	}
 	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_refund_latest", Type: "charge.refunded", SubscriptionID: "sub_refund", RefundedInvoiceID: "in_latest"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(env.provider.cancels) != 1 || env.syncAllowed(account).Allowed {
+	if len(env.provider.cancels) != 1 || env.paidForSync(account) {
 		t.Fatalf("a full refund of the latest invoice left Sync on: cancels=%v", env.provider.cancels)
 	}
 	disputed := env.account("billing-core-dispute")
@@ -727,7 +728,7 @@ func TestAReversalCancelsAtTheProviderAndEndsSync(t *testing.T) {
 	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_dispute_any", Type: "charge.dispute.created", SubscriptionID: "sub_dispute", Reversal: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !env.provider.cancelled("sub_dispute") || env.syncAllowed(disputed).Allowed {
+	if !env.provider.cancelled("sub_dispute") || env.paidForSync(disputed) {
 		t.Fatalf("a dispute of an older invoice left Sync on")
 	}
 }
@@ -754,8 +755,8 @@ func TestTheSweepEndsLicencesWithNoWebhook(t *testing.T) {
 	if status, _, _ := env.liveLicence(account); status != "" {
 		t.Fatalf("the sweep left a %s licence", status)
 	}
-	if access := env.syncAllowed(account); access.Denial != accounts.SyncDeniedNoPlan {
-		t.Fatalf("a lapsed period reads as %+v", access)
+	if env.paidForSync(account) {
+		t.Fatalf("the Sync licence outlived its period")
 	}
 }
 
@@ -1015,7 +1016,7 @@ func TestOnlyTheConfiguredPricesGrantSync(t *testing.T) {
 	if err := env.store.Apply(ctx, "fake", account, other, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("an unknown price granted Sync")
 	}
 	yearly := other
@@ -1023,13 +1024,13 @@ func TestOnlyTheConfiguredPricesGrantSync(t *testing.T) {
 	if err := env.store.Apply(ctx, "fake", account, yearly, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("a configured price did not grant Sync")
 	}
 	if err := env.store.Apply(ctx, "fake", account, other, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("switching to an unknown price kept Sync")
 	}
 }
@@ -1626,7 +1627,7 @@ func TestAPriceChangeKeepsSyncForSubscribersOnARecordedPrice(t *testing.T) {
 	if err := renamed.Apply(ctx, "fake", account, renewed, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("changing the configured prices ended Sync for a subscriber on the old price")
 	}
 	stranger := env.account("billing-core-price-stranger")
@@ -1635,7 +1636,7 @@ func TestAPriceChangeKeepsSyncForSubscribersOnARecordedPrice(t *testing.T) {
 	if err := renamed.Apply(ctx, "fake", stranger, other, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(stranger).Allowed {
+	if env.paidForSync(stranger) {
 		t.Fatalf("a price this server never used granted Sync")
 	}
 	if env.count(`SELECT COUNT(*) FROM sesame_billing_prices WHERE price_id = 'price_fictional_monthly'`) != 1 {
@@ -1671,7 +1672,7 @@ func TestDiscoveryAdoptsSubscriptionsTheDatabaseDoesNotKnow(t *testing.T) {
 	if err != nil || adopted != 2 {
 		t.Fatalf("discovery = %d %v, want the lost and the orphaned subscription handled", adopted, err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("a subscription whose first webhook was lost did not grant Sync")
 	}
 	if !env.provider.cancelled("sub_discover_orphan") || !env.provider.refunded("sub_discover_orphan") {
@@ -1754,7 +1755,7 @@ func TestSubscriptionsThisServerDidNotCreateAreLeftAlone(t *testing.T) {
 			t.Fatalf("%s was bound", foreign.SubscriptionID)
 		}
 	}
-	if !env.syncAllowed(owner).Allowed {
+	if !env.paidForSync(owner) {
 		t.Fatalf("a foreign subscription on a Sesame customer changed the owner's Sync")
 	}
 }
@@ -1814,7 +1815,7 @@ func TestAPriceIsRecordedOnlyAfterAPaidSubscriptionAndCanBeRetired(t *testing.T)
 	if err := corrected.Apply(ctx, "fake", abandoned, paidLater, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(abandoned).Allowed {
+	if env.paidForSync(abandoned) {
 		t.Fatalf("a briefly configured price granted Sync after the configuration was corrected")
 	}
 
@@ -1827,7 +1828,7 @@ func TestAPriceIsRecordedOnlyAfterAPaidSubscriptionAndCanBeRetired(t *testing.T)
 	if err := NewStore(env.db, "price_fictional_monthly").Apply(ctx, "fake", paying, paid, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(paying).Allowed {
+	if !env.paidForSync(paying) {
 		t.Fatalf("a recorded price stopped granting Sync")
 	}
 	renewed := paid
@@ -1835,7 +1836,7 @@ func TestAPriceIsRecordedOnlyAfterAPaidSubscriptionAndCanBeRetired(t *testing.T)
 	if err := NewStore(env.db, "price_fictional_monthly").WithRetiredPrices("price_retired_later").Apply(ctx, "fake", paying, renewed, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(paying).Allowed {
+	if env.paidForSync(paying) {
 		t.Fatalf("a retired price still granted Sync")
 	}
 }
@@ -1904,7 +1905,7 @@ func TestReconcileChecksPausedSubscriptions(t *testing.T) {
 	if checked, err := env.store.Reconcile(ctx, env.provider, 10); err != nil || checked != 1 {
 		t.Fatalf("reconcile of a paused subscription = %d %v", checked, err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("a resumed subscription stayed stuck as paused")
 	}
 }
@@ -1931,7 +1932,7 @@ func TestReconcileRestoresSyncWhenABoundSubscriptionsCustomerBelongsToAnotherAcc
 	if _, err := env.db.Exec(`UPDATE sesame_licences SET grace_ends_at = NOW() - INTERVAL '1 hour' WHERE account_id = $1 AND status = 'grace_period'`, bravo); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(bravo).Allowed {
+	if env.paidForSync(bravo) {
 		t.Fatalf("setup: bravo still syncs")
 	}
 	paid := view("sub_reconcile_customer_b", bravo, StatusActive, periodEnd)
@@ -1940,14 +1941,14 @@ func TestReconcileRestoresSyncWhenABoundSubscriptionsCustomerBelongsToAnotherAcc
 	if checked, err := env.store.Reconcile(ctx, env.provider, 10); err != nil || checked != 1 {
 		t.Fatalf("reconcile = %d %v", checked, err)
 	}
-	if !env.syncAllowed(bravo).Allowed {
+	if !env.paidForSync(bravo) {
 		t.Fatalf("a paid plan whose webhook was lost did not get Sync back")
 	}
 	var failures int
 	if err := env.db.QueryRow(`SELECT reconcile_failures FROM sesame_billing_subscriptions WHERE provider_subscription_id = 'sub_reconcile_customer_b'`).Scan(&failures); err != nil || failures != 0 {
 		t.Fatalf("reconcile kept failing on the customer: %d %v", failures, err)
 	}
-	if !env.syncAllowed(alpha).Allowed || env.count(`SELECT COUNT(*) FROM sesame_billing_customers WHERE provider_customer_id = 'cus_reconcile_a' AND account_id = $1`, alpha) != 1 {
+	if !env.paidForSync(alpha) || env.count(`SELECT COUNT(*) FROM sesame_billing_customers WHERE provider_customer_id = 'cus_reconcile_a' AND account_id = $1`, alpha) != 1 {
 		t.Fatalf("the customer moved away from alpha")
 	}
 }
@@ -1965,14 +1966,14 @@ func TestACloneOfTheDatabaseLeavesTheFirstServersSubscriptionsAlone(t *testing.T
 			t.Fatalf("%s for a subscription another copy of the database created = %+v %v", eventType, result, err)
 		}
 	}
-	if env.syncAllowed(account).Allowed || env.provider.cancelled("sub_clone_first") || env.provider.refunded("sub_clone_first") {
+	if env.paidForSync(account) || env.provider.cancelled("sub_clone_first") || env.provider.refunded("sub_clone_first") {
 		t.Fatalf("a clone bound, cancelled or refunded the first server's subscription")
 	}
 	env.provider.set(view("sub_clone_ours", account, StatusActive, periodEnd))
 	if _, err := env.store.HandleEvent(ctx, env.provider, Event{ID: "evt_clone_ours", Type: "customer.subscription.created", SubscriptionID: "sub_clone_ours"}); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("this server's own subscription was not bound")
 	}
 	env.provider.foreign("sub_clone_second")
@@ -2000,7 +2001,7 @@ func TestSwitchingModeFreesTheAccountFromRowsOfTheOtherMode(t *testing.T) {
 	if err := env.store.Apply(ctx, "fake", account, view("sub_mode_test", account, StatusActive, time.Now().UTC().Add(300*24*time.Hour)), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("setup: the test mode subscription does not grant Sync")
 	}
 	live := NewStore(env.db, "price_fictional_monthly").WithLiveMode(true)
@@ -2010,7 +2011,7 @@ func TestSwitchingModeFreesTheAccountFromRowsOfTheOtherMode(t *testing.T) {
 	if _, err := live.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("after switching to live mode a test mode subscription still grants Sync")
 	}
 	liveProvider := newFakeProvider()
@@ -2022,7 +2023,7 @@ func TestSwitchingModeFreesTheAccountFromRowsOfTheOtherMode(t *testing.T) {
 	if liveProvider.refunded("sub_mode_live") || liveProvider.cancelled("sub_mode_live") {
 		t.Fatalf("the first live subscription was refunded as a second one")
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("the live subscription did not grant Sync")
 	}
 	if state, err := live.PlanState(ctx, account); err != nil || state.State != PlanActive {
@@ -2051,14 +2052,14 @@ func TestOnlyASecondConfirmedNotFoundEndsAccess(t *testing.T) {
 	if _, err := env.store.Reconcile(ctx, env.provider, 10); err != nil {
 		t.Fatal(err)
 	}
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatalf("a timeout and one not found answer ended access")
 	}
 	reset()
 	if _, err := env.store.Reconcile(ctx, env.provider, 10); err != nil {
 		t.Fatal(err)
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("a second confirmed not found answer left access in place")
 	}
 }
@@ -2075,7 +2076,7 @@ func TestReconcileChecksEveryLiveSubscriptionEvenBeforeItsPeriodEnds(t *testing.
 	if checked, err := env.store.Reconcile(ctx, env.provider, 10); err != nil || checked != 1 {
 		t.Fatalf("reconcile = %d %v", checked, err)
 	}
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatalf("a lost cancellation of a yearly plan kept Sync until the period end")
 	}
 	if reconcileInterval > 24*time.Hour {

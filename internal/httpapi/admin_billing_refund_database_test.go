@@ -162,7 +162,7 @@ func TestAnAdminRefundAndEndCancelsRefundsAuditsAndEmailsOnce(t *testing.T) {
 	if audited.Action != "refund_end" || audited.Reason != "charged_in_error" || audited.AmountMinor != 1000 || audited.Currency != "eur" || audited.RefundsPaidSince == "" || len(keys) != 5 {
 		t.Fatalf("the audit entry = %s", detail)
 	}
-	if hook := env.webhook("evt_refund_end_cancel", "customer.subscription.deleted", "subscription", "sub_refund_end", "", time.Now()); hook.Code != http.StatusOK || env.canUpload(account) {
+	if hook := env.webhook("evt_refund_end_cancel", "customer.subscription.deleted", "subscription", "sub_refund_end", "", time.Now()); hook.Code != http.StatusOK || env.paidForSync(account) {
 		t.Fatalf("Sync kept working after refund and end")
 	}
 	again := env.refund(admin, account.id, map[string]string{"action": "refund_end", "reason": "goodwill"})
@@ -186,7 +186,7 @@ func TestAnAdminRefundCanKeepSyncUntilThePaidPeriodEnds(t *testing.T) {
 	if env.stripe.status("sub_refund_keep") != "canceled" || env.stripe.refundCount("pi_for_in_refund_keep") != 1 {
 		t.Fatalf("refund and keep did not cancel and refund once")
 	}
-	if hook := env.webhook("evt_refund_keep_cancel", "customer.subscription.deleted", "subscription", "sub_refund_keep", "", time.Now()); hook.Code != http.StatusOK || !env.canUpload(account) {
+	if hook := env.webhook("evt_refund_keep_cancel", "customer.subscription.deleted", "subscription", "sub_refund_keep", "", time.Now()); hook.Code != http.StatusOK || !env.paidForSync(account) {
 		t.Fatalf("Sync stopped although it was kept until the paid period ends")
 	}
 	live, end := env.refundLicenceEnd(account.id)

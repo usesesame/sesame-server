@@ -19,7 +19,7 @@
   const joined = $derived(points((day) => [day.newAccounts]))
   const desktops = $derived(points((day) => [day.desktopsActive7d, day.desktopsLinked]))
   const web = $derived(points((day) => [day.webActive30d]))
-  const sync = $derived(points((day) => [day.syncVaults, day.syncLicences]))
+  const sync = $derived(points((day) => [day.syncVaults]))
   const tickets = $derived(numbers.days.some((day) => day.newTickets !== undefined) ? points((day) => [day.newTickets]) : null)
 
   const start = $derived(periodStart(accounts, days))
@@ -58,7 +58,7 @@
     <Chart title="New accounts" kind="columns" points={columns(joined)} from={start.from} step={grain} {...total(joined)} {cursor} {onPoint} />
     <Chart title="Desktops" kind="line" points={desktops} from={start.from} step={DAY} names={['Used in 7 days', 'Linked']} today={[numbers.desktopsActive7d, numbers.desktopsLinked]} headline={formatCount(numbers.desktopsActive7d)} note={change(desktops, numbers.desktopsActive7d)} {cursor} {onPoint} />
     <Chart title="Website users in 30 days" kind="line" points={web} from={start.from} step={DAY} headline={formatCount(numbers.webActive30d)} note={change(web, numbers.webActive30d)} {cursor} {onPoint} />
-    <Chart title="Sync" kind="line" points={sync} from={start.from} step={DAY} names={['Vaults', 'Accounts with Sync']} today={[numbers.syncVaults, numbers.syncLicences]} headline={formatCount(numbers.syncVaults)} note={change(sync, numbers.syncVaults)} {cursor} {onPoint} />
+    <Chart title="Synced vaults" kind="line" points={sync} from={start.from} step={DAY} headline={formatCount(numbers.syncVaults)} note={change(sync, numbers.syncVaults)} {cursor} {onPoint} />
     {#if tickets}<Chart title="New tickets" kind="columns" points={columns(tickets)} from={start.from} step={grain} {...total(tickets)} {cursor} {onPoint} />{/if}
   </div>
 </section>

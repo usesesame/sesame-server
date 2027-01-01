@@ -115,7 +115,7 @@ afterEach(() => {
   Object.values(passkey).forEach((mock) => mock.mockReset())
   passkey.passkeysSupported.mockReturnValue(false)
   capabilities.capabilities.mockReset()
-  billing.getBillingState.mockReset()
+  billing.getBillingState.mockReset().mockResolvedValue({ state: 'none', cancelAtPeriodEnd: false })
   vi.unstubAllGlobals()
   window.history.replaceState({}, '', '/account')
 })
@@ -961,13 +961,8 @@ test('a failed synced vault deletion is reported on its row and keeps the row', 
   expect(screen.getByRole('heading', { name: 'Synced vault' })).toBeTruthy()
 })
 
-function billingBootstrap(billingOn: boolean, licences: AccountBootstrap['access']['licences'] = []) {
-  const base = bootstrap()
-  return bootstrap({
-    capabilities: { ...base.capabilities, billing: billingOn },
-    access: { ...base.access, licences },
-    licences,
-  })
+function billingBootstrap(billingOn: boolean) {
+  return bootstrap({ capabilities: { ...bootstrap().capabilities, billing: billingOn } })
 }
 
 async function openDesktopsWith(data: AccountBootstrap) {
@@ -979,52 +974,18 @@ async function openDesktopsWith(data: AccountBootstrap) {
   await screen.findByText('Synced vault', { selector: 'strong' })
 }
 
-test('the synced vault section links to the plan page when billing is on and the account has no plan', async () => {
-  for (const state of ['none', 'ended'] as const) {
-    billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
-    await openDesktopsWith(billingBootstrap(true))
-    const link = await screen.findByRole('link', { name: 'Start one' })
-    expect(link.getAttribute('href')).toBe('/account/billing')
-    expect(screen.getByText(/No Sync plan yet\./)).toBeTruthy()
+test('the Devices and Overview pages never offer a Sync plan, also with billing on', async () => {
+  for (const billingOn of [false, true]) {
+    await openDesktopsWith(billingBootstrap(billingOn))
+    expect(screen.queryByText(/Sync plan/)).toBeNull()
+    expect(billing.getBillingState).not.toHaveBeenCalled()
     cleanup()
-    billing.getBillingState.mockReset()
-  }
-})
-
-test('the synced vault section has no plan line when a plan exists or Sync is licensed by hand', async () => {
-  for (const state of ['active', 'payment_due'] as const) {
-    billing.getBillingState.mockResolvedValue({ state, cancelAtPeriodEnd: false })
-    await openDesktopsWith(billingBootstrap(true))
-    await vi.waitFor(() => expect(billing.getBillingState).toHaveBeenCalled())
-    expect(screen.queryByText(/No Sync plan yet/)).toBeNull()
+    mockAccess(billingBootstrap(billingOn))
+    render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
+    expect(await loadedOverview()).toBeTruthy()
+    expect(screen.queryByText(/Sync plan|sales open|Payment due|No plan/i)).toBeNull()
     cleanup()
-    billing.getBillingState.mockReset()
   }
-  billing.getBillingState.mockResolvedValue({ state: 'none', cancelAtPeriodEnd: false })
-  await openDesktopsWith(billingBootstrap(true, [{ id: 'licence-test', product: 'sync', status: 'active', issuedAt: '2026-11-01T00:00:00Z' }]))
-  expect(screen.queryByText(/No Sync plan yet/)).toBeNull()
-  expect(billing.getBillingState).not.toHaveBeenCalled()
-})
-
-test('with billing off the Desktops and Overview pages make no billing request and say nothing about a plan', async () => {
-  await openDesktopsWith(billingBootstrap(false))
-  await vi.waitFor(() => expect(auth.getSyncVault).toHaveBeenCalled())
-  expect(screen.queryByText(/Sync plan/)).toBeNull()
-  cleanup()
-  mockAccess(billingBootstrap(false))
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await loadedOverview()).toBeTruthy()
-  expect(screen.queryByText(/Sync plan|sales open/)).toBeNull()
-  expect(billing.getBillingState).not.toHaveBeenCalled()
-})
-
-test('with billing on the Overview makes no billing request either', async () => {
-  mockAccess(billingBootstrap(true))
-  render(AccountPage, { account, authState: authenticated, onSignedOut: vi.fn(), tab: 'overview' })
-  expect(await loadedOverview()).toBeTruthy()
-  expect(screen.queryByText(/active|Payment due|No plan/i)).toBeNull()
-  expect(screen.queryByText(/sales open/)).toBeNull()
-  expect(billing.getBillingState).not.toHaveBeenCalled()
 })
 
 function passkeyOnlyBootstrap() {
