@@ -30,9 +30,9 @@ func Plans() []Plan {
 			Includes:    []string{"Encrypted local vault", "Import from 15 formats", "Nine item types", "2FA codes and recovery details", "Windows Hello and PIN unlock", "Backup, restore, and export", "Sync with your own server"},
 		},
 		{
-			ID: "sync", Product: ProductSync, Name: "Sesame Sync", Price: "1.00", AnnualPrice: "10.00", Currency: "EUR", Billing: "monthly", Available: false,
-			Description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
-			Includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review", "Local access if you cancel"},
+			ID: "sync", Product: ProductSync, Name: "Sesame Sync", Price: "0", Currency: "EUR", Billing: "none", Available: true,
+			Description: "Keeps your vault the same on every device you approve.",
+			Includes:    []string{"End-to-end encryption", "Device approval", "Conflict review", "Use our server when it is open, or your own"},
 		},
 	}
 }

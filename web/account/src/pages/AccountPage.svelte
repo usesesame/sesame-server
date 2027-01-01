@@ -44,7 +44,6 @@
     type TwoStepState,
     type VerificationEmail,
   } from '../lib/auth'
-  import { getBillingState, type BillingState } from '../lib/billing'
   import { confirmWithPasskey, deletePasskey, listPasskeys, passkeysSupported, registerPasskey, type PasskeyInfo } from '../lib/passkey'
   import { siteOrigin } from '../lib/runtime-config'
   import { safeMailLink, type MailLink } from '../lib/mail-link'
@@ -104,10 +103,7 @@
   let passwordSet = true
   let connectedDesktops = 0
   let verificationEmail: VerificationEmail | undefined
-  let billingAvailable = false
   let mail: MailLink | null = null
-  let billingState: BillingState['state'] | null = null
-  let billingRequested = false
   let recoveryCodeSet = false
   let twoStep: TwoStepState = 'off'
   let twoStepOffered = false
@@ -186,9 +182,6 @@
   $: if (tab !== shownTab) showTab(tab)
   $: betaGranted = access?.betaAccess ?? account?.betaAccess ?? false
   $: desktopCount = devicesLoaded ? devices.length : connectedDesktops
-  $: liveSyncLicence = access?.licences.some((licence) => licence.product === 'sync' && (licence.status === 'grace_period' || (licence.status === 'active' && (!licence.expiresAt || Date.parse(licence.expiresAt) > now)))) ?? false
-  $: if (tab === 'devices' && billingAvailable && syncVault?.hasVault && !liveSyncLicence && !billingRequested) { billingRequested = true; void loadBillingState() }
-  $: showPlanLink = billingAvailable && !liveSyncLicence && (billingState === 'none' || billingState === 'ended')
   $: step = account && (accessLoaded || (accessFailed && !account.ready))
     ? nextStep({
         email: account.email ?? '',
@@ -236,7 +229,6 @@
       recoveryCodeSet = bootstrap.security?.recoveryCodeSet === true
       connectedDesktops = bootstrap.security?.connectedDesktops ?? 0
       verificationEmail = bootstrap.verificationEmail
-      billingAvailable = bootstrap.capabilities?.billing === true
       mail = safeMailLink(bootstrap.mail)
       accessLoaded = true
       accessFailed = false
@@ -661,11 +653,6 @@
 
   function closeConnect() {
     connectOpen = false; connectPassword = ''; connectCode = ''; error = ''
-  }
-
-  async function loadBillingState() {
-    try { billingState = (await getBillingState()).state }
-    catch { billingState = null }
   }
 
   async function loadSyncVault() {
@@ -1132,7 +1119,6 @@
               {/if}
             </div>
           </div>
-          {#if showPlanLink}<p class="group-note">No Sync plan yet. <a href="/account/billing">Start one</a>.</p>{/if}
         </section>
       {/if}
 

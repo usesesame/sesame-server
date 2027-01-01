@@ -91,10 +91,8 @@ func seedAccount(t *testing.T, store *accounts.PostgresStore, label string, veri
 	t.Cleanup(func() {
 		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
 	})
-	if verified {
-		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
-			t.Fatalf("verify account: %v", err)
-		}
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET mail_invited = TRUE, email_verified_at = CASE WHEN $2 THEN NOW() END WHERE id = $1`, user.ID, verified); err != nil {
+		t.Fatalf("invite account: %v", err)
 	}
 	if paidMail {
 		licID := "lic-" + base64.RawURLEncoding.EncodeToString(raw)
@@ -1607,7 +1605,7 @@ func seedUsernameMailAccount(t *testing.T, store *accounts.PostgresStore, userna
 		t.Fatalf("rand: %v", err)
 	}
 	accountID := fmt.Sprintf("%x", raw)
-	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, password_hash) VALUES ($1, $2, 'fictional-mail-hash')`, accountID, username); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, password_hash, mail_invited) VALUES ($1, $2, 'fictional-mail-hash', TRUE)`, accountID, username); err != nil {
 		t.Fatalf("seed username account: %v", err)
 	}
 	t.Cleanup(func() {
@@ -1878,5 +1876,38 @@ func TestAnAppPasswordIsRefusedWhenTheAccountChangedMeanwhile(t *testing.T) {
 	}
 	if left, err := svc.ListAppPasswords(ctx, accountID); err != nil || len(left) != 0 {
 		t.Fatalf("app passwords = %v err=%v", left, err)
+	}
+}
+
+func TestOnlyAnInvitedAccountOpensAMailbox(t *testing.T) {
+	store := testdb.Open(t, accounts.Open)
+	svc := newTestService(t, store, &fakeClock{now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}, newFakeDNS())
+	ctx := context.Background()
+	setInvited := func(accountID string, invited bool) {
+		if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET mail_invited = $2 WHERE id = $1`, accountID, invited); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stranger := seedUsernameMailAccount(t, store, "fictional-stranger")
+	setInvited(stranger, false)
+	if _, _, err := svc.ActivateMailbox(ctx, stranger, "fictional-stranger"); !errors.Is(err, maildir.ErrInvitationRequired) {
+		t.Fatalf("activation without an invitation = %v", err)
+	}
+	if _, err := svc.GetMailbox(ctx, stranger); !errors.Is(err, maildir.ErrInvitationRequired) {
+		t.Fatalf("mailbox without an invitation = %v", err)
+	}
+	var mailboxes int
+	if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sesame_mail_mailboxes WHERE account_id = $1`, stranger).Scan(&mailboxes); err != nil || mailboxes != 0 {
+		t.Fatalf("the refused account has %d mailboxes, %v", mailboxes, err)
+	}
+
+	owner := seedUsernameMailAccount(t, store, "fictional-owner")
+	if _, _, err := svc.ActivateMailbox(ctx, owner, "fictional-owner"); err != nil {
+		t.Fatalf("activation with an invitation: %v", err)
+	}
+	setInvited(owner, false)
+	if mb, err := svc.GetMailbox(ctx, owner); err != nil || !mb.Ready {
+		t.Fatalf("an existing mailbox = %+v, %v", mb, err)
 	}
 }

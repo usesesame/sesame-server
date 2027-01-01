@@ -221,8 +221,8 @@ test('prefills the Sync interest request from the query string', async () => {
   window.history.replaceState({}, '', '/support?intent=sync')
   render(SupportPage, { account: null })
   expect((screen.getByLabelText('Short title') as HTMLInputElement).value).toBe('I want Sesame Sync')
-  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.')
-  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe('billing')
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('I would like an invitation so that I can use Sesame Sync.')
+  expect((screen.getByLabelText('Topic') as HTMLButtonElement).value).toBe('sync')
 })
 
 test('the Sync prefill fits the form length limits', async () => {
@@ -238,12 +238,11 @@ test('the Sync prefill fits the form length limits', async () => {
   expect(message.validity.valid).toBe(true)
 })
 
-test('the common questions say Sync works on a server you run and that Sesame Sync is not open yet', async () => {
+test('the common questions say Sync is free and do not promise that our server is open', async () => {
   render(SupportPage, { account: null })
   const question = screen.getByText('Does Sync work yet?')
   const answer = question.closest('details')?.querySelector('p')
-  expect(answer?.textContent).toBe('Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the roadmap has the details.')
-  expect(answer?.querySelector('a')?.getAttribute('href')).toBe('https://website.test.invalid/roadmap#sync')
+  expect(answer?.textContent).toBe('Yes. It is free, and it works with our server when that is open or with a server you run. Sync is off until you turn it on in Settings.')
   const extension = screen.getByText('Is there a mobile app or browser extension?').closest('details')?.querySelector('p')
   expect(extension?.querySelector('a')?.getAttribute('href')).toBe('https://website.test.invalid/support#pair-browser')
 })

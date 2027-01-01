@@ -25,7 +25,6 @@ ends.setSeconds(0, 0)
 const endsField = new Date(ends.getTime() - ends.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 const withheld: Partial<User> = { suspendedAt: '2026-12-01T00:00:00Z', suspendedReason: 'reason_withheld', suspendedUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
 const paused = { address: 'one@mail.example.invalid', outboundEnabled: false, outboundPausedReason: 'staff_reason_withheld', outboundPausedUntil: withheld.suspendedUntil }
-const manualLicence: Partial<User> = { licences: [{ id: 'licence-one', product: 'sync', source: 'manual', status: 'active', issuedAt: '2026-01-01T00:00:00Z' }] }
 const user = '/v1/admin/users/account-one'
 
 const unusedLink = { id: 'e'.repeat(64), createdAt: '2026-12-01T00:00:00Z', expiresAt: '2026-12-30T00:00:00Z', bound: false }
@@ -43,9 +42,7 @@ const actions: Action[] = [
   { name: 'extending a suspension', sends: `POST ${user}/suspend/extend`, body: { endsAt: ends.toISOString() }, account: withheld, run: () => onAccount(() => press('Extend suspension'), () => type('Ends', endsField), () => confirmStrip('Extend suspension')) },
   { name: 'deleting an account', sends: `DELETE ${user}`, run: () => onAccount(() => press('Delete account'), () => confirmStrip('Delete permanently')) },
   { name: 'revoking a device', sends: `DELETE ${user}/devices/device-account-one`, run: () => onAccount(() => press('Revoke'), () => confirmStrip('Revoke device')) },
-  { name: 'granting Sync', sends: `POST ${user}/sync-licence`, body: {}, role: 'billing', run: () => onAccount(() => press('Grant Sync'), () => confirmStrip('Grant Sync')) },
-  { name: 'ending Sync', sends: `DELETE ${user}/sync-licence`, role: 'billing', account: manualLicence, run: () => onAccount(() => press('End Sync'), () => confirmStrip('End Sync')) },
-  { name: 'refunding a payment', sends: `POST ${user}/billing/refund`, body: { action: 'refund_end', reason: 'goodwill', invoiceId: 'in_fictional0001' }, role: 'billing', run: () => onAccount(() => press('Refund the latest payment'), async () => fireEvent.click(await screen.findByLabelText('End the plan now')), () => choose('Reason, shown only to staff', 'goodwill'), () => confirmStrip('Refund payment')) },
+  { name: 'refunding a payment', sends: `POST ${user}/billing/refund`, body: { action: 'refund_end', reason: 'goodwill', invoiceId: 'in_fictional0001' }, role: 'billing', run: () => onAccount(() => press('Refund the latest payment'), () => choose('Reason, shown only to staff', 'goodwill'), () => confirmStrip('Refund payment')) },
   { name: 'joining the owner update ring', sends: `POST ${user}/owner-release`, run: () => onAccount(() => press('Add to owner update ring')) },
   { name: 'creating a sign-up link', sends: 'POST /v1/admin/invites', body: { expiresInHours: 72 }, role: 'support', run: async () => { await openSection('Accounts'); await press('Create invite link') } },
   { name: 'changing registration', sends: 'PATCH /v1/admin/flags/registration_mode', body: { value: 'closed' }, role: 'ops', run: async () => { await openSection('Feature flags'); await choose('Registration setting', 'closed'); await confirmStrip('Apply change') } },

@@ -43,13 +43,13 @@ func TestASweepWithoutAProviderKeepsLiveLicencesAndStillEndsLapsedOnes(t *testin
 	unconfigured := NewStore(env.db)
 	unconfigured.MaintainOnce(ctx, nil)
 
-	if !env.syncAllowed(kept).Allowed {
+	if !env.paidForSync(kept) {
 		t.Fatal("a sweep with no provider ended a paid live licence")
 	}
 	if status, _, _ := env.liveLicence(kept); status != "active" {
 		t.Fatalf("the kept licence is %q", status)
 	}
-	if env.count(`SELECT COUNT(*) FROM sesame_licences WHERE account_id = $1 AND status = 'expired'`, lapsed) != 1 || env.syncAllowed(lapsed).Allowed {
+	if env.count(`SELECT COUNT(*) FROM sesame_licences WHERE account_id = $1 AND status = 'expired'`, lapsed) != 1 || env.paidForSync(lapsed) {
 		t.Fatal("a sweep with no provider left a licence past its period end running")
 	}
 	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), keptLicencesMessage) {
@@ -69,7 +69,7 @@ func TestASweepWithATestProviderStillEndsLiveLicences(t *testing.T) {
 
 	env.store.MaintainOnce(ctx, env.provider)
 
-	if env.syncAllowed(account).Allowed {
+	if env.paidForSync(account) {
 		t.Fatal("switching to a test key kept a live licence")
 	}
 	if strings.Contains(logs.String(), keptLicencesMessage) {
@@ -86,7 +86,7 @@ func TestASweepWithoutAProviderAndNoLiveSubscriptionsChangesNothingElse(t *testi
 
 	NewStore(env.db).MaintainOnce(ctx, nil)
 
-	if !env.syncAllowed(account).Allowed {
+	if !env.paidForSync(account) {
 		t.Fatal("a sweep with no provider ended a test mode licence")
 	}
 	if strings.Contains(logs.String(), keptLicencesMessage) {

@@ -78,7 +78,7 @@ func TestStartingMailRecordsNamesFromBeforeClaims(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
 	})
-	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW(), mail_invited = TRUE WHERE id = $1`, user.ID); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	svc, _, _, _, err := startMailDir(ctx, env, db, time.Now())
@@ -195,7 +195,7 @@ func TestStartingWithMailOffStillRecordsNamesAndOpensClaims(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, user.ID)
 	})
-	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW(), mail_invited = TRUE WHERE id = $1`, user.ID); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	svc, _, _, _, err := startMailDir(ctx, mailOn, db, time.Now())
@@ -248,8 +248,8 @@ func TestStartingMailEnforcesConfiguredRecipientLimits(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	const id = "mail-limit-fixture"
-	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, email, password_hash, email_verified_at)
-		VALUES ($1,'sender-limits','sender-limits@example.test','fictional-test-hash',NOW())`, id); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, email, password_hash, email_verified_at, mail_invited)
+		VALUES ($1,'sender-limits','sender-limits@example.test','fictional-test-hash',NOW(),TRUE)`, id); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM sesame_accounts WHERE id=$1", id) })

@@ -56,6 +56,7 @@ var (
 	ErrAccountChanged        = errors.New("account security changed since the caller signed in")
 	ErrAppPasswordInvalid    = errors.New("app password is invalid")
 	ErrUsernameRequired      = errors.New("account needs a username before it opens a mailbox")
+	ErrInvitationRequired    = errors.New("account was not invited to open a mailbox")
 	ErrMailboxNameMismatch   = errors.New("a mailbox opens on the account username")
 )
 

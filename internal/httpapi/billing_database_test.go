@@ -80,7 +80,7 @@ func (e *billingEnv) count(query string, args ...any) int {
 func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	env := newBillingEnv(t)
 	account, session := env.verifiedAccount("billing-http-flow")
-	if env.canUpload(account) {
+	if env.paidForSync(account) {
 		t.Fatalf("a beta account uploads before paying")
 	}
 	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); state.Code != http.StatusOK || !strings.Contains(state.Body.String(), `"state":"none"`) {
@@ -93,12 +93,12 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	if expired := env.webhook("evt_expired", "checkout.session.expired", "checkout.session", "cs_test_fake1", `,"subscription":"sub_claimed","status":"complete"`, time.Now()); expired.Code != http.StatusOK {
 		t.Fatalf("expired checkout webhook = %d", expired.Code)
 	}
-	if env.canUpload(account) || env.count(`SELECT COUNT(*) FROM sesame_licences WHERE account_id = $1`, account.id) != 0 {
+	if env.paidForSync(account) || env.count(`SELECT COUNT(*) FROM sesame_licences WHERE account_id = $1`, account.id) != 0 {
 		t.Fatalf("a checkout that was never paid granted Sync")
 	}
 
 	env.subscribe(account, session, "sub_flow")
-	if !env.canUpload(account) {
+	if !env.paidForSync(account) {
 		t.Fatalf("a paid subscription does not upload")
 	}
 	state := env.web(http.MethodGet, "/v1/account/billing", session, nil)
@@ -121,10 +121,10 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	if lying := env.webhook("evt_lying", "customer.subscription.updated", "subscription", "sub_flow", `,"status":"active","current_period_end":4102444800,"metadata":{"sesame_account":"`+account.id+`"}`, time.Now()); lying.Code != http.StatusOK {
 		t.Fatalf("event = %d", lying.Code)
 	}
-	if env.canUpload(account) {
+	if env.paidForSync(account) {
 		t.Fatalf("an event body that says active granted Sync while Stripe says canceled")
 	}
-	if replay := env.webhook("evt_done_sub_flow", "checkout.session.completed", "checkout.session", "cs_test_fake2", "", time.Now()); replay.Code != http.StatusOK || env.canUpload(account) {
+	if replay := env.webhook("evt_done_sub_flow", "checkout.session.completed", "checkout.session", "cs_test_fake2", "", time.Now()); replay.Code != http.StatusOK || env.paidForSync(account) {
 		t.Fatalf("a replay of the paid event after the cancel restored Sync")
 	}
 	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"state":"ended"`) {
@@ -142,6 +142,37 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	}
 }
 
+func TestNobodyCanPayForSyncWhileItIsFree(t *testing.T) {
+	env := newBillingEnv(t)
+	_, session := env.verifiedAccount("billing-sync-is-free")
+	env.makeSyncFree()
+	refused := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"sync_is_free"`) {
+		t.Fatalf("checkout for free Sync = %d %s", refused.Code, refused.Body.String())
+	}
+	if calls := env.stripe.count(http.MethodPost, "/v1/checkout/sessions"); calls != 0 {
+		t.Fatalf("the refused checkout reached Stripe %d times", calls)
+	}
+}
+
+func TestOnlyAnAvailablePlanWithAYearlyPriceIsSold(t *testing.T) {
+	for name, test := range map[string]struct {
+		plan adminstore.Plan
+		sold bool
+	}{
+		"sold":                       {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "monthly", Available: true}, true},
+		"yearly price is zero":       {adminstore.Plan{Price: "1.00", AnnualPrice: "0", Billing: "monthly", Available: true}, false},
+		"yearly price is zero cents": {adminstore.Plan{Price: "1.00", AnnualPrice: "0.00", Billing: "monthly", Available: true}, false},
+		"no yearly price":            {adminstore.Plan{Price: "1.00", Billing: "monthly", Available: true}, false},
+		"no billing":                 {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "none", Available: true}, false},
+		"not available":              {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "monthly"}, false},
+	} {
+		if sold := planIsSold(test.plan); sold != test.sold {
+			t.Errorf("%s: sold = %v, want %v", name, sold, test.sold)
+		}
+	}
+}
+
 func TestEventsInReverseOrderEndInStripesCurrentState(t *testing.T) {
 	env := newBillingEnv(t)
 	account, _ := env.verifiedAccount("billing-http-order")
@@ -151,7 +182,7 @@ func TestEventsInReverseOrderEndInStripesCurrentState(t *testing.T) {
 			t.Fatalf("%s = %d", eventType, recorder.Code)
 		}
 	}
-	if env.canUpload(account) {
+	if env.paidForSync(account) {
 		t.Fatalf("out of order events left Sync on")
 	}
 }
@@ -165,14 +196,14 @@ func TestAForgedAccountInTheEventBodyCannotGrantOrMoveASubscription(t *testing.T
 	if recorder := env.webhook("evt_forge_1", "customer.subscription.updated", "subscription", "sub_forge", forged, time.Now()); recorder.Code != http.StatusOK {
 		t.Fatalf("forged = %d", recorder.Code)
 	}
-	if env.canUpload(bravo) || !env.canUpload(alpha) {
+	if env.paidForSync(bravo) || !env.paidForSync(alpha) {
 		t.Fatalf("a forged body moved Sync")
 	}
 	env.stripe.setSubscription("sub_forge", fakeSubscription{Status: "active", Account: bravo.id, Customer: "cus_forge", PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour)})
 	if recorder := env.webhook("evt_forge_2", "customer.subscription.updated", "subscription", "sub_forge", "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatalf("moved = %d", recorder.Code)
 	}
-	if env.canUpload(bravo) {
+	if env.paidForSync(bravo) {
 		t.Fatalf("a subscription bound to alpha was moved to bravo")
 	}
 	if env.count(`SELECT COUNT(*) FROM sesame_billing_subscriptions WHERE provider_subscription_id = 'sub_forge' AND account_id = $1`, alpha.id) != 1 {
@@ -205,7 +236,7 @@ func TestTwoPaidCheckoutsLeaveOneLiveSubscription(t *testing.T) {
 	if env.stripe.count(http.MethodPost, "/v1/refunds") != 1 || !env.stripe.refundedFor("in_sub_twice_b") {
 		t.Fatalf("the second subscription was not refunded")
 	}
-	if !env.canUpload(account) {
+	if !env.paidForSync(account) {
 		t.Fatalf("the first subscription lost Sync")
 	}
 }
@@ -218,7 +249,7 @@ func TestAFailedPaymentGivesThreeDaysThenPaymentDueAndPayingRestoresSync(t *test
 	if recorder := env.webhook("evt_due_1", "invoice.payment_failed", "invoice", "in_due", "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatalf("payment failed = %d %s", recorder.Code, recorder.Body.String())
 	}
-	if !env.canUpload(account) {
+	if !env.paidForSync(account) {
 		t.Fatalf("Sync stopped on the first failure")
 	}
 	var grace time.Time
@@ -244,21 +275,19 @@ func TestAFailedPaymentGivesThreeDaysThenPaymentDueAndPayingRestoresSync(t *test
 	if _, err := env.db.Exec(`UPDATE sesame_licences SET grace_ends_at = NOW() - INTERVAL '1 hour' WHERE account_id = $1 AND status = 'grace_period'`, account.id); err != nil {
 		t.Fatal(err)
 	}
-	for operation, limit := range syncLimits {
-		recorder, _, ok := env.authenticate(operation, account.token, env.nextIP())
-		if limit.needsEntitlement {
-			if ok || recorder.Code != http.StatusPaymentRequired || !strings.Contains(recorder.Body.String(), "sync_payment_due") {
-				t.Fatalf("%s after the grace period = %d %s", operation, recorder.Code, recorder.Body.String())
-			}
-		} else if !ok {
-			t.Fatalf("%s stopped after the grace period: %d", operation, recorder.Code)
+	for operation := range syncLimits {
+		if recorder, _, ok := env.authenticate(operation, account.token, env.nextIP()); !ok {
+			t.Fatalf("%s stopped after an unpaid subscription: %d %s", operation, recorder.Code, recorder.Body.String())
 		}
+	}
+	if env.paidForSync(account) {
+		t.Fatalf("the Sync licence outlived its grace period")
 	}
 	env.stripe.setSubscription("sub_due", fakeSubscription{Status: "active", Account: account.id, Customer: "cus_due", PeriodEnd: time.Now().UTC().Add(30 * 24 * time.Hour), LatestInvoice: "in_due"})
 	if recorder := env.webhook("evt_due_paid", "invoice.paid", "invoice", "in_due", "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatal(recorder.Code)
 	}
-	if !env.canUpload(account) {
+	if !env.paidForSync(account) {
 		t.Fatalf("paying again did not restore Sync")
 	}
 }
@@ -291,7 +320,7 @@ func TestARefundOrADisputeEndsSyncAndCancelsAtStripe(t *testing.T) {
 	if recorder := env.webhook("evt_closed", "charge.dispute.closed", "dispute", "dp_dispute", "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatalf("closed dispute = %d %s", recorder.Code, recorder.Body.String())
 	}
-	if !env.canUpload(refunded) || !env.canUpload(disputed) || env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 {
+	if !env.paidForSync(refunded) || !env.paidForSync(disputed) || env.stripe.count(http.MethodDelete, "/v1/subscriptions/") != 0 {
 		t.Fatalf("a partial refund, a refund of an older invoice or a dispute closed for the seller ended Sync")
 	}
 	if recorder := env.webhook("evt_refund", "charge.refunded", "charge", "ch_refund", "", time.Now()); recorder.Code != http.StatusOK {
@@ -310,7 +339,7 @@ func TestARefundOrADisputeEndsSyncAndCancelsAtStripe(t *testing.T) {
 		account      syncHostAccount
 		subscription string
 	}{{refunded, "sub_refund"}, {disputed, "sub_dispute"}} {
-		if env.canUpload(check.account) || env.stripe.status(check.subscription) != "canceled" {
+		if env.paidForSync(check.account) || env.stripe.status(check.subscription) != "canceled" {
 			t.Fatalf("%s kept Sync or was not cancelled at Stripe", check.subscription)
 		}
 	}
@@ -331,7 +360,7 @@ func TestAFailedFetchAnswers500AndIsNotRecorded(t *testing.T) {
 		t.Fatalf("an event whose fetch failed was recorded")
 	}
 	env.stripe.setDown(false)
-	if recorder := env.webhook("evt_outage", "customer.subscription.created", "subscription", "sub_outage", "", time.Now()); recorder.Code != http.StatusOK || !env.canUpload(account) {
+	if recorder := env.webhook("evt_outage", "customer.subscription.created", "subscription", "sub_outage", "", time.Now()); recorder.Code != http.StatusOK || !env.paidForSync(account) {
 		t.Fatalf("the redelivery = %d", recorder.Code)
 	}
 }
@@ -728,7 +757,7 @@ func TestAnUnknownPriceGrantsNothing(t *testing.T) {
 	if recorder := env.webhook("evt_price", "customer.subscription.created", "subscription", "sub_price", "", time.Now()); recorder.Code != http.StatusOK {
 		t.Fatal(recorder.Code)
 	}
-	if env.canUpload(account) {
+	if env.paidForSync(account) {
 		t.Fatalf("a subscription with an unknown price granted Sync")
 	}
 }
