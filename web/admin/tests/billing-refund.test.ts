@@ -39,7 +39,7 @@ async function openUser() {
   await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
-  await screen.findByRole('heading', { level: 3, name: 'Sync licences' })
+  await screen.findByRole('heading', { level: 3, name: 'Website sessions' })
   return document.querySelector('aside.detail') as HTMLElement
 }
 
@@ -140,20 +140,6 @@ test('a withdrawn purchase offers no refund, and an ended period offers no keep'
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
   const keep = await within(detail).findByRole('radio', { name: 'Keep Sync is not possible, because the paid period has no end in the future' }) as HTMLInputElement
   expect(keep.disabled).toBe(true)
-})
-
-test('a licence kept by a refund is labelled as such', async () => {
-  mockApp(admin('billing', ['users:read', 'licences:write']))
-  api.request.mockImplementation(async (path: string) => {
-    if (path === '/v1/admin/auth/me') return { admin: admin('billing', ['users:read', 'licences:write']), deploymentProfile: 'project', billing: true }
-    if (path === '/v1/admin/overview') return { overview: {} }
-    if (path.startsWith('/v1/admin/users?')) return { users: [person], total: 1 }
-    if (path === '/v1/admin/users/user-test') return { user: { ...person, licences: [{ id: 'licence-refund', product: 'sync', source: 'refund', status: 'active', issuedAt: '2026-11-20T00:00:00Z', expiresAt: '2027-11-02T10:00:00Z' }] } }
-    return {}
-  })
-  const detail = await openUser()
-  expect(within(detail).getByText('Kept after a refund')).toBeTruthy()
-  expect(within(detail).getByRole('button', { name: 'End Sync' })).toBeTruthy()
 })
 
 test('a payment that changed while the form was open is loaded again and the error stays in view', async () => {

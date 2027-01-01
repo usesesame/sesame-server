@@ -223,17 +223,16 @@ These settings are optional or have a default:
   billing. People deleting their own accounts and administrators deleting
   accounts share those four slots, and a deletion past them answers `503` with
   `Retry-After`, so the person or administrator tries again shortly.
-- Under the `project` profile, beta access no longer opens hosted Sync. Only a
-  Sync licence does, which billing writes when someone pays, or which an
-  administrator with the `billing` or `super` role grants by hand. Before
-  deploying this release, grant a licence to every account that should keep
-  Sync, with `POST /v1/admin/users/{accountID}/sync-licence` from the admin
-  API after a fresh step-up, as API.md describes. Under the `operator`
-  profile, beta access still opens Sync.
+- Under the `project` profile, hosted Sync is free for every ready account.
+  Leave the Stripe variables empty, because a payment would buy nothing that
+  the account does not already have. Under the `operator` profile, beta access
+  or a licence still opens Sync.
 - `SESAME_SMTP_FROM`, `SESAME_SMTP_USERNAME`, and `SESAME_SMTP_PASSWORD`
   belong to the relay named by `SESAME_SMTP_ADDR`.
   `SESAME_SUPPORT_NOTIFY_EMAIL` receives a short notice for each new support
   request.
+- In `public` registration mode anyone can make an account, and only accounts
+  made with an invitation can open a Mail mailbox.
 - `SESAME_REGISTRATION_MODE` is `closed`, `invite`, or `public`, and
   `SESAME_RP_NAME` is the name a passkey prompt shows.
 - `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set how hard
@@ -610,6 +609,10 @@ If a stage fails, the failure is contained and recorded:
 - Deploying an older release than the recorded one is refused. Re-presenting
   the same release with changed bytes is refused. Artifact identity is
   immutable.
+- A release before migration 0094 lets every account open a Mail mailbox and
+  asks for a licence to sync. Before a rollback to one, set the
+  `registration_mode` flag back to `invite`. An account made on that older
+  release counts as not invited to Mail after the update.
 - A release before migration 0085 never lifts a restriction whose reason is
   withheld. After a rollback to one, run this read-only query at least once a
   day and lift by hand every account it lists:

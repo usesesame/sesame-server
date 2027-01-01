@@ -102,7 +102,7 @@ test('the panel says when Stripe could not list the invoices and hides when bill
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
   await screen.findByRole('heading', { level: 2, name: 'tester@example.invalid' })
-  await screen.findByRole('heading', { level: 3, name: 'Sync licences' })
+  await screen.findByRole('heading', { level: 3, name: 'Website sessions' })
   expect(screen.queryByRole('heading', { level: 3, name: 'Billing' })).toBeNull()
   expect(api.request).not.toHaveBeenCalledWith('/v1/admin/users/user-test/billing')
 })

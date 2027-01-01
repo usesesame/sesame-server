@@ -84,26 +84,46 @@ func syncErrorBody(t *testing.T, recorder *httptest.ResponseRecorder) (string, s
 	return payload.Error.Code, payload.Error.Message
 }
 
-func TestBetaAccessNoLongerOpensHostedSyncUnderTheProjectProfile(t *testing.T) {
+func TestEveryConfirmedAccountSyncsForFreeUnderTheProjectProfile(t *testing.T) {
 	env := newSyncHostEnv(t, func(config *Config) { config.DeploymentProfile = DeploymentProfileProject })
-	account := env.newAccount("sync-plan-beta-project", false)
-	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET beta_access = TRUE, email_verified_at = NOW() WHERE id = $1`, account.id); err != nil {
+	account := env.newAccount("sync-free-confirmed", false)
+	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET beta_access = FALSE, email_verified_at = NOW() WHERE id = $1`, account.id); err != nil {
 		t.Fatal(err)
 	}
-	created := env.createVault(account, "vaultSyncPlanBeta001")
-	if created.Code != http.StatusPaymentRequired {
-		t.Fatalf("a verified beta account with no licence created a vault: %d %s", created.Code, created.Body.String())
+	if created := env.createVault(account, "vaultSyncFree0000001"); created.Code != http.StatusCreated {
+		t.Fatalf("a confirmed account with no licence could not create a vault: %d %s", created.Code, created.Body.String())
 	}
+	for operation := range syncLimits {
+		if recorder, _, ok := env.authenticate(operation, account.token, env.nextIP()); !ok {
+			t.Fatalf("%s was refused without a licence: %d %s", operation, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestAnUnconfirmedAccountCannotStartOrUploadAVault(t *testing.T) {
+	env := newSyncHostEnv(t, func(config *Config) { config.DeploymentProfile = DeploymentProfileProject })
+	account := env.newAccount("sync-free-unconfirmed", false)
+	created := env.createVault(account, "vaultSyncFree0000002")
 	code, message := syncErrorBody(t, created)
-	if code != "sync_not_entitled" || !strings.Contains(message, "no Sesame Sync plan") {
-		t.Fatalf("refusal = %s %q", code, message)
+	if created.Code != http.StatusPaymentRequired || code != "sync_not_entitled" || !strings.Contains(message, "Verify the email address") {
+		t.Fatalf("refusal = %d %s %q", created.Code, code, message)
 	}
 	var vaults int
-	if err := env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_sync3_vaults`).Scan(&vaults); err != nil {
-		t.Fatal(err)
+	if err := env.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_sync3_vaults`).Scan(&vaults); err != nil || vaults != 0 {
+		t.Fatalf("a refused vault was stored: %d %v", vaults, err)
 	}
-	if vaults != 0 {
-		t.Fatalf("a refused vault was stored")
+	refused := 0
+	for operation, limit := range syncLimits {
+		_, _, ok := env.authenticate(operation, account.token, env.nextIP())
+		if ok == limit.needsEntitlement {
+			t.Fatalf("%s allowed = %v", operation, ok)
+		}
+		if !ok {
+			refused++
+		}
+	}
+	if refused != 4 {
+		t.Fatalf("%d operations were refused, want the four that create, pair, approve and upload", refused)
 	}
 }
 
@@ -128,50 +148,6 @@ func TestTheOperatorProfileKeepsTheBetaAccessRuleForSync(t *testing.T) {
 	}
 	if recorder, _, ok := env.authenticate("upload", licensed.token, env.nextIP()); !ok {
 		t.Fatalf("an operator account with an active licence was refused: %d", recorder.Code)
-	}
-}
-
-func TestAnEndedGracePeriodAnswersPaymentDueOnlyOnTheGatedOperations(t *testing.T) {
-	env := newSyncHostEnv(t, func(config *Config) { config.DeploymentProfile = DeploymentProfileProject })
-	account := env.newAccount("sync-plan-grace", false)
-	ctx := context.Background()
-	if _, err := env.db.ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, account.id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.db.ExecContext(ctx, `INSERT INTO sesame_licences (id, account_id, product, status, source, grace_ends_at, expires_at) VALUES ($1, $2, 'sync', 'grace_period', 'billing', NOW() + INTERVAL '1 hour', NOW() + INTERVAL '1 hour')`, account.id+"-billing", account.id); err != nil {
-		t.Fatal(err)
-	}
-	for operation, limit := range syncLimits {
-		if !limit.needsEntitlement {
-			continue
-		}
-		if recorder, _, ok := env.authenticate(operation, account.token, env.nextIP()); !ok {
-			t.Fatalf("%s was refused during the grace period: %d %s", operation, recorder.Code, recorder.Body.String())
-		}
-	}
-	if _, err := env.db.ExecContext(ctx, `UPDATE sesame_licences SET grace_ends_at = NOW() - INTERVAL '1 second' WHERE id = $1`, account.id+"-billing"); err != nil {
-		t.Fatal(err)
-	}
-	gated := 0
-	for operation, limit := range syncLimits {
-		recorder, _, ok := env.authenticate(operation, account.token, env.nextIP())
-		if !limit.needsEntitlement {
-			if !ok {
-				t.Fatalf("%s was refused after the grace period: %d %s", operation, recorder.Code, recorder.Body.String())
-			}
-			continue
-		}
-		gated++
-		if ok || recorder.Code != http.StatusPaymentRequired {
-			t.Fatalf("%s after the grace period = ok %v %d", operation, ok, recorder.Code)
-		}
-		code, message := syncErrorBody(t, recorder)
-		if code != "sync_payment_due" || !strings.Contains(message, "payment") || !strings.Contains(message, "downloaded") {
-			t.Fatalf("%s refusal = %s %q", operation, code, message)
-		}
-	}
-	if gated != 4 {
-		t.Fatalf("%d operations need a plan, want the four that create, pair, approve and upload", gated)
 	}
 }
 
@@ -205,9 +181,6 @@ func TestAnAdministratorGrantsAndEndsASyncLicenceWithStepUpAndAudit(t *testing.T
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("a grant for a missing account = %d %s", missing.Code, missing.Body.String())
 	}
-	if refused := env.createVault(account, "vaultSyncPlanGrant01"); refused.Code != http.StatusPaymentRequired {
-		t.Fatalf("an account with no grant created a vault: %d", refused.Code)
-	}
 	if count := env.auditCount("user.sync_licence.grant", account.id); count != 0 {
 		t.Fatalf("refused grants wrote %d audit rows", count)
 	}
@@ -227,9 +200,6 @@ func TestAnAdministratorGrantsAndEndsASyncLicenceWithStepUpAndAudit(t *testing.T
 	if !stored.Equal(ends) {
 		t.Fatalf("the licence ends %v, want %v", stored, ends)
 	}
-	if created := env.createVault(account, "vaultSyncPlanGrant01"); created.Code != http.StatusCreated {
-		t.Fatalf("a granted account could not create a vault: %d %s", created.Code, created.Body.String())
-	}
 
 	ended := env.adminCall(billing, time.Now().UTC(), http.MethodDelete, path, nil)
 	if ended.Code != http.StatusNoContent {
@@ -241,30 +211,11 @@ func TestAnAdministratorGrantsAndEndsASyncLicenceWithStepUpAndAudit(t *testing.T
 	if again := env.adminCall(billing, time.Now().UTC(), http.MethodDelete, path, nil); again.Code != http.StatusNotFound {
 		t.Fatalf("ending a licence twice = %d", again.Code)
 	}
-	if recorder, _, ok := env.authenticate("upload", account.token, env.nextIP()); ok || recorder.Code != http.StatusPaymentRequired {
-		t.Fatalf("an ended licence still uploads: ok=%v %d", ok, recorder.Code)
-	}
 	var status string
 	if err := env.db.QueryRowContext(ctx, `SELECT status FROM sesame_licences WHERE id IN (SELECT id FROM sesame_licences WHERE account_id = $1 AND source = 'manual')`, account.id).Scan(&status); err != nil || status != "revoked" {
 		t.Fatalf("the ended licence is %q, %v", status, err)
 	}
 	if report, err := adminstore.VerifyAuditChain(ctx, env.db); err != nil || !report.Verified {
 		t.Fatalf("the audit chain does not verify: %+v %v", report, err)
-	}
-}
-
-func TestRotatingCheckpointsAndResetDoNotNeedAPlan(t *testing.T) {
-	env := newSyncHostEnv(t, func(config *Config) { config.DeploymentProfile = DeploymentProfileProject })
-	account := env.newAccount("sync-plan-rotate", false)
-	if _, err := env.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, account.id); err != nil {
-		t.Fatal(err)
-	}
-	for _, operation := range []string{"rotate", "checkpoint-put", "reset", "remove"} {
-		if recorder, _, ok := env.authenticate(operation, account.token, env.nextIP()); !ok {
-			t.Fatalf("%s without a plan was refused: %d %s", operation, recorder.Code, recorder.Body.String())
-		}
-	}
-	if recorder, _, ok := env.authenticate("upload", account.token, env.nextIP()); ok || recorder.Code != http.StatusPaymentRequired {
-		t.Fatalf("upload without a plan = ok %v %d", ok, recorder.Code)
 	}
 }

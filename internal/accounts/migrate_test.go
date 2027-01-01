@@ -517,6 +517,35 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 	}
 }
 
+func TestTheFreeSyncUpgradeKeepsMailForEarlierAccounts(t *testing.T) {
+	store := freshMigrationStore(t)
+	ctx := t.Context()
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(migrations, func(m migration) bool { return m.version == "0094_free_sync" })
+	if index <= 0 {
+		t.Fatal("the free Sync migration is missing")
+	}
+	if err := store.runMigrations(ctx, migrations[:index]); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id string) {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ($1, $1 || '@example.invalid', 'fictional-hash')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("earlier-account")
+	if err := store.runMigrations(ctx, migrations[:index+1]); err != nil {
+		t.Fatal(err)
+	}
+	insert("later-account")
+	if !mailInvited(t, store.db, "id", "earlier-account") || mailInvited(t, store.db, "id", "later-account") {
+		t.Fatal("the upgrade must keep Mail for earlier accounts only")
+	}
+}
+
 func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 	store := freshMigrationStore(t)
 	ctx := t.Context()

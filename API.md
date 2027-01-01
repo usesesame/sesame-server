@@ -217,10 +217,15 @@ body.
   `409 username_taken`, and a body with both `username` and `email` answers
   `400 invalid_registration`. In `invite` mode the request needs an invitation
   code that is not bound to an email address and is unused, unexpired and not
-  revoked, and any other code answers `403 registration_not_eligible`. The
+  revoked, and any other code answers `403 registration_not_eligible`. In
+  `public` mode the code is optional, and one that is sent has to pass the same
+  check. Only an account made with an invitation can open a Sesame Mail
+  mailbox. The
   name, the account, the recovery code, the session and the invitation use
   are written in one transaction, so a refused sign-up leaves the name free.
   Without a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
+  Each client address can make 20 sign-up attempts of either kind in 24 hours
+  and then gets `429 too_many_attempts`.
 - `POST /v1/auth/register` with
   `{email,password,inviteCode?,work?}` and no `username` returns `202`
   with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
@@ -643,17 +648,10 @@ Under the `operator` profile, Sync keeps the rule above: creating a vault,
 starting a pairing, approving a device and uploading need a ready account with beta access or a live licence, and otherwise answer
 `402 sync_not_entitled`.
 
-Under the `project` profile, hosted Sync has its own rule, and beta access does
-not open it. Creating a vault, starting a pairing, approving a device and
-uploading need a ready account and a licence for the product `sync` that is
-active and not past its end, or in a grace period that has not ended.
-Otherwise those four operations
-answer `402`. The code is `sync_payment_due` when the account's last billing
-licence is in a grace period that has ended or ended from one, which means a
-payment failed, and `sync_not_entitled` otherwise. Every other Sync route
-stays open, including downloads, device removal, rotating the vault key,
-vault reset and storing a device's checkpoint, so a person who stopped paying
-can still rekey after losing a device and clear the server copy.
+Under the `project` profile, hosted Sync is free for every ready account and
+needs no licence. For an account that is not ready, creating a vault, starting
+a pairing, approving a device and uploading answer `402 sync_not_entitled`.
+Every other Sync route stays open to it.
 
 `Release` contains one immutable artifact set for a channel, platform,
 architecture, and version. Each artifact records its package format,
@@ -715,12 +713,12 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{billing,email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}`
+  `{billing,email,username?,sync:{state}}`
   for the linked account on the hosted service only. `billing` says whether the
   account has a billing page to open. A username account gets its
   `username`, and its `email` is empty until the recovery email is confirmed.
-  `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
-  or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
+  `state` is `included` or `email_unverified`, and it follows the same check
+  that hosted Sync uses.
 - `DELETE /v1/desktop/connection` revokes the connection from the desktop.
 - `GET /v1/account/devices` returns `{devices:[...]}`.
 - `PATCH /v1/account/devices/{deviceId}` with `{deviceName}` returns `204` and
@@ -963,7 +961,9 @@ mailbox the account already has, whatever name the body gives. This answer and
 billing page to open. Before the mailbox exists, the body may leave out
 `localPart` or give the username, and any other name answers
 `409 mailbox_name_mismatch`. An account without a username and without a mailbox
-answers `409 username_required`.
+answers `409 username_required`. An account without a mailbox that was not made
+with an invitation answers `403 mail_invitation_required` on both routes.
+Accounts from before migration 0094 count as invited.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
 
@@ -1508,7 +1508,8 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `super` role and a fresh step-up, write `user.sync_licence.grant` or
   `user.sync_licence.end` to the audit chain in the same transaction, and
   answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
-  out grants a licence with no end. They never change a licence the billing
+  out grants a licence with no end. Hosted Sync no longer needs a licence, and
+  the admin console does not show them. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
 - `GET /v1/admin/users/{accountID}/billing` needs `users:read`, exists only

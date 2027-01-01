@@ -8,10 +8,10 @@ import { REASON_WITHHELD, type Measure } from '../../lib/withheld'
 import type { Message, PageState, SessionState } from '../../session/session.svelte'
 import { refundSentence, type RefundAction, type RefundAnswer, type RefundPreview } from './refund'
 
-type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; licenceEnd: string; refundReason: string; refundAction: '' | RefundAction; limitHour: number | null; limitDay: number | null; limitDays: number }
+type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; refundReason: string; refundAction: '' | RefundAction; limitHour: number | null; limitDay: number | null; limitDays: number }
 
 function emptyForm(): ConfirmationForm {
-  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', licenceEnd: '', refundReason: '', refundAction: '', limitHour: null, limitDay: null, limitDays: 7 }
+  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', refundReason: '', refundAction: '', limitHour: null, limitDay: null, limitDays: 7 }
 }
 
 type Subject = keyof typeof END_OF
@@ -326,11 +326,6 @@ export class AccountsState implements PageState {
       if (details.trim()) payload.details = details.trim()
     }
     return payload
-  }
-
-  grantSync() {
-    const end = this.form.licenceEnd
-    return this.confirm('sync-licence', 'POST', end ? { expiresAt: new Date(`${end}T23:59:59`).toISOString() } : {})
   }
 
   async remove() {

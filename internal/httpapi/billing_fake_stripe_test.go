@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -593,13 +594,13 @@ func (e *billingEnv) verifiedAccount(id string) (syncHostAccount, string) {
 	return account, e.webSession(account.id)
 }
 
-func (e *billingEnv) canUpload(account syncHostAccount) bool {
+func (e *billingEnv) paidForSync(account syncHostAccount) bool {
 	e.t.Helper()
-	recorder, _, ok := e.authenticate("upload", account.token, e.nextIP())
-	if !ok && recorder.Code != http.StatusPaymentRequired {
-		e.t.Fatalf("the upload check failed for another reason: %d %s", recorder.Code, recorder.Body.String())
+	products, err := e.accounts.ActiveProducts(context.Background(), account.id)
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	return ok
+	return slices.Contains(products, accounts.SyncProduct)
 }
 
 func (e *billingEnv) subscribe(account syncHostAccount, session, subscription string) {

@@ -183,34 +183,21 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 		input.AllowPublic = false
 	}
 
-	eligible := input.AllowPublic
-	uniform := false
 	inviteUsable := false
-	if !eligible && len(input.InviteHash) > 0 {
+	if len(input.InviteHash) > 0 {
 		inviteUsable, err = lockRegistrationInvite(ctx, tx, input.InviteHash, input.Email)
 		if err != nil {
 			return User{}, err
 		}
 	}
-	if !eligible {
-		var status string
-		err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, input.Email).Scan(&status)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return User{}, err
-		case status == "registered", status == "revoked":
-			uniform = true
-		default:
-			eligible = status == "eligible"
-		}
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM sesame_beta_eligibility WHERE email = $1 FOR UPDATE`, input.Email).Scan(&status)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return User{}, err
 	}
-	inviteUsed := false
-	if !eligible && !uniform && inviteUsable {
-		eligible = true
-		inviteUsed = true
-	}
-	if uniform || !eligible {
+	inviteUsed := status == "" && inviteUsable
+	invited := status == "eligible" || inviteUsed
+	if !invited && !input.AllowPublic {
 		return User{}, ErrRegistrationNotCreated
 	}
 
@@ -221,12 +208,12 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	user := User{ID: accountID, Email: input.Email, BetaAccess: true}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_accounts (
-			id, email, password_hash, beta_access,
+			id, email, password_hash, beta_access, mail_invited,
 			terms_accepted_at, terms_version,
 			privacy_acknowledged_at, privacy_version
 		)
-		VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7)
-	`, user.ID, user.Email, input.PasswordHash,
+		VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $8)
+	`, user.ID, user.Email, input.PasswordHash, invited,
 		input.TermsAcceptedAt, input.TermsVersion,
 		input.PrivacyAcknowledgedAt, input.PrivacyVersion)
 	if isUniqueViolation(err) {

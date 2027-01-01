@@ -774,6 +774,79 @@ func TestAContactCodeExpiresByTheClockAfterTheLock(t *testing.T) {
 	}
 }
 
+func mailInvited(t *testing.T, db *sql.DB, column, value string) bool {
+	t.Helper()
+	var invited bool
+	if err := db.QueryRowContext(context.Background(), `SELECT mail_invited FROM sesame_accounts WHERE `+column+` = $1`, value).Scan(&invited); err != nil {
+		t.Fatalf("read the Mail invitation of %s: %v", value, err)
+	}
+	return invited
+}
+
+func TestPublicSignUpGivesMailOnlyToInvitedPeople(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	claims := signupClaims(t, db)
+
+	deleteUsernameOnCleanup(t, db, "fictional-passerby")
+	if _, err := store.RegisterWithUsername(ctx, signupInput(t, claims, "fictional-passerby", 91)); err != nil {
+		t.Fatal(err)
+	}
+	if mailInvited(t, db, "username", "fictional-passerby") {
+		t.Fatal("a sign-up without an invite was given Mail")
+	}
+
+	deleteUsernameOnCleanup(t, db, "fictional-guest")
+	guest := signupInput(t, claims, "fictional-guest", 92)
+	guest.InviteHash = seedInvite(t, db, "code-guest", nil, 0, time.Hour, false)
+	if _, err := store.RegisterWithUsername(ctx, guest); err != nil {
+		t.Fatal(err)
+	}
+	if !mailInvited(t, db, "username", "fictional-guest") {
+		t.Fatal("an invited sign-up was not given Mail")
+	}
+
+	for index, name := range []string{"fictional-reuse", "fictional-late"} {
+		deleteUsernameOnCleanup(t, db, name)
+		input := signupInput(t, claims, name, byte(93+index))
+		input.InviteHash = guest.InviteHash
+		if name == "fictional-late" {
+			input.InviteHash = seedInvite(t, db, "code-late", nil, 0, -time.Hour, false)
+		}
+		if _, err := store.RegisterWithUsername(ctx, input); !errors.Is(err, ErrNotEligible) {
+			t.Fatalf("%s: %v, want ErrNotEligible", name, err)
+		}
+		if countAccountsNamed(t, db, name) != 0 || nameTaken(t, claims, name) {
+			t.Fatalf("%s: the refused sign-up left an account or a claim", name)
+		}
+	}
+
+	for index, invited := range []bool{false, true} {
+		email := []string{"passerby@example.invalid", "guest@example.invalid"}[index]
+		clear := func() {
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE email = $1`, email)
+			_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_beta_eligibility WHERE email = $1`, email)
+		}
+		clear()
+		t.Cleanup(clear)
+		now := time.Now().UTC()
+		input := Registration{
+			Email: email, PasswordHash: "fictional-signup-hash", AllowPublic: true,
+			VerificationTokenHash: HashSessionToken("fictional-verification-" + email), VerificationExpiresAt: now.Add(time.Hour),
+			TermsAcceptedAt: now, TermsVersion: "fictional-terms", PrivacyAcknowledgedAt: now, PrivacyVersion: "fictional-privacy",
+		}
+		if invited {
+			input.InviteHash = seedInvite(t, db, "code-email-guest", email, 0, time.Hour, false)
+		}
+		if _, err := store.RegisterEligible(ctx, input); err != nil {
+			t.Fatalf("%s: %v", email, err)
+		}
+		if got := mailInvited(t, db, "email", email); got != invited {
+			t.Fatalf("%s: Mail invitation = %v, want %v", email, got, invited)
+		}
+	}
+}
+
 func TestMailRegistrationRechecksThePauseInBothTransactions(t *testing.T) {
 	store, db := lifecycleTestStore(t)
 	ctx := context.Background()
