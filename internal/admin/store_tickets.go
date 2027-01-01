@@ -17,6 +17,8 @@ const notClosedTicketCondition = "status IN ('open', 'in_progress', 'waiting')"
 const pastFirstReplyDeadline = "first_response_at IS NULL AND created_at < NOW() - INTERVAL '24 hours'"
 const activeQueueOrder = `CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC, t.id`
 
+const unreadableSubject = "This subject cannot be read"
+
 func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size int) ([]TicketSummary, int, error) {
 	if page < 1 {
 		page = 1
@@ -68,7 +70,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	}
 	args = append(args, size, (page-1)*size)
 	query := fmt.Sprintf(`
-		SELECT t.id, t.email, t.subject, t.status, t.priority, t.category, t.app_version, t.diagnostic_code, t.browser_integration, t.request_id,
+		SELECT t.id, t.email, t.subject, t.text_encrypted, t.status, t.priority, t.category, t.app_version, t.diagnostic_code, t.browser_integration, t.request_id,
 		       t.assigned_admin_id, t.created_at, t.updated_at, t.first_response_at, t.closed_at, NOW(),
 		       (SELECT COUNT(*) FROM sesame_support_messages m WHERE m.ticket_id = t.id),
 		       COALESCE((SELECT a.username FROM sesame_accounts a WHERE a.id = t.account_id), '')
@@ -85,14 +87,15 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 	tickets := []TicketSummary{}
 	for rows.Next() {
 		var t TicketSummary
+		var encrypted bool
 		var now time.Time
 		var assigned sql.NullString
 		var firstResponse, closedAt sql.NullTime
-		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
+		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &encrypted, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
-		if t.Subject, err = s.text.Open(accounts.TicketSubjectText, t.ID, t.Subject); err != nil {
-			return nil, 0, err
+		if t.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, t.ID, t.Subject); err != nil {
+			t.Subject = unreadableSubject
 		}
 		if assigned.Valid {
 			id := assigned.String
@@ -116,7 +119,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 }
 
 func (s *Store) ticketsWithSubject(ctx context.Context, tx *sql.Tx, words, where string, args []any) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT t.id, t.subject FROM sesame_support_requests t WHERE "+where, args...)
+	rows, err := tx.QueryContext(ctx, "SELECT t.id, t.subject, t.text_encrypted FROM sesame_support_requests t WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +127,12 @@ func (s *Store) ticketsWithSubject(ctx context.Context, tx *sql.Tx, words, where
 	matches := []string{}
 	for rows.Next() {
 		var id, subject string
-		if err := rows.Scan(&id, &subject); err != nil {
+		var encrypted bool
+		if err := rows.Scan(&id, &subject, &encrypted); err != nil {
 			return nil, err
 		}
-		if subject, err = s.text.Open(accounts.TicketSubjectText, id, subject); err != nil {
-			return nil, err
+		if subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, id, subject); err != nil {
+			continue
 		}
 		if strings.Contains(strings.ToLower(subject), strings.ToLower(words)) {
 			matches = append(matches, id)
@@ -147,9 +151,10 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	var d TicketDetail
 	var now time.Time
 	var accountID, assigned, abuseOutcome sql.NullString
+	var encrypted bool
 	var firstResponse, closedAt, abuseDecidedAt, abuseReleasedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT request.id, request.email, request.subject, request.status, request.priority, request.category, request.app_version,
+		SELECT request.id, request.email, request.subject, request.text_encrypted, request.status, request.priority, request.category, request.app_version,
 		       request.diagnostic_code, request.browser_integration, request.request_id,
 		       request.account_id, request.assigned_admin_id, request.created_at, request.updated_at, request.first_response_at, request.closed_at, NOW(),
 		       COALESCE((SELECT position FROM (
@@ -162,14 +167,14 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		LEFT JOIN sesame_diagnostics_reports report ON report.id = request.diagnostic_report_id AND report.expires_at > NOW()
 		LEFT JOIN sesame_accounts account ON account.id = request.account_id
 		WHERE request.id = $1
-	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &abuseReleasedAt, &d.AccountUsername)
+	`, ticketID).Scan(&d.ID, &d.Email, &d.Subject, &encrypted, &d.Status, &d.Priority, &d.Category, &d.AppVersion, &d.DiagnosticCode, &d.BrowserIntegration, &d.RequestID, &accountID, &assigned, &d.CreatedAt, &d.UpdatedAt, &firstResponse, &closedAt, &now, &d.QueuePosition, &d.DiagnosticReportCode, &abuseOutcome, &abuseDecidedAt, &abuseReleasedAt, &d.AccountUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TicketDetail{}, ErrNotFound
 	}
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	if d.Subject, err = s.text.Open(accounts.TicketSubjectText, d.ID, d.Subject); err != nil {
+	if d.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, d.ID, d.Subject); err != nil {
 		return TicketDetail{}, err
 	}
 	if accountID.Valid {
@@ -217,7 +222,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	d.setFirstReplyDeadline(now)
 
 	msgRows, err := s.db.QueryContext(ctx, `
-		SELECT message.id, message.author_role, message.admin_email, message.body, message.sent_via_email, message.created_at,
+		SELECT message.id, message.author_role, message.admin_email, message.body, message.text_encrypted, message.sent_via_email, message.created_at,
 			COALESCE(email.status, ''), COALESCE(email.attempts, 0), email.next_attempt_at
 		FROM sesame_support_messages message
 		LEFT JOIN LATERAL (
@@ -233,12 +238,13 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	d.Messages = []TicketMessage{}
 	for msgRows.Next() {
 		var m TicketMessage
+		var encrypted bool
 		var emailStatus sql.NullString
 		var nextAttempt sql.NullTime
-		if err := msgRows.Scan(&m.ID, &m.AuthorRole, &m.AdminEmail, &m.Body, &m.SentViaEmail, &m.CreatedAt, &emailStatus, &m.EmailAttempts, &nextAttempt); err != nil {
+		if err := msgRows.Scan(&m.ID, &m.AuthorRole, &m.AdminEmail, &m.Body, &encrypted, &m.SentViaEmail, &m.CreatedAt, &emailStatus, &m.EmailAttempts, &nextAttempt); err != nil {
 			return TicketDetail{}, err
 		}
-		if m.Body, err = s.text.Open(accounts.SupportMessageText, m.ID, m.Body); err != nil {
+		if m.Body, err = s.text.Open(encrypted, accounts.SupportMessageText, m.ID, m.Body); err != nil {
 			return TicketDetail{}, err
 		}
 		if emailStatus.Valid && emailStatus.String != "" {
@@ -255,7 +261,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	}
 
 	noteRows, err := s.db.QueryContext(ctx, `
-		SELECT id, admin_email, body, created_at
+		SELECT id, admin_email, body, text_encrypted, created_at
 		FROM sesame_support_notes WHERE ticket_id = $1 ORDER BY created_at
 	`, ticketID)
 	if err != nil {
@@ -265,10 +271,11 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	d.Notes = []TicketNote{}
 	for noteRows.Next() {
 		var n TicketNote
-		if err := noteRows.Scan(&n.ID, &n.AdminEmail, &n.Body, &n.CreatedAt); err != nil {
+		var encrypted bool
+		if err := noteRows.Scan(&n.ID, &n.AdminEmail, &n.Body, &encrypted, &n.CreatedAt); err != nil {
 			return TicketDetail{}, err
 		}
-		if n.Body, err = s.text.Open(accounts.SupportNoteText, n.ID, n.Body); err != nil {
+		if n.Body, err = s.text.Open(encrypted, accounts.SupportNoteText, n.ID, n.Body); err != nil {
 			return TicketDetail{}, err
 		}
 		d.Notes = append(d.Notes, n)
@@ -346,9 +353,9 @@ func (s *Store) addStaffMessage(ctx context.Context, tx *sql.Tx, actor Account, 
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email)
-		VALUES ($1, $2, 'staff', $3, $4, $5, $6)
-	`, messageID, ticketID, actor.ID, actor.Email, sealed, sentViaEmail)
+		INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email, text_encrypted)
+		VALUES ($1, $2, 'staff', $3, $4, $5, $6, $7)
+	`, messageID, ticketID, actor.ID, actor.Email, sealed, sentViaEmail, s.text.Encrypts())
 	return err
 }
 
@@ -373,10 +380,10 @@ func (s *Store) AddTicketNote(ctx context.Context, actor Account, ticketID, body
 			return ErrNotFound
 		}
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO sesame_support_notes (id, ticket_id, admin_id, admin_email, body)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO sesame_support_notes (id, ticket_id, admin_id, admin_email, body, text_encrypted)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			RETURNING id, admin_email, created_at
-		`, noteID, ticketID, actor.ID, actor.Email, sealed).Scan(&note.ID, &note.AdminEmail, &note.CreatedAt); err != nil {
+		`, noteID, ticketID, actor.ID, actor.Email, sealed, s.text.Encrypts()).Scan(&note.ID, &note.AdminEmail, &note.CreatedAt); err != nil {
 			return err
 		}
 		return nil

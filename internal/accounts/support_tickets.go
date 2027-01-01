@@ -88,10 +88,10 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 		priority = "normal"
 	}
 	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id, priority)
+		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id, priority, text_encrypted)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open',
-			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()), $11)
-	`, id, owner, input.Email, subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority); err != nil {
+			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()), $11, $12)
+	`, id, owner, input.Email, subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority, s.text.Encrypts()); err != nil {
 		return "", err
 	}
 	if err := s.addUserMessage(ctx, tx, messageID, id, input.Message); err != nil {
@@ -109,15 +109,15 @@ func (s *PostgresStore) addUserMessage(ctx context.Context, tx *sql.Tx, messageI
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO sesame_support_messages (id, ticket_id, author_role, body)
-		VALUES ($1, $2, 'user', $3)
-	`, messageID, ticketID, sealed)
+		INSERT INTO sesame_support_messages (id, ticket_id, author_role, body, text_encrypted)
+		VALUES ($1, $2, 'user', $3, $4)
+	`, messageID, ticketID, sealed, s.text.Encrypts())
 	return err
 }
 
 func (s *PostgresStore) SupportTicketsForAccount(ctx context.Context, accountID string) ([]SupportTicketSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT ticket.id, ticket.subject, ticket.status, ticket.category, ticket.app_version, ticket.diagnostic_code, ticket.browser_integration, ticket.request_id,
+		SELECT ticket.id, ticket.subject, ticket.text_encrypted, ticket.status, ticket.category, ticket.app_version, ticket.diagnostic_code, ticket.browser_integration, ticket.request_id,
 			ticket.created_at, ticket.updated_at, ticket.closed_at, ticket.closed_by_system, ticket.account_reopen_until,
 			(SELECT COUNT(*) FROM sesame_support_messages message WHERE message.ticket_id = ticket.id),
 			(SELECT COUNT(*) FROM sesame_support_messages message
@@ -134,11 +134,12 @@ func (s *PostgresStore) SupportTicketsForAccount(ctx context.Context, accountID 
 	tickets := make([]SupportTicketSummary, 0)
 	for rows.Next() {
 		var ticket SupportTicketSummary
+		var encrypted bool
 		var closedAt, reopenUntil sql.NullTime
-		if err := rows.Scan(&ticket.ID, &ticket.Subject, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount); err != nil {
+		if err := rows.Scan(&ticket.ID, &ticket.Subject, &encrypted, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount); err != nil {
 			return nil, err
 		}
-		if ticket.Subject, err = s.text.Open(TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
+		if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
 			return nil, err
 		}
 		if closedAt.Valid {
@@ -154,22 +155,23 @@ func (s *PostgresStore) SupportTicketsForAccount(ctx context.Context, accountID 
 
 func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, ticketID string) (SupportTicketDetail, error) {
 	var ticket SupportTicketDetail
+	var encrypted bool
 	var closedAt, reopenUntil sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, subject, status, category, app_version, diagnostic_code, browser_integration, request_id, created_at, updated_at, closed_at, closed_by_system, account_reopen_until,
+		SELECT id, subject, text_encrypted, status, category, app_version, diagnostic_code, browser_integration, request_id, created_at, updated_at, closed_at, closed_by_system, account_reopen_until,
 			(SELECT COUNT(*) FROM sesame_support_messages message WHERE message.ticket_id = sesame_support_requests.id),
 			(SELECT COUNT(*) FROM sesame_support_messages message WHERE message.ticket_id = sesame_support_requests.id
 			 AND message.author_role = 'staff' AND message.created_at > sesame_support_requests.account_last_read_at)
 		FROM sesame_support_requests
 		WHERE id = $1 AND account_id = $2
-	`, ticketID, accountID).Scan(&ticket.ID, &ticket.Subject, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount)
+	`, ticketID, accountID).Scan(&ticket.ID, &ticket.Subject, &encrypted, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SupportTicketDetail{}, ErrNotFound
 	}
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
+	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	if closedAt.Valid {
@@ -179,7 +181,7 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 	ticket.CanClose = ticket.Status != "closed"
 	ticket.CanReopen = ticket.Status == "closed" && reopenUntil.Valid && reopenUntil.Time.After(time.Now().UTC())
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, author_role, body, created_at
+		SELECT id, author_role, body, text_encrypted, created_at
 		FROM sesame_support_messages
 		WHERE ticket_id = $1
 		ORDER BY created_at
@@ -191,10 +193,11 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 	ticket.Messages = make([]SupportTicketMessage, 0)
 	for rows.Next() {
 		var message SupportTicketMessage
-		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &message.CreatedAt); err != nil {
+		var encrypted bool
+		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(SupportMessageText, message.ID, message.Body); err != nil {
+		if message.Body, err = s.text.Open(encrypted, SupportMessageText, message.ID, message.Body); err != nil {
 			return SupportTicketDetail{}, err
 		}
 		ticket.Messages = append(ticket.Messages, message)
@@ -376,22 +379,23 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 		return SupportTicketDetail{}, err
 	}
 	var ticket SupportTicketDetail
+	var encrypted bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, subject, status, category, app_version, diagnostic_code, browser_integration, request_id, created_at, updated_at,
+		SELECT id, subject, text_encrypted, status, category, app_version, diagnostic_code, browser_integration, request_id, created_at, updated_at,
 			(SELECT COUNT(*) FROM sesame_support_messages message WHERE message.ticket_id = sesame_support_requests.id)
 		FROM sesame_support_requests
 		WHERE id = $1
-	`, ticketID).Scan(&ticket.ID, &ticket.Subject, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &ticket.MessageCount)
+	`, ticketID).Scan(&ticket.ID, &ticket.Subject, &encrypted, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &ticket.MessageCount)
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
+	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	ticket.CanClose = false
 	ticket.CanReopen = false
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, author_role, body, created_at
+		SELECT id, author_role, body, text_encrypted, created_at
 		FROM sesame_support_messages
 		WHERE ticket_id = $1
 		ORDER BY created_at
@@ -403,10 +407,11 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 	ticket.Messages = make([]SupportTicketMessage, 0)
 	for rows.Next() {
 		var message SupportTicketMessage
-		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &message.CreatedAt); err != nil {
+		var encrypted bool
+		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(SupportMessageText, message.ID, message.Body); err != nil {
+		if message.Body, err = s.text.Open(encrypted, SupportMessageText, message.ID, message.Body); err != nil {
 			return SupportTicketDetail{}, err
 		}
 		ticket.Messages = append(ticket.Messages, message)

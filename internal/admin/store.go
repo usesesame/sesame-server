@@ -66,26 +66,37 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) PoolStats() sql.DBStats { return s.db.Stats() }
 
 func (s *Store) UnreadableSecrets(ctx context.Context) ([]string, error) {
+	_, unreadable, err := s.checkSecrets(ctx)
+	return unreadable, err
+}
+
+func (s *Store) EncryptionKeyConfirmed(ctx context.Context) (bool, error) {
+	readable, unreadable, err := s.checkSecrets(ctx)
+	return err == nil && readable > 0 && len(unreadable) == 0, err
+}
+
+func (s *Store) checkSecrets(ctx context.Context) (readable int, unreadable []string, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT email, totp_secret FROM sesame_admin_accounts ORDER BY email`)
 	if err != nil {
-		return nil, fmt.Errorf("list admin accounts: %w", err)
+		return 0, nil, fmt.Errorf("list admin accounts: %w", err)
 	}
 	defer rows.Close()
-	var unreadable []string
 	for rows.Next() {
 		var email string
 		var encrypted []byte
 		if err := rows.Scan(&email, &encrypted); err != nil {
-			return nil, fmt.Errorf("read admin account: %w", err)
+			return 0, nil, fmt.Errorf("read admin account: %w", err)
 		}
 		if _, err := decryptSecret(s.encryptionKey, encrypted); err != nil {
 			unreadable = append(unreadable, email)
+		} else {
+			readable++
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate admin accounts: %w", err)
+		return 0, nil, fmt.Errorf("iterate admin accounts: %w", err)
 	}
-	return unreadable, nil
+	return readable, unreadable, nil
 }
 
 func (s *Store) SecretReadable(ctx context.Context, email string) (bool, error) {

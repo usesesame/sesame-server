@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/httpapi"
@@ -125,15 +124,7 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 	if item.Kind == "contact-code" {
 		purpose = contactBodyPurpose(item.ID)
 	}
-	var actionURL string
-	var err error
-	if strings.HasPrefix(item.SealedActionURL, messageSealedPrefix) {
-		var message sealedMessage
-		message, err = w.sealer.OpenMessage(item.Kind, item.To, item.SealedActionURL)
-		actionURL, item.Subject, item.Body = message.ActionURL, message.Subject, message.Body
-	} else {
-		actionURL, err = w.sealer.Open(purpose, item.To, item.SealedActionURL)
-	}
+	actionURL, err := w.sealer.Open(purpose, item.To, item.SealedActionURL)
 	if err != nil {
 		return fmt.Errorf("open action URL: %w", err)
 	}

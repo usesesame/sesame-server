@@ -34,7 +34,7 @@ func testOutbox(t *testing.T) (*PostgresOutbox, *ActionURLSealer, *sql.DB) {
 		t.Fatalf("clear email outbox: %v", err)
 	}
 	sealer := testActionURLSealer(t)
-	return NewPostgresOutbox(db, sealer), sealer, db
+	return NewPostgresOutbox(db, sealer, nil), sealer, db
 }
 
 func lockDatabaseTest(t *testing.T, db *sql.DB) {
@@ -149,15 +149,14 @@ func TestPollReturnsOnlyDueMessagesAndMarksDelivery(t *testing.T) {
 		t.Fatalf("poll = %+v, want only %s", items, due)
 	}
 	item := items[0]
-	if item.Kind != "verify-email" || item.To != outboxTestRecipient {
+	if item.Kind != "verify-email" || item.To != outboxTestRecipient || item.Subject != "Verify your Sesame account email" || item.Body != "Open this link to verify your Sesame account." {
 		t.Fatalf("claimed item = %+v", item)
 	}
 	if item.SealedActionURL == "https://account.example.invalid/verify?token=fictional" || strings.Contains(item.SealedActionURL, "fictional") {
 		t.Fatalf("claimed item kept a plaintext action URL: %+v", item)
 	}
-	opened, err := sealer.OpenMessage("verify-email", outboxTestRecipient, item.SealedActionURL)
-	if err != nil || opened.ActionURL != "https://account.example.invalid/verify?token=fictional" || opened.Subject != "Verify your Sesame account email" || opened.Body != "Open this link to verify your Sesame account." {
-		t.Fatalf("claimed message opened to %+v, %v", opened, err)
+	if opened, err := sealer.Open("verify-email", outboxTestRecipient, item.SealedActionURL); err != nil || opened != "https://account.example.invalid/verify?token=fictional" {
+		t.Fatalf("claimed action URL opened to %q, %v", opened, err)
 	}
 	if item.Attempts != 0 {
 		t.Fatalf("claimed item = %+v", item)
@@ -212,9 +211,9 @@ func TestEnqueueStoresASealedActionURL(t *testing.T) {
 	if stored == "" || stored == "https://account.example.invalid/verify?token=fictional" || strings.Contains(stored, "fictional") {
 		t.Fatalf("stored action URL = %q, want a sealed value without the token", stored)
 	}
-	opened, err := sealer.OpenMessage("verify-email", outboxTestRecipient, stored)
-	if err != nil || opened.ActionURL != "https://account.example.invalid/verify?token=fictional" {
-		t.Fatalf("stored action URL opened to %+v, %v", opened, err)
+	opened, err := sealer.Open("verify-email", outboxTestRecipient, stored)
+	if err != nil || opened != "https://account.example.invalid/verify?token=fictional" {
+		t.Fatalf("stored action URL opened to %q, %v", opened, err)
 	}
 }
 

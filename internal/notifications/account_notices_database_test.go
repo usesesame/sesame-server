@@ -1,13 +1,16 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -56,7 +59,7 @@ func noticeMessage(accountID string) httpapi.AccountEmail {
 
 func queuedFor(t *testing.T, db *sql.DB, accountID string) (map[string]int, int) {
 	t.Helper()
-	rows, err := db.QueryContext(context.Background(), `SELECT to_email FROM sesame_email_outbox WHERE kind = 'security-password-changed'`)
+	rows, err := db.QueryContext(context.Background(), `SELECT to_email FROM sesame_email_outbox WHERE body = 'Fictional notice body.'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +185,8 @@ func TestEveryAccountNoticeKindIsRecorded(t *testing.T) {
 }
 
 func TestASuspensionStatementKeepsItsReasonThroughTheOutbox(t *testing.T) {
-	outbox, sealer, db := testOutbox(t)
+	outbox, _, db := testOutbox(t)
 	store := testdb.Open(t, accounts.Open)
-	store.UseTextSealer(sealer.text)
 	sender := NewOutboxEmailSender(outbox)
 	ctx := context.Background()
 	id := seedNoticeAccount(t, db, "suspension", "", "notice-suspension@example.invalid", true)
@@ -209,5 +211,26 @@ func TestASuspensionStatementKeepsItsReasonThroughTheOutbox(t *testing.T) {
 	statement, found, err := store.LatestSuspensionStatement(ctx, id)
 	if err != nil || !found || statement.Subject != "Fictional suspension statement" {
 		t.Fatalf("the statement sent through the outbox = %+v %v %v", statement, found, err)
+	}
+}
+
+func TestANoticeSentByEmailIsStoredEncrypted(t *testing.T) {
+	_, sealer, db := testOutbox(t)
+	text, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox, store, ctx := NewPostgresOutbox(db, sealer, text), testdb.Open(t, accounts.Open), context.Background()
+	store.UseTextSealer(text)
+	id := seedNoticeAccount(t, db, "encrypted", "", "notice-encrypted@example.invalid", true)
+	if err := outbox.EnqueueAccountNotice(ctx, noticeMessage(id)); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := db.QueryRowContext(ctx, `SELECT subject || body FROM sesame_account_notices WHERE account_id = $1`, id).Scan(&stored); err != nil || strings.Contains(stored, "Fictional") {
+		t.Fatalf("stored notice = %q, %v", stored, err)
+	}
+	if notices, err := store.ListNotices(ctx, id); err != nil || len(notices) != 1 || notices[0].Body != "Fictional notice body." {
+		t.Fatalf("notices = %+v, %v", notices, err)
 	}
 }

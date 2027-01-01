@@ -89,6 +89,6 @@ func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, a
 	if err != nil || !pending || !suspendedAccount.Valid {
 		return RecoveryState{Pending: pending}, err
 	}
-	statement, err := accounts.SuspensionStatement(ctx, o.db, o.sealer.text, suspendedAccount.String)
+	statement, err := accounts.SuspensionStatement(ctx, o.db, suspendedAccount.String)
 	return RecoveryState{Pending: true, Suspended: true, Statement: statement}, err
 }

@@ -33,7 +33,7 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 	const origin = "https://account.example.invalid"
 	handler := httpapi.New(httpapi.Config{
 		Accounts: store, AllowedOrigin: origin, WebBaseURL: origin, RegistrationMode: "public", RegisterWorkBits: httpapi.WorkProofOff,
-		EmailSender:     NewOutboxEmailSender(NewPostgresOutbox(db, testActionURLSealer(t))),
+		EmailSender:     NewOutboxEmailSender(NewPostgresOutbox(db, testActionURLSealer(t), nil)),
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})
 	register := func(octet int) *httptest.ResponseRecorder {

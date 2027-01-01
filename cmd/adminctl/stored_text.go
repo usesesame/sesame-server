@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 	"usesesame.app/backend/internal/authkit"
 )
 
-func openStoredText(input io.Reader, output io.Writer, keyValue string) error {
+func openStoredText(input io.Reader, output, warnings io.Writer, keyValue string) error {
 	key, err := adminstore.ParseEncryptionKey(strings.TrimSpace(keyValue))
 	if err != nil {
 		return err
@@ -31,7 +32,9 @@ func openStoredText(input io.Reader, output io.Writer, keyValue string) error {
 		} else if err != nil {
 			return err
 		}
-		if err := accounts.OpenStoredRow(sealer, item.Table, item.Row); err != nil {
+		if err := accounts.OpenStoredRow(sealer, item.Table, item.Row); errors.Is(err, authkit.ErrTextUnreadable) {
+			fmt.Fprintln(warnings, err)
+		} else if err != nil {
 			return err
 		}
 		if err := encoder.Encode(item.Row); err != nil {
