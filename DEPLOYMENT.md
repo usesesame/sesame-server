@@ -981,7 +981,8 @@ Those are normal.
   `SESAME_ADMIN_ENCRYPTION_KEY`. Otherwise the API stores tickets, messages and
   staff notes readable, logs `Sesame keeps support messages readable in the
   database` for each new one and every hour, and encrypts them later once the
-  key is confirmed. Without the key they stay readable. The sender's address,
+  key is confirmed. Without the key they stay readable, and the API says so
+  once when it starts. The sender's address,
   account notices and queued email, which can hold a staff reply, are always
   readable in the database. Only confirmation codes and action links in queued
   email are encrypted. Backups made before the text was encrypted stay
