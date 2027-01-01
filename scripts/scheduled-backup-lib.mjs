@@ -60,7 +60,9 @@ export function readBackupSettings(env) {
 function readSettingsRecipients(env, databaseRecipients) {
   const recipients = parseBackupRecipients(env.get('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS'))
   if (recipients.length === 0) return databaseRecipients
-  if (recipients.some((recipient) => databaseRecipients.includes(recipient))) {
+  const keyWithoutComment = (recipient) => recipient.split(/\s+/, 2).join(' ')
+  const databaseKeys = databaseRecipients.map(keyWithoutComment)
+  if (recipients.some((recipient) => databaseKeys.includes(keyWithoutComment(recipient)))) {
     throw new Error('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS must not share a key with SESAME_BACKUP_AGE_RECIPIENTS, or one key opens both the database and the settings that decrypt it.')
   }
   return recipients

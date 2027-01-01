@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises'
 import test from 'node:test'
 import { fileIO } from './deploy-io.mjs'
 import { writeEncryptedBackup } from './deploy-release-lib.mjs'
+import { parseEnvText } from './setup-lib.mjs'
 import {
   acquireLock,
   MIN_FREE_BYTES,
@@ -235,10 +236,25 @@ test('the settings copy is encrypted to its own key, so the database key does no
   })
   assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: settingsRecipient }), { database: [RECIPIENT], settings: [settingsRecipient], ok: true, error: null })
   assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: ' ' }), { database: [RECIPIENT], settings: [RECIPIENT], ok: true, error: null })
-  const shared = await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: `${settingsRecipient},${RECIPIENT}` })
-  assert.equal(shared.ok, false)
-  assert.match(shared.error, /must not share a key/)
-  assert.equal(shared.database, undefined)
+  const sharedKeys = [
+    { SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: `${settingsRecipient},${RECIPIENT}` },
+    { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAfictional laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519  AAAAfictional safe copy' },
+  ]
+  for (const values of sharedKeys) {
+    const shared = await usedFor(values)
+    assert.equal(shared.ok, false)
+    assert.match(shared.error, /must not share a key/)
+    assert.equal(shared.database, undefined)
+  }
+  const sshKeys = { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAone laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519 AAAAtwo laptop' }
+  assert.deepEqual(await usedFor(sshKeys), { database: ['ssh-ed25519 AAAAone laptop'], settings: ['ssh-ed25519 AAAAtwo laptop'], ok: true, error: null })
+})
+
+test('the settings key is read in every form that Compose accepts', () => {
+  for (const line of ['NAME=age1settings', 'NAME = age1settings', 'export NAME=age1settings', 'NAME: age1settings', 'export NAME: age1settings']) {
+    const text = `SESAME_BACKUP_AGE_RECIPIENTS=${RECIPIENT}\n${line.replace('NAME', 'SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS')}\n`
+    assert.deepEqual(readBackupSettings(parseEnvText(text)).settingsRecipients, ['age1settings'], line)
+  }
 })
 
 test('a run without off-site settings keeps the local backups and still pings', async () => {
