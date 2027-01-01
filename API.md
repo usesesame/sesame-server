@@ -143,9 +143,9 @@ place.
 These endpoints are read-only. They reject mutation methods and parse no request
 body.
 
-- `GET /v1/plans` returns the free app and Sesame Sync, which is not open yet,
-  including its optional `annualPrice` and the `currency` of both prices,
-  which is `EUR`.
+- `GET /v1/plans` returns the free app and Sesame Sync, which is free too, each with
+  an optional `annualPrice` and its `currency`, which is `EUR`. Whether hosted
+  Sync is open is in `cloudSyncAvailable` from `GET /v1/product/status`.
 - `GET /v1/product/status` returns current phase, platform, account, sign-in, sync,
   and download availability.
 - `GET /v1/project/activity` returns
@@ -962,7 +962,8 @@ billing page to open. Before the mailbox exists, the body may leave out
 `localPart` or give the username, and any other name answers
 `409 mailbox_name_mismatch`. An account without a username and without a mailbox
 answers `409 username_required`. An account without a mailbox that was not made
-with an invitation answers `403 mail_invitation_required` on both routes.
+with an invitation answers `403 mail_invitation_required` on both routes, and
+the database refuses the mailbox too.
 Accounts from before migration 0094 count as invited.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
@@ -1201,7 +1202,9 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
 - `POST /v1/account/billing/checkout` with `{interval:"yearly"}`
   returns `{url}`, a Stripe Checkout address on `stripe.com`. Sesame Sync is
   sold only yearly, so any other interval answers
-  `400 billing_interval_not_offered` without calling Stripe. The session takes
+  `400 billing_interval_not_offered` without calling Stripe. While the
+  published Sync plan has no billing, as now, every checkout answers
+  `409 sync_is_free` without calling Stripe. The session takes
   cards only and always collects the billing address. The first event for the
   subscription after its checkout session is complete binds it to the account
   only if that address is in one of the 27 EU member states. Otherwise it is

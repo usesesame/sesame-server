@@ -6,12 +6,15 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/busyrefusal"
+	"usesesame.app/backend/internal/product"
 )
 
 const (
@@ -112,6 +115,19 @@ func (a *api) billingUser(response http.ResponseWriter, request *http.Request, o
 	return user.ID, true
 }
 
+func (a *api) syncIsSold(ctx context.Context) (bool, error) {
+	if a.config.Admin == nil {
+		return false, nil
+	}
+	plans, err := a.config.Admin.Plans(ctx)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(plans, func(plan adminstore.Plan) bool {
+		return plan.ID == product.ProductSync && plan.Billing != "none"
+	}), nil
+}
+
 func writeBillingUnavailable(response http.ResponseWriter) {
 	writeTemporarilyUnavailable(response, "billing_unavailable", "Billing is temporarily unavailable. Try again shortly.")
 }
@@ -119,6 +135,15 @@ func writeBillingUnavailable(response http.ResponseWriter) {
 func (a *api) accountBillingCheckout(response http.ResponseWriter, request *http.Request) {
 	accountID, ok := a.billingUser(response, request, "billing-checkout")
 	if !ok {
+		return
+	}
+	sold, err := a.syncIsSold(request.Context())
+	if err != nil {
+		writeBillingUnavailable(response)
+		return
+	}
+	if !sold {
+		writeError(response, http.StatusConflict, "sync_is_free", "Sesame Sync is free, so there is nothing to pay.")
 		return
 	}
 	var input billingCheckoutRequest

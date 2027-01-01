@@ -31,8 +31,8 @@ func Plans() []Plan {
 		},
 		{
 			ID: "sync", Product: ProductSync, Name: "Sesame Sync", Price: "0", Currency: "EUR", Billing: "none", Available: true,
-			Description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
-			Includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review"},
+			Description: "Keeps your vault the same on every device you approve.",
+			Includes:    []string{"End-to-end encryption", "Device approval", "Conflict review", "Use our server when it is open, or your own"},
 		},
 	}
 }

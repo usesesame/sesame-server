@@ -3,15 +3,22 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/syncproto"
 )
 
 func (e *syncHostEnv) seedAdmin(id string, role adminstore.Role) adminstore.Account {
@@ -97,6 +104,105 @@ func TestEveryConfirmedAccountSyncsForFreeUnderTheProjectProfile(t *testing.T) {
 		if recorder, _, ok := env.authenticate(operation, account.token, env.nextIP()); !ok {
 			t.Fatalf("%s was refused without a licence: %d %s", operation, recorder.Code, recorder.Body.String())
 		}
+	}
+}
+
+func (e *syncHostEnv) openSignUp() {
+	e.t.Helper()
+	for key, value := range map[string]string{"registration_mode": "public", "desktop_linking_enabled": "true"} {
+		var before sql.NullString
+		if err := e.db.QueryRowContext(context.Background(), `SELECT (SELECT value FROM sesame_feature_flags WHERE key = $1)`, key).Scan(&before); err != nil {
+			e.t.Fatalf("read the %s flag: %v", key, err)
+		}
+		if _, err := e.db.ExecContext(context.Background(), `INSERT INTO sesame_feature_flags (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2`, key, value); err != nil {
+			e.t.Fatalf("set the %s flag: %v", key, err)
+		}
+		e.t.Cleanup(func() {
+			query, arguments := `UPDATE sesame_feature_flags SET value = $2 WHERE key = $1`, []any{key, before.String}
+			if !before.Valid {
+				query, arguments = `DELETE FROM sesame_feature_flags WHERE key = $1`, []any{key}
+			}
+			if _, err := e.db.ExecContext(context.Background(), query, arguments...); err != nil {
+				e.t.Errorf("put the %s flag back: %v", key, err)
+			}
+		})
+	}
+}
+
+func TestAFreshAccountFromEitherSignUpRouteConnectsDesktopsAndSyncs(t *testing.T) {
+	emails := &preHijackEmails{links: map[string]string{}, bodies: map[string]string{}}
+	env := newSyncHostEnv(t, func(config *Config) {
+		config.DeploymentProfile = DeploymentProfileProject
+		config.EmailSender = emails
+		config.RegisterWorkBits = WorkProofOff
+		config.Names = openTestNames(t, config.Accounts.(*accounts.PostgresStore).DB())
+		config.SessionDuration = time.Hour
+		config.RecentAuthDuration = 10 * time.Minute
+		config.AllowedOrigin, config.WebBaseURL = preHijackOrigin, preHijackOrigin
+	})
+	env.openSignUp()
+	web := &preHijackEnv{config: env.config, handler: env.handler, store: env.accounts, db: env.db, emails: emails, ipPrefix: env.ipPrefix + "9"}
+	t.Cleanup(func() {
+		if err := forgetClientRateLimits(env.db, env.config.AdminIPPepper, numberedAddresses(web.ipPrefix, atomic.LoadInt64(&web.ipCounter))...); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, signUp := range []struct {
+		name string
+		run  func(client *preHijackClient) string
+	}{
+		{"username", func(client *preHijackClient) string {
+			return web.signUpWithUsername(t, client, uniqueUsername("fresh")).User.ID
+		}},
+		{"email", func(client *preHijackClient) string {
+			email := web.uniqueEmail("fresh")
+			accountID, _ := web.registerAccount(t, client, email)
+			web.deleteAccountOnCleanup(t, accountID)
+			web.verifyOwner(t, client, email)
+			web.recoverPassword(t, client, email, ownerPassword)
+			return accountID
+		}},
+	} {
+		t.Run(signUp.name, func(t *testing.T) {
+			client := newPreHijackClient(t, web)
+			accountID := signUp.run(client)
+			connect := func(signingID string) syncHostAccount {
+				linked := client.redeemDesktopCode(client.issueDesktopCode(t))
+				if linked.Code != http.StatusCreated {
+					t.Fatalf("connect a desktop = %d: %s", linked.Code, linked.Body.String())
+				}
+				var connection struct {
+					AccessToken string `json:"accessToken"`
+				}
+				decodeBody(t, linked, &connection)
+				_, key, err := ed25519.GenerateKey(rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return syncHostAccount{id: accountID, token: connection.AccessToken, signingID: "device" + strings.Repeat(signingID, 15), key: key}
+			}
+			devices := &syncMailFixture{env: env, owner: connect("a"), newcomer: connect("b"), vaultID: "vaultFresh" + signUp.name + "00001", accountID: accountID}
+			devices.createVault()
+			devices.pairNewcomer()
+			entry, keyPackage := devices.addEntry(2, devices.created.Digest())
+			if approved := devices.call(devices.owner, http.MethodPost, "/v1/sync/devices", map[string]any{"entry": entry, "package": syncMailPackage(keyPackage)}); approved != http.StatusCreated {
+				t.Fatalf("approve the second desktop = %d", approved)
+			}
+			if activated := devices.call(devices.newcomer, http.MethodPost, "/v1/sync/activate", map[string]any{"packageDigest": keyPackage.Digest()}); activated != http.StatusNoContent {
+				t.Fatalf("activate the second desktop = %d", activated)
+			}
+			ciphertext := bytes.Repeat([]byte{9}, 1024)
+			digest := sha256.Sum256(ciphertext)
+			header := syncproto.SignHeader(devices.newcomer.key, syncproto.Header{
+				Version: syncproto.VersionV3, VaultID: devices.vaultID, DeviceID: devices.newcomer.signingID, Revision: 1,
+				VaultEpoch: 1, DeviceListIndex: 2, DeviceListDigest: entry.Digest(),
+				CiphertextDigest: syncMailB64(digest[:]), CiphertextLength: uint64(len(ciphertext)),
+				Nonce: syncMailB64(bytes.Repeat([]byte{5}, syncproto.XChaChaNonceBytes)),
+			})
+			if uploaded := env.signed(devices.newcomer, http.MethodPost, "/v1/sync/snapshots", map[string]any{"header": header, "ciphertext": syncMailB64(ciphertext)}); uploaded.Code != http.StatusCreated {
+				t.Fatalf("upload from the second desktop = %d: %s", uploaded.Code, uploaded.Body.String())
+			}
+		})
 	}
 }
 

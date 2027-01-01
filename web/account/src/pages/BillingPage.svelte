@@ -45,6 +45,7 @@
   $: notFound = available === false || missing
   $: mustVerify = Boolean(account && (!account.ready || verifyRequired))
   $: yearlyPrice = prices?.yearly ? priceFor('yearly') : ''
+  $: syncIsFree = prices !== null && Number(prices.monthly) === 0
   $: if (available === true && account && !started) { started = true; void load() }
 
   onDestroy(() => { if (timer) window.clearTimeout(timer) })
@@ -256,13 +257,15 @@
         {/if}
         {#if plan.state === 'ended' && plan.withdrawnAt}
           <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
-          <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
+          <p class="group-note">The vault on your devices is not affected{syncIsFree ? '' : ', and you can start Sync again below'}.</p>
         {:else if plan.state === 'ended'}
-          <p class="group-note">The vault on your devices is not affected, and you can start Sync again below.</p>
+          <p class="group-note">The vault on your devices is not affected{syncIsFree ? '' : ', and you can start Sync again below'}.</p>
         {:else}
           <p class="group-note">Sesame Sync keeps your encrypted vault the same on every device you approve.</p>
         {/if}
-        {#if mustVerify}
+        {#if syncIsFree}
+          <p class="group-note">It is free now, so you do not need a plan.</p>
+        {:else if mustVerify}
           <p class="group-note">Verify your email address before you start a plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else if !yearlyPrice}
           <p class="group-note">The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>

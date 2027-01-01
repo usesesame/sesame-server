@@ -142,6 +142,19 @@ func TestCheckoutGrantsSyncOnlyFromStripesCurrentAnswer(t *testing.T) {
 	}
 }
 
+func TestNobodyCanPayForSyncWhileItIsFree(t *testing.T) {
+	env := newBillingEnv(t)
+	_, session := env.verifiedAccount("billing-sync-is-free")
+	env.makeSyncFree()
+	refused := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"})
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"sync_is_free"`) {
+		t.Fatalf("checkout for free Sync = %d %s", refused.Code, refused.Body.String())
+	}
+	if calls := env.stripe.count(http.MethodPost, "/v1/checkout/sessions"); calls != 0 {
+		t.Fatalf("the refused checkout reached Stripe %d times", calls)
+	}
+}
+
 func TestEventsInReverseOrderEndInStripesCurrentState(t *testing.T) {
 	env := newBillingEnv(t)
 	account, _ := env.verifiedAccount("billing-http-order")

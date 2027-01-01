@@ -171,7 +171,9 @@ These settings are optional or have a default:
   and never calls Stripe. To turn it on, set `SESAME_STRIPE_SECRET_KEY`,
   `SESAME_STRIPE_WEBHOOK_SECRET`, `SESAME_STRIPE_PRICE_MONTHLY`, and
   `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only.
-  Checkout sells only the yearly price, to billing addresses in the EU, and
+  While the published Sync plan is free, checkout refuses every new purchase
+  even with these keys set. Once a price is published again,
+  checkout sells only the yearly price, to billing addresses in the EU, and
   the monthly price stays configured so that existing monthly subscriptions
   keep working. A purchase from outside the EU is refunded after the charge.
   If the account's Radar plan includes custom rules, a rule on
@@ -609,10 +611,10 @@ If a stage fails, the failure is contained and recorded:
 - Deploying an older release than the recorded one is refused. Re-presenting
   the same release with changed bytes is refused. Artifact identity is
   immutable.
-- A release before migration 0094 lets every account open a Mail mailbox and
-  asks for a licence to sync. Before a rollback to one, set the
-  `registration_mode` flag back to `invite`. An account made on that older
-  release counts as not invited to Mail after the update.
+- A release before migration 0094 asks for a licence to sync, and every account
+  made on it counts as invited to Mail. Before a rollback to one, set the
+  `registration_mode` flag back to `invite`. The database keeps refusing a
+  mailbox for an account made without an invitation on the newer release.
 - A release before migration 0085 never lifts a restriction whose reason is
   withheld. After a rollback to one, run this read-only query at least once a
   day and lift by hand every account it lists:

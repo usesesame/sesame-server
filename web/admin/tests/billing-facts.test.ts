@@ -262,8 +262,7 @@ test('the panel loads again after a refund from the console', async () => {
   const detail = document.querySelector('aside.detail') as HTMLElement
   await within(detail).findByText('FIC-0001')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-  await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
+  await pick(await within(detail).findByLabelText('Reason, shown only to staff'), 'goodwill')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
   await screen.findByText(/^Refunded 10\.00 EUR\./)
   await new Promise((resolve) => setTimeout(resolve, 20))

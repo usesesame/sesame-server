@@ -70,7 +70,7 @@ test('text that is just a complaint about something else finds nothing', () => {
 
 test('the Sync answer says Sesame Sync is free and how to turn it on', () => {
   const entry = HELP_ENTRIES.find((item) => item.id === 'sync-availability')
-  expect(entry?.answer).toBe('Sesame Sync is free with an account. Connect the device to your account first, then turn Sync on in Settings.')
+  expect(entry?.answer).toBe('Sync is free. Connect the device to your account first, then turn Sync on in Settings.')
   expect(entry?.link).toEqual({ label: 'Open Devices', path: '/account/devices' })
 })
 

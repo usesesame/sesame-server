@@ -238,11 +238,11 @@ test('the Sync prefill fits the form length limits', async () => {
   expect(message.validity.valid).toBe(true)
 })
 
-test('the common questions say Sesame Sync is free with an account', async () => {
+test('the common questions say Sync is free and do not promise that our server is open', async () => {
   render(SupportPage, { account: null })
   const question = screen.getByText('Does Sync work yet?')
   const answer = question.closest('details')?.querySelector('p')
-  expect(answer?.textContent).toBe('Yes. Sesame Sync runs on our servers and is free with an account. You can also run the server yourself. Sync is off until you turn it on in Settings.')
+  expect(answer?.textContent).toBe('Yes. It is free, and it works with our server when that is open or with a server you run. Sync is off until you turn it on in Settings.')
   const extension = screen.getByText('Is there a mobile app or browser extension?').closest('details')?.querySelector('p')
   expect(extension?.querySelector('a')?.getAttribute('href')).toBe('https://website.test.invalid/support#pair-browser')
 })

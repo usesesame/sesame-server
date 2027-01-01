@@ -228,7 +228,7 @@ func (s *PostgresStore) RegisterEligible(ctx context.Context, input Registration
 	`, input.VerificationTokenHash, user.ID, TokenVerifyEmail, input.VerificationExpiresAt); err != nil {
 		return User{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_eligibility SET status = 'registered', registered_at = NOW() WHERE email = $1`, input.Email); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sesame_beta_eligibility SET status = 'registered', registered_at = NOW() WHERE email = $1 AND status = 'eligible'`, input.Email); err != nil {
 		return User{}, err
 	}
 	if inviteUsed {

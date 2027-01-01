@@ -847,6 +847,40 @@ func TestPublicSignUpGivesMailOnlyToInvitedPeople(t *testing.T) {
 	}
 }
 
+func TestAWithdrawnInvitationStaysWithdrawnAfterTheAccountIsDeleted(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	ctx := context.Background()
+	const email = "withdrawn@example.invalid"
+	deleteAccount := func() {
+		if _, err := db.ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE email = $1`, email); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear := func() {
+		deleteAccount()
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM sesame_beta_eligibility WHERE email = $1`, email)
+	}
+	clear()
+	t.Cleanup(clear)
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_beta_eligibility (email, status) VALUES ($1, 'revoked')`, email); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := range 2 {
+		now := time.Now().UTC()
+		if _, err := store.RegisterEligible(ctx, Registration{
+			Email: email, PasswordHash: "fictional-signup-hash", AllowPublic: true,
+			VerificationTokenHash: HashSessionToken([]string{"fictional-withdrawn-1", "fictional-withdrawn-2"}[attempt]), VerificationExpiresAt: now.Add(time.Hour),
+			TermsAcceptedAt: now, TermsVersion: "fictional-terms", PrivacyAcknowledgedAt: now, PrivacyVersion: "fictional-privacy",
+		}); err != nil {
+			t.Fatalf("sign-up %d: %v", attempt+1, err)
+		}
+		if mailInvited(t, db, "email", email) {
+			t.Fatalf("sign-up %d gave Mail to someone whose invitation was withdrawn", attempt+1)
+		}
+		deleteAccount()
+	}
+}
+
 func TestMailRegistrationRechecksThePauseInBothTransactions(t *testing.T) {
 	store, db := lifecycleTestStore(t)
 	ctx := context.Background()

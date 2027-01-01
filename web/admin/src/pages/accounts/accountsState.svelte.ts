@@ -6,12 +6,12 @@ import { accountName } from '../../lib/labels'
 import type { InviteCreation, SendingLimit, User } from '../../lib/types'
 import { REASON_WITHHELD, type Measure } from '../../lib/withheld'
 import type { Message, PageState, SessionState } from '../../session/session.svelte'
-import { refundSentence, type RefundAction, type RefundAnswer, type RefundPreview } from './refund'
+import { refundSentence, type RefundAnswer, type RefundPreview } from './refund'
 
-type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; refundReason: string; refundAction: '' | RefundAction; limitHour: number | null; limitDay: number | null; limitDays: number }
+type ConfirmationForm = { reason: string; source: string; details: string; restrictionEnd: string; warnReason: string; refundReason: string; limitHour: number | null; limitDay: number | null; limitDays: number }
 
 function emptyForm(): ConfirmationForm {
-  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', refundReason: '', refundAction: '', limitHour: null, limitDay: null, limitDays: 7 }
+  return { reason: '', source: 'own_initiative', details: '', restrictionEnd: '', warnReason: '', refundReason: '', limitHour: null, limitDay: null, limitDays: 7 }
 }
 
 type Subject = keyof typeof END_OF
@@ -376,15 +376,15 @@ export class AccountsState implements PageState {
 
   async refund() {
     const session = this.#session
-    const { refundReason: reason, refundAction: action } = this.form
-    if (!this.selected || session.busy || session.confirmBusy || !reason || !action || !this.refundPreview) return
+    const { refundReason: reason } = this.form
+    if (!this.selected || session.busy || session.confirmBusy || !reason || !this.refundPreview) return
     const user = this.selected
     const { id } = user
     const settle = this.#settleQuestion()
     session.confirmBusy = true
     session.busy = true
     try {
-      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action, reason, invoiceId: this.refundPreview.payment.invoiceId })
+      const answer = await mutate<RefundAnswer>(`/v1/admin/users/${id}/billing/refund`, 'POST', { action: 'refund_end', reason, invoiceId: this.refundPreview.payment.invoiceId })
       settle()
       this.billingRefresh += 1
       await this.#readAfter(user, refundSentence(answer.refund))

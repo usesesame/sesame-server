@@ -109,6 +109,17 @@ test('the price comes only from the plans response, so a missing yearly price of
   }
 })
 
+test('while Sync is free there is nothing to start or pay', async () => {
+  for (const state of [none, { ...none, state: 'ended' as const }]) {
+    serve(state, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '0', currency: 'EUR' }] }) })
+    open()
+    expect(await screen.findByText('It is free now, so you do not need a plan.')).toBeTruthy()
+    expect(screen.queryByText(/start Sync again|could not be loaded/)).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+    cleanup()
+  }
+})
+
 test('a refusal of an interval no longer sold asks for a reload', async () => {
   serve(none, { 'POST /v1/account/billing/checkout': () => json(400, { error: { code: 'billing_interval_not_offered', message: 'Sesame Sync is sold yearly.' } }) })
   open()

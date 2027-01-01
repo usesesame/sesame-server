@@ -66,7 +66,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
     categories: ['sync', 'general'],
     keywords: ['sync not working', 'sync does not work', 'sync available', 'when is sync', 'sync not available', 'turn on sync', 'enable sync'],
     title: 'Turn on Sesame Sync',
-    answer: 'Sesame Sync is free with an account. Connect the device to your account first, then turn Sync on in Settings.',
+    answer: 'Sync is free. Connect the device to your account first, then turn Sync on in Settings.',
     link: { label: 'Open Devices', path: '/account/devices' },
   },
   {

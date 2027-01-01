@@ -16,8 +16,8 @@ func TestPlanTextMatchesTheWebsite(t *testing.T) {
 			includes:    []string{"Encrypted local vault", "Import from 15 formats", "Nine item types", "2FA codes and recovery details", "Windows Hello and PIN unlock", "Backup, restore, and export", "Sync with your own server"},
 		},
 		"sync": {
-			description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
-			includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review"},
+			description: "Keeps your vault the same on every device you approve.",
+			includes:    []string{"End-to-end encryption", "Device approval", "Conflict review", "Use our server when it is open, or your own"},
 		},
 	}
 	for _, plan := range Plans() {

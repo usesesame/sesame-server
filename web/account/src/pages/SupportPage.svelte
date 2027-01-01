@@ -567,7 +567,7 @@
       <h2 class="section-title" id="faq-title">Common questions</h2>
       <div class="faq-block">
         <details><summary>Can support unlock my vault?</summary><p>No. Use your recovery kit, PIN, or Windows Hello. Without an unlock method, the vault cannot be recovered.</p></details>
-        <details><summary>Does Sync work yet?</summary><p>Yes. Sesame Sync runs on our servers and is free with an account. You can also run the server yourself. Sync is off until you turn it on in Settings.</p></details>
+        <details><summary>Does Sync work yet?</summary><p>Yes. It is free, and it works with our server when that is open or with a server you run. Sync is off until you turn it on in Settings.</p></details>
         <details><summary>Is there a mobile app or browser extension?</summary><p>The Android app is in closed testing. The <a href={`${siteOrigin}/support#pair-browser`}>browser pairing guide</a> lists which extension and desktop versions work together.</p></details>
         <details><summary>Has Sesame been independently reviewed?</summary><p>Not yet. The <a href={`${siteOrigin}/security`}>security page</a> shows what that means for the current release.</p></details>
       </div>
