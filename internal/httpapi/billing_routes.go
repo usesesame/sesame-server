@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
@@ -124,8 +125,13 @@ func (a *api) syncIsSold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return slices.ContainsFunc(plans, func(plan adminstore.Plan) bool {
-		return plan.ID == product.ProductSync && plan.Billing != "none"
+		return plan.ID == product.ProductSync && planIsSold(plan)
 	}), nil
+}
+
+func planIsSold(plan adminstore.Plan) bool {
+	yearlyPrice, err := strconv.ParseFloat(plan.AnnualPrice, 64)
+	return err == nil && yearlyPrice > 0 && plan.Available && plan.Billing != "none"
 }
 
 func writeBillingUnavailable(response http.ResponseWriter) {

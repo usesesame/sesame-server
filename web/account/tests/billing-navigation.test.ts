@@ -36,7 +36,6 @@ beforeEach(() => {
     requested.push(url.pathname)
     if (url.hostname !== 'api.test.invalid') throw new Error(`a request left the fake API: ${url.href}`)
     if (url.pathname === '/v1/account/billing') return new Response(JSON.stringify({ state: 'none', cancelAtPeriodEnd: false }), { status: 200 })
-    if (url.pathname === '/v1/plans') return new Response(JSON.stringify({ plans: [{ id: 'sync', price: '12.50', annualPrice: '125.00', currency: 'SEK' }] }), { status: 200 })
     return new Response(JSON.stringify({ error: { code: 'not_found', message: 'Not found.' } }), { status: 404 })
   }))
   auth.loadAuthState.mockResolvedValue({ state: 'authenticated', account })
@@ -93,7 +92,7 @@ test('with billing on the plan address opens the plan page', async () => {
   window.history.replaceState({}, '', '/account/billing')
   render(App, { initialPath: '/account/billing' })
   expect(await screen.findByRole('heading', { level: 1, name: 'Sync plan' })).toBeTruthy()
-  expect(await screen.findByRole('button', { name: 'Continue to payment' })).toBeTruthy()
+  expect(await screen.findByText('Sync is free, so you do not need a plan.')).toBeTruthy()
   expect((await navigation()).getByRole('link', { name: 'Sync plan' }).getAttribute('aria-current')).toBe('page')
 })
 

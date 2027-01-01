@@ -1202,9 +1202,10 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
 - `POST /v1/account/billing/checkout` with `{interval:"yearly"}`
   returns `{url}`, a Stripe Checkout address on `stripe.com`. Sesame Sync is
   sold only yearly, so any other interval answers
-  `400 billing_interval_not_offered` without calling Stripe. While the
-  published Sync plan has no billing, as now, every checkout answers
-  `409 sync_is_free` without calling Stripe. The session takes
+  `400 billing_interval_not_offered` without calling Stripe. Unless
+  the published Sync plan is available, has billing and has a yearly price
+  above zero, every checkout answers `409 sync_is_free` without calling
+  Stripe, as now. The session takes
   cards only and always collects the billing address. The first event for the
   subscription after its checkout session is complete binds it to the account
   only if that address is in one of the 27 EU member states. Otherwise it is

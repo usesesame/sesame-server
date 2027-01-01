@@ -521,7 +521,7 @@ func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
 	if _, err := env.db.ExecContext(context.Background(), `
 		INSERT INTO sesame_product_plans (id, name, price, annual_price, billing, description, available, includes)
 		VALUES ('sync', 'Sesame Sync', '1.00', '10.00', 'monthly', 'Fictional plan for the billing tests.', TRUE, '["Fictional"]')
-		ON CONFLICT (id) DO UPDATE SET price = '1.00', annual_price = '10.00', billing = 'monthly'
+		ON CONFLICT (id) DO UPDATE SET price = '1.00', annual_price = '10.00', billing = 'monthly', available = TRUE
 	`); err != nil {
 		t.Fatal(err)
 	}

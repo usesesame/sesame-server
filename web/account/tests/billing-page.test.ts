@@ -17,15 +17,11 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return { status, body, headers }
 }
 
-const plans = () => json(200, { plans: [{ id: 'free', price: '0', currency: 'SEK' }, { id: 'sync', price: '12.50', annualPrice: '125.00', currency: 'SEK' }] })
-const sek = (amount: number) => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'SEK' }).format(amount).replace(/\s/g, ' ')
 const longDate = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date(value))
-const longDateTime = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(value))
 
 function serve(state: BillingState | (() => Reply), extra: Record<string, () => Reply> = {}) {
   routes = {
     'GET /v1/account/billing': typeof state === 'function' ? state : () => json(200, state),
-    'GET /v1/plans': plans,
     ...extra,
   }
 }
@@ -64,96 +60,47 @@ function open(options: { account?: Account; available?: boolean | null; path?: s
 const none: BillingState = { state: 'none', cancelAtPeriodEnd: false }
 const active: BillingState = { state: 'active', interval: 'yearly', currentPeriodEnd: '2027-01-15T09:00:00Z', cancelAtPeriodEnd: false }
 
-test('with no plan it explains Sync, shows only the yearly price from the server, says who it is sold to and has one primary action', async () => {
-  serve(none)
-  open()
-  expect(await screen.findByRole('heading', { level: 2, name: 'Sesame Sync' })).toBeTruthy()
-  expect(screen.getByText('Sesame Sync keeps your encrypted vault the same on every device you approve.')).toBeTruthy()
-  expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
-  expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
-  expect(screen.getByText('Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.')).toBeTruthy()
-  expect(screen.queryByRole('radio')).toBeNull()
-  const buttons = screen.getAllByRole('button')
-  expect(buttons.map((button) => button.textContent)).toEqual(['Continue to payment'])
-  expect(buttons[0].className).toBe('button')
-  expect(screen.queryByRole('alert')).toBeNull()
-})
-
-test('starting checkout asks for the yearly price and sends the browser to the Stripe address the server returned', async () => {
-  serve(none, { 'POST /v1/account/billing/checkout': () => json(200, { url: 'https://checkout.stripe.com/c/pay/cs_test_fictional0004' }) })
-  const openAddress = open()
-  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
-  await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0004'))
-  expect(requests.find((request) => request.path === '/v1/account/billing/checkout')?.body).toBe(JSON.stringify({ interval: 'yearly' }))
-})
-
-test('a checkout address that is not https on stripe.com is never opened', async () => {
-  for (const address of ['https://checkout.stripe.com.example.invalid/pay', 'http://checkout.stripe.com/c/pay/cs_test_fictional0005']) {
-    serve(none, { 'POST /v1/account/billing/checkout': () => json(200, { url: address }) })
-    const openAddress = open()
-    await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('The payment page address was not on stripe.com, so Sesame did not open it.')
-    expect(openAddress).not.toHaveBeenCalled()
-    cleanup()
-  }
-})
-
-test('the price comes only from the plans response, so a missing yearly price offers no checkout', async () => {
-  for (const reply of [() => json(200, { plans: [{ id: 'sync', price: '12.50', currency: 'SEK' }] }), () => json(503, { error: { code: 'unavailable', message: 'x' } })]) {
-    serve(none, { 'GET /v1/plans': reply })
-    open()
-    expect(await screen.findByText('The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.')).toBeTruthy()
-    expect(screen.queryByText(`${sek(12.5)} a month`)).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
-    cleanup()
-  }
-})
-
-test('while Sync is free there is nothing to start or pay', async () => {
-  for (const state of [none, { ...none, state: 'ended' as const }]) {
-    serve(state, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '0', currency: 'EUR' }] }) })
-    open()
-    expect(await screen.findByText('It is free now, so you do not need a plan.')).toBeTruthy()
-    expect(screen.queryByText(/start Sync again|could not be loaded/)).toBeNull()
-    expect(screen.queryByRole('button')).toBeNull()
-    cleanup()
-  }
-})
-
 test.each([
-  ['payment_due', 'Sync is free now and keeps working.', 'Update payment method'],
-  ['paused', 'Sync is free now and keeps working. You can cancel this plan in Stripe.', 'Manage plan and invoices'],
-] as const)('while Sync is free a %s plan does not say uploads stopped', async (state, text, button) => {
-  serve({ state, interval: 'yearly', cancelAtPeriodEnd: false }, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '0', currency: 'EUR' }] }) })
+  ['none', 'Sesame Sync'],
+  ['ended', 'Your plan has ended'],
+  ['active', 'Your plan'],
+  ['payment_due', 'Payment due'],
+  ['incomplete', 'Payment not finished'],
+  ['paused', 'Your plan is paused'],
+] as const)('with the plan state %s it says Sync is free and offers nothing to buy', async (state, heading) => {
+  serve({ state, interval: 'yearly', cancelAtPeriodEnd: false })
   open()
-  expect(await screen.findByText(text)).toBeTruthy()
-  expect(screen.queryByText(/not upload/)).toBeNull()
-  expect(screen.getByRole('button', { name: button })).toBeTruthy()
-})
-
-test('a refusal of an interval no longer sold asks for a reload', async () => {
-  serve(none, { 'POST /v1/account/billing/checkout': () => json(400, { error: { code: 'billing_interval_not_offered', message: 'Sesame Sync is sold yearly.' } }) })
-  open()
-  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
-  expect((await screen.findByRole('alert')).textContent).toContain('Sesame Sync is now sold yearly only, so nothing was started. Reload the page to start a yearly plan.')
-})
-
-test('an unverified email gets a link to verify it first and no checkout', async () => {
-  serve(none)
-  open({ account: unverified })
-  expect(await screen.findByText(/Verify your email address before you start a plan\./)).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Send the verification email from Overview' }).getAttribute('href')).toBe('/account')
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+  expect(await screen.findByRole('heading', { level: 2, name: heading })).toBeTruthy()
+  expect(screen.getByText('Sync is free, so you do not need a plan.')).toBeTruthy()
+  expect(screen.queryByText(/start Sync again|start again here|not upload|a year/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /Continue to payment|Start Sync/ })).toBeNull()
+  expect(requests.map((request) => request.path)).toEqual(['/v1/account/billing'])
 })
 
 test('a server refusal for an unverified email switches to the verify message', async () => {
-  serve(none, { 'POST /v1/account/billing/checkout': () => json(403, { error: { code: 'email_verification_required', message: 'Verify your email address before you manage Sesame Sync.' } }) })
+  serve(active, { 'POST /v1/account/billing/portal': () => json(403, { error: { code: 'email_verification_required', message: 'Verify your email address before you manage Sesame Sync.' } }) })
   const openAddress = open()
-  await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
-  expect(await screen.findByText(/Verify your email address before you start a plan\./)).toBeTruthy()
+  await fireEvent.click(await screen.findByRole('button', { name: 'Manage plan and invoices' }))
+  expect(await screen.findByText(/Verify your email address before you manage this plan\./)).toBeTruthy()
   expect(openAddress).not.toHaveBeenCalled()
 })
 
+test('each failure to open the Stripe page gets its own sentence', async () => {
+  const cases: [() => Reply, string][] = [
+    [() => json(429, { error: { code: 'too_many_attempts', message: 'Try again later.' } }, { 'Retry-After': '120' }), 'Too many attempts in a short time. Try again in 2 minutes.'],
+    [() => json(503, { error: { code: 'billing_unavailable', message: 'x' } }, { 'Retry-After': '5' }), 'Billing is not available right now. Try again in a few minutes.'],
+    [() => 'network', 'Sesame could not reach the account service. Check your connection and try again.'],
+  ]
+  for (const [reply, message] of cases) {
+    serve(active, { 'POST /v1/account/billing/portal': reply })
+    const openAddress = open()
+    await fireEvent.click(await screen.findByRole('button', { name: 'Manage plan and invoices' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(message)
+    expect(openAddress).not.toHaveBeenCalled()
+    expect((screen.getByRole('button', { name: 'Manage plan and invoices' }) as HTMLButtonElement).disabled).toBe(false)
+    cleanup()
+  }
+})
 test('an active plan shows the interval and next payment and opens the Stripe page', async () => {
   serve(active, { 'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0006' }) })
   const openAddress = open()
@@ -183,36 +130,16 @@ test('a Stripe page address that is not on stripe.com is never opened', async ()
   expect(openAddress).not.toHaveBeenCalled()
 })
 
-test('payment due says what still works until the grace end and offers to update the payment method', async () => {
+test('payment due says Sync keeps working and offers to update the payment method', async () => {
   serve({ state: 'payment_due', interval: 'monthly', currentPeriodEnd: '2026-12-01T00:00:00Z', cancelAtPeriodEnd: false, graceEndsAt: '2026-11-24T18:30:00Z' }, {
     'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0007' }),
   })
   const openAddress = open()
   expect(await screen.findByText('Your last payment did not go through.')).toBeTruthy()
-  expect(screen.getByText(`Sync keeps working until ${longDateTime('2026-11-24T18:30:00Z')}. After that, your devices can still download the synced vault, but new changes are not uploaded.`)).toBeTruthy()
+  expect(screen.getByText('Sync keeps working.')).toBeTruthy()
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Update payment method'])
   await fireEvent.click(screen.getByRole('button', { name: 'Update payment method' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0007'))
-})
-
-test('an ended plan says the vault is not affected and offers to start again', async () => {
-  serve({ state: 'ended', interval: 'monthly', currentPeriodEnd: '2026-10-01T00:00:00Z', cancelAtPeriodEnd: false }, {
-    'POST /v1/account/billing/checkout': () => json(200, { url: 'https://checkout.stripe.com/c/pay/cs_test_fictional0008' }),
-  })
-  const openAddress = open()
-  expect(await screen.findByRole('heading', { level: 2, name: 'Your plan has ended' })).toBeTruthy()
-  expect(screen.getByText('The vault on your devices is not affected, and you can start Sync again below.')).toBeTruthy()
-  expect(screen.getByText(`${sek(125)} a year`)).toBeTruthy()
-  await fireEvent.click(screen.getByRole('button', { name: 'Start Sync again' }))
-  await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test_fictional0008'))
-})
-
-test('a cancelled checkout comes back to the no-plan state with no error', async () => {
-  serve(none)
-  open({ path: '/account/billing' })
-  expect(await screen.findByRole('button', { name: 'Continue to payment' })).toBeTruthy()
-  expect(screen.queryByRole('alert')).toBeNull()
-  expect(screen.queryByText(/confirming your payment/)).toBeNull()
 })
 
 test('returning from checkout confirms with the server and shows success only once the server says the plan is active', async () => {
@@ -245,7 +172,6 @@ test('returning from checkout never shows success from the address alone and say
   expect(await screen.findByText('Stripe has not confirmed a payment yet. If you paid, do not pay again. Check here again in a minute.')).toBeTruthy()
   expect(screen.queryByText(/^Confirming the payment with Stripe is taking longer than usual\. You do not need to pay again\./)).toBeNull()
   expect(screen.queryByText('Your Sesame Sync plan is active.')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Reload page' })).toBeTruthy()
   const checks = requests.filter((request) => request.path === '/v1/account/billing').length
   expect(checks).toBe(7)
@@ -265,24 +191,6 @@ test('returning from checkout keeps checking through a failed check', async () =
   expect(await screen.findByText('Your Sesame Sync plan is active.')).toBeTruthy()
 })
 
-test('each checkout failure gets its own sentence', async () => {
-  const cases: [() => Reply, string][] = [
-    [() => json(409, { error: { code: 'billing_subscription_exists', message: 'x' } }), 'This account already has a Sesame Sync plan, so a new one was not started. Reload the page to see it.'],
-    [() => json(429, { error: { code: 'too_many_attempts', message: 'Try again later.' } }, { 'Retry-After': '120' }), 'Too many attempts in a short time. Try again in 2 minutes.'],
-    [() => json(503, { error: { code: 'billing_unavailable', message: 'x' } }, { 'Retry-After': '5' }), 'Billing is not available right now. Try again in a few minutes.'],
-    [() => 'network', 'Sesame could not reach the account service. Check your connection and try again.'],
-  ]
-  for (const [reply, message] of cases) {
-    serve(none, { 'POST /v1/account/billing/checkout': reply })
-    const openAddress = open()
-    await fireEvent.click(await screen.findByRole('button', { name: 'Continue to payment' }))
-    expect((await screen.findByRole('alert')).textContent).toBe(message)
-    expect(openAddress).not.toHaveBeenCalled()
-    expect((screen.getByRole('button', { name: 'Continue to payment' }) as HTMLButtonElement).disabled).toBe(false)
-    cleanup()
-  }
-})
-
 test('a failure to load the plan state says why and offers to try again', async () => {
   let reply: Reply = json(503, { error: { code: 'billing_unavailable', message: 'x' } }, { 'Retry-After': '5' })
   serve(() => reply)
@@ -290,7 +198,7 @@ test('a failure to load the plan state says why and offers to try again', async 
   expect((await screen.findByRole('alert')).textContent).toContain('Billing is not available right now. Try again in a few minutes.')
   reply = json(200, none)
   await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-  expect(await screen.findByRole('button', { name: 'Continue to payment' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { level: 2, name: 'Sesame Sync' })).toBeTruthy()
 })
 
 test('with billing off the page is not found and makes no request', async () => {
@@ -317,28 +225,26 @@ test('a 404 from the billing state means billing is off and the page is not foun
   expect(await screen.findByRole('heading', { level: 1, name: 'Page not found' })).toBeTruthy()
 })
 
-test('an unfinished payment says what to do and does not offer a second checkout', async () => {
+test('an unfinished payment can be left alone', async () => {
   serve({ state: 'incomplete', interval: 'monthly', cancelAtPeriodEnd: false }, {
     'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0011' }),
   })
   const openAddress = open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Payment not finished' })).toBeTruthy()
-  expect(screen.getByText('Finish it on the Stripe page you opened. If you leave it, Stripe drops it after about a day and you can start again here.')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
+  expect(screen.getByText('You do not have to finish it. Stripe drops it after about a day.')).toBeTruthy()
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Manage plan and invoices'])
   await fireEvent.click(screen.getByRole('button', { name: 'Manage plan and invoices' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0011'))
 })
 
-test('a paused plan says Sync is off and points to support instead of offering to resume it', async () => {
+test('a paused plan says Sync keeps working and points to support instead of offering to resume it', async () => {
   serve({ state: 'paused', interval: 'yearly', currentPeriodEnd: '2026-12-01T00:00:00Z', cancelAtPeriodEnd: false }, {
     'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0012' }),
   })
   const openAddress = open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Your plan is paused' })).toBeTruthy()
-  expect(screen.getByText('Sync does not upload changes while the plan is paused, and your devices can still download the synced vault. To resume, ask support, or cancel it in Stripe and start again here.')).toBeTruthy()
+  expect(screen.getByText('Sync keeps working. You can cancel this plan in Stripe.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Resume plan' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Continue to payment' })).toBeNull()
   expect(screen.getByRole('link', { name: 'Ask support' }).getAttribute('href')).toBe('/support?category=billing#new-request')
   await fireEvent.click(screen.getByRole('button', { name: 'Manage plan and invoices' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0012'))

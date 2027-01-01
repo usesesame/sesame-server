@@ -155,6 +155,24 @@ func TestNobodyCanPayForSyncWhileItIsFree(t *testing.T) {
 	}
 }
 
+func TestOnlyAnAvailablePlanWithAYearlyPriceIsSold(t *testing.T) {
+	for name, test := range map[string]struct {
+		plan adminstore.Plan
+		sold bool
+	}{
+		"sold":                       {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "monthly", Available: true}, true},
+		"yearly price is zero":       {adminstore.Plan{Price: "1.00", AnnualPrice: "0", Billing: "monthly", Available: true}, false},
+		"yearly price is zero cents": {adminstore.Plan{Price: "1.00", AnnualPrice: "0.00", Billing: "monthly", Available: true}, false},
+		"no yearly price":            {adminstore.Plan{Price: "1.00", Billing: "monthly", Available: true}, false},
+		"no billing":                 {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "none", Available: true}, false},
+		"not available":              {adminstore.Plan{Price: "1.00", AnnualPrice: "10.00", Billing: "monthly"}, false},
+	} {
+		if sold := planIsSold(test.plan); sold != test.sold {
+			t.Errorf("%s: sold = %v, want %v", name, sold, test.sold)
+		}
+	}
+}
+
 func TestEventsInReverseOrderEndInStripesCurrentState(t *testing.T) {
 	env := newBillingEnv(t)
 	account, _ := env.verifiedAccount("billing-http-order")

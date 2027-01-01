@@ -6,14 +6,10 @@
   import {
     CONFIRM_DELAYS_MS,
     billingFailure,
-    formatPrice,
     getBillingState,
-    getSyncPrices,
     openBillingPortal,
-    startCheckout,
     type BillingInterval,
     type BillingState,
-    type SyncPrices,
   } from '../lib/billing'
   import PageHeader from '../lib/PageHeader.svelte'
   import Notice from '../lib/Notice.svelte'
@@ -31,7 +27,6 @@
   let started = false
   let missing = false
   let plan: BillingState | null = null
-  let prices: SyncPrices | null = null
   let loadError = ''
   let actionError = ''
   let busy = false
@@ -44,8 +39,6 @@
 
   $: notFound = available === false || missing
   $: mustVerify = Boolean(account && (!account.ready || verifyRequired))
-  $: yearlyPrice = prices?.yearly ? priceFor('yearly') : ''
-  $: syncIsFree = prices !== null && Number(prices.monthly) === 0
   $: if (available === true && account && !started) { started = true; void load() }
 
   onDestroy(() => { if (timer) window.clearTimeout(timer) })
@@ -53,9 +46,7 @@
   async function load() {
     loadError = ''
     try {
-      const [state, syncPrices] = await Promise.all([getBillingState(), getSyncPrices().catch(() => null)])
-      prices = syncPrices
-      applyState(state)
+      applyState(await getBillingState())
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 404) { missing = true; return }
       loadError = billingFailure(reason)
@@ -102,18 +93,6 @@
     actionError = billingFailure(reason)
   }
 
-  async function checkout() {
-    if (busy) return
-    busy = true; actionError = ''
-    try {
-      const address = await startCheckout('yearly')
-      openAddress(address)
-    } catch (reason) {
-      refuse(reason)
-      busy = false
-    }
-  }
-
   async function manage() {
     if (busy) return
     busy = true; actionError = ''
@@ -138,13 +117,6 @@
     return new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(date)
   }
 
-  function formatDateTime(value?: string) {
-    if (!value) return ''
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) return ''
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeStyle: 'short' }).format(date)
-  }
-
   function intervalName(value?: BillingInterval) {
     return value === 'yearly' ? 'Paid yearly' : value === 'monthly' ? 'Paid monthly' : 'Sesame Sync'
   }
@@ -152,12 +124,6 @@
   function changed(state: BillingState, message = '') {
     plan = state
     actionError = message
-  }
-
-  function priceFor(value: BillingInterval) {
-    const amount = value === 'monthly' ? prices?.monthly : prices?.yearly
-    if (!amount || !prices) return ''
-    return `${formatPrice(amount, prices.currency)} ${value === 'monthly' ? 'a month' : 'a year'}`
   }
 </script>
 
@@ -175,6 +141,7 @@
     <p class="page-lede">That address is not part of the account portal. <a href="/account">Go to your account</a>.</p>
   {:else if account && available === true}
     <PageHeader title="Sync plan" />
+    <p class="page-lede">Sync is free, so you do not need a plan.</p>
 
     {#if confirming}
       <section class="group" aria-labelledby="billing-confirming-title">
@@ -220,7 +187,7 @@
     {:else if plan.state === 'payment_due'}
       <section class="group" aria-labelledby="billing-due-title">
         <h2 class="section-title" id="billing-due-title">Payment due</h2>
-        <Notice kind="warn" title="Your last payment did not go through." body={syncIsFree ? 'Sync is free now and keeps working.' : plan.graceEndsAt ? `Sync keeps working until ${formatDateTime(plan.graceEndsAt)}. After that, your devices can still download the synced vault, but new changes are not uploaded.` : 'Your devices can still download the synced vault, but new changes are not uploaded until the payment goes through.'} />
+        <Notice kind="warn" title="Your last payment did not go through." body="Sync keeps working." />
         {#if mustVerify}
           <p class="group-note">Verify your email address before you update the payment method. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
@@ -231,7 +198,7 @@
     {:else if plan.state === 'incomplete'}
       <section class="group" aria-labelledby="billing-incomplete-title">
         <h2 class="section-title" id="billing-incomplete-title">Payment not finished</h2>
-        <p class="group-note">Finish it on the Stripe page you opened. If you leave it, Stripe drops it after about a day and you can start again here.</p>
+        <p class="group-note">You do not have to finish it. Stripe drops it after about a day.</p>
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
@@ -241,7 +208,7 @@
     {:else if plan.state === 'paused'}
       <section class="group" aria-labelledby="billing-paused-title">
         <h2 class="section-title" id="billing-paused-title">Your plan is paused</h2>
-        <p class="group-note">{syncIsFree ? 'Sync is free now and keeps working. You can cancel this plan in Stripe.' : 'Sync does not upload changes while the plan is paused, and your devices can still download the synced vault. To resume, ask support, or cancel it in Stripe and start again here.'}</p>
+        <p class="group-note">Sync keeps working. You can cancel this plan in Stripe.</p>
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
@@ -257,24 +224,11 @@
         {/if}
         {#if plan.state === 'ended' && plan.withdrawnAt}
           <p class="group-note">You withdrew from this purchase on {formatDate(plan.withdrawnAt)}. {plan.refundPending ? 'The refund to the card you paid with is on its way, and Sesame keeps sending it until Stripe confirms it.' : 'The refund was sent to the card you paid with. Your bank can take up to 10 days to show it.'}</p>
-          <p class="group-note">The vault on your devices is not affected{syncIsFree ? '' : ', and you can start Sync again below'}.</p>
+          <p class="group-note">The vault on your devices is not affected.</p>
         {:else if plan.state === 'ended'}
-          <p class="group-note">The vault on your devices is not affected{syncIsFree ? '' : ', and you can start Sync again below'}.</p>
+          <p class="group-note">The vault on your devices is not affected.</p>
         {:else}
           <p class="group-note">Sesame Sync keeps your encrypted vault the same on every device you approve.</p>
-        {/if}
-        {#if syncIsFree}
-          <p class="group-note">It is free now, so you do not need a plan.</p>
-        {:else if mustVerify}
-          <p class="group-note">Verify your email address before you start a plan. <a href="/account">Send the verification email from Overview</a>.</p>
-        {:else if !yearlyPrice}
-          <p class="group-note">The price could not be loaded, so a plan cannot be started right now. Reload the page to try again.</p>
-        {:else}
-          <dl class="spec-rows">
-            <div><dt>Price</dt><dd>{yearlyPrice}</dd></div>
-          </dl>
-          <p class="group-note">Sesame Sync is sold to people whose billing address is in an EU country. Stripe takes the payment, and Sesame never sees your card details.</p>
-          <div class="button-row"><button class="button" type="button" on:click={checkout} disabled={busy}>{busy ? 'Opening Stripe…' : plan.state === 'ended' ? 'Start Sync again' : 'Continue to payment'}</button></div>
         {/if}
         {#if plan.withdrawUntil}<WithdrawPurchase withdrawUntil={plan.withdrawUntil} onChange={changed} />{/if}
       </section>

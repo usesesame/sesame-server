@@ -68,9 +68,9 @@ test('text that is just a complaint about something else finds nothing', () => {
   expect(matchHelp(HELP_ENTRIES, 'general', 'Please add a dark theme for the lock screen')).toEqual([])
 })
 
-test('the Sync answer says Sesame Sync is free and how to turn it on', () => {
+test('the Sync answer says Sync is free and does not promise that our server is open', () => {
   const entry = HELP_ENTRIES.find((item) => item.id === 'sync-availability')
-  expect(entry?.answer).toBe('Sync is free. Connect the device to your account first, then turn Sync on in Settings.')
+  expect(entry?.answer).toBe('Sync is free. When our server is open, connect the device to your account, then turn Sync on in Settings. You can also run your own server.')
   expect(entry?.link).toEqual({ label: 'Open Devices', path: '/account/devices' })
 })
 
