@@ -15,8 +15,9 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "open-stored-text" {
-		if err := openStoredText(os.Stdin, os.Stdout, os.Stderr, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY")); err != nil {
+	leaveOut := len(os.Args) == 3 && os.Args[2] == leaveOutUnreadable
+	if len(os.Args) >= 2 && os.Args[1] == "open-stored-text" && (len(os.Args) == 2 || leaveOut) {
+		if err := openStoredText(os.Stdin, os.Stdout, os.Stderr, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY"), leaveOut); err != nil {
 			slog.Error("could not open the stored text", "error", err)
 			os.Exit(1)
 		}
@@ -24,7 +25,7 @@ func main() {
 	}
 	inviteWithoutEmail := len(os.Args) == 2 && os.Args[1] == "invite"
 	if !inviteWithoutEmail && (len(os.Args) != 3 || (os.Args[1] != "bootstrap" && os.Args[1] != "reset" && os.Args[1] != "invite")) {
-		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, adminctl invite [email], or adminctl open-stored-text")
+		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, adminctl invite [email], or adminctl open-stored-text ["+leaveOutUnreadable+"]")
 		os.Exit(2)
 	}
 	email := ""

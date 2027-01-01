@@ -95,7 +95,7 @@ func TestTheRestrictionJobsStartAtOnceRetryAndLogNoNames(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	news := httpapi.WithheldRestrictionNews(nil, nil, "https://account.example.invalid")
+	news := httpapi.WithheldRestrictionNews(nil, "https://account.example.invalid")
 	attempts := 0
 	stop := startRestrictionJobs(t, true, store.DB(), 20*time.Millisecond, time.Minute, func(ctx context.Context, tx *sql.Tx, accountID string, told adminstore.RestrictionNews) (bool, error) {
 		if attempts++; attempts < 3 {
@@ -134,7 +134,7 @@ func TestAServerWithoutBackgroundJobsKeepsConvertedRestrictionsOwed(t *testing.T
 	store, exec, holds := restrictionFixtures(t, "ended-canary", 1)
 	exec(`UPDATE sesame_accounts SET suspended_at = NOW() - INTERVAL '9 days', suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '2 days' WHERE id = 'ended-canary-1'`)
 	exec(`INSERT INTO sesame_owed_start_notices (account_id, measure, started_at) SELECT id, 'account_suspend', suspended_at FROM sesame_accounts WHERE id = 'ended-canary-1'`)
-	news := httpapi.WithheldRestrictionNews(nil, nil, "https://account.example.invalid")
+	news := httpapi.WithheldRestrictionNews(nil, "https://account.example.invalid")
 	stop := startRestrictionJobs(t, false, store.DB(), 5*time.Millisecond, time.Minute, news)
 	time.Sleep(200 * time.Millisecond)
 	stop()
@@ -149,7 +149,7 @@ func TestAServerWithoutBackgroundJobsKeepsConvertedRestrictionsOwed(t *testing.T
 
 func TestMainRunsTheLiftsAndTheNoticesAsSeparateJobs(t *testing.T) {
 	source := readMainSource(t)
-	for name, call := range map[string]string{"ended restrictions": "runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)", "restriction notices": "runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, storedText, webOrigin))"} {
+	for name, call := range map[string]string{"ended restrictions": "runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)", "restriction notices": "runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, webOrigin))"} {
 		if !strings.Contains(source, `jobs = append(jobs, backgroundJob{name: "`+name+`", run: func(ctx context.Context) {`+"\n\t\t"+call+"\n\t}})") {
 			t.Fatalf("main has no background job of its own for %s", name)
 		}

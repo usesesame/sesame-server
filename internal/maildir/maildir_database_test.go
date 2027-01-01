@@ -1108,7 +1108,7 @@ func TestDeletingAnAccountAndPausingItsMailNeverAbortEachOther(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
 	svc := newTestService(t, store, clock, newFakeDNS())
 	svc.SetPauseNotifier(func(ctx context.Context, tx *sql.Tx, pause maildir.AutomatedPause) error {
-		_, err := accounts.RecordNotice(ctx, tx, nil, accounts.NoticeEntry{AccountID: pause.AccountID, Kind: "statement-of-reasons", Subject: "Fictional pause", Body: "Fictional body."})
+		_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: pause.AccountID, Kind: "statement-of-reasons", Subject: "Fictional pause", Body: "Fictional body."})
 		return err
 	})
 	for name, act := range map[string]func(maildir.Mailbox) error{

@@ -66,11 +66,12 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 	if input.AccountID != "" {
 		owner = input.AccountID
 	}
-	subject, err := s.text.Seal(TicketSubjectText, id, input.Subject)
+	encrypt := s.text.CanSeal(ctx)
+	subject, err := s.text.Seal(encrypt, TicketSubjectPlace(id), input.Subject)
 	if err != nil {
 		return "", err
 	}
-	message, err := s.text.Seal(TicketMessageText, id, input.Message)
+	message, err := s.text.Seal(encrypt, TicketMessagePlace(id), input.Message)
 	if err != nil {
 		return "", err
 	}
@@ -91,10 +92,10 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 		INSERT INTO sesame_support_requests (id, account_id, email, subject, message, category, app_version, diagnostic_code, browser_integration, request_id, status, diagnostic_report_id, priority, text_encrypted)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open',
 			(SELECT report.id FROM sesame_diagnostics_reports report WHERE report.report_code = upper($8) AND report.expires_at > NOW()), $11, $12)
-	`, id, owner, input.Email, subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority, s.text.Encrypts()); err != nil {
+	`, id, owner, input.Email, subject, message, category, input.AppVersion, input.DiagnosticCode, input.BrowserIntegration, input.RequestID, priority, encrypt); err != nil {
 		return "", err
 	}
-	if err := s.addUserMessage(ctx, tx, messageID, id, input.Message); err != nil {
+	if err := s.addUserMessage(ctx, tx, messageID, id, input.Message, encrypt); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {
@@ -103,15 +104,15 @@ func (s *PostgresStore) CreateSupportRequest(ctx context.Context, input SupportR
 	return id, nil
 }
 
-func (s *PostgresStore) addUserMessage(ctx context.Context, tx *sql.Tx, messageID, ticketID, body string) error {
-	sealed, err := s.text.Seal(SupportMessageText, messageID, body)
+func (s *PostgresStore) addUserMessage(ctx context.Context, tx *sql.Tx, messageID, ticketID, body string, encrypt bool) error {
+	sealed, err := s.text.Seal(encrypt, SupportMessagePlace(ticketID, messageID), body)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_support_messages (id, ticket_id, author_role, body, text_encrypted)
 		VALUES ($1, $2, 'user', $3, $4)
-	`, messageID, ticketID, sealed, s.text.Encrypts())
+	`, messageID, ticketID, sealed, encrypt)
 	return err
 }
 
@@ -139,8 +140,8 @@ func (s *PostgresStore) SupportTicketsForAccount(ctx context.Context, accountID 
 		if err := rows.Scan(&ticket.ID, &ticket.Subject, &encrypted, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount); err != nil {
 			return nil, err
 		}
-		if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
-			return nil, err
+		if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
+			ticket.Subject = UnreadableSubject
 		}
 		if closedAt.Valid {
 			value := closedAt.Time
@@ -171,7 +172,7 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
+	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	if closedAt.Valid {
@@ -197,7 +198,7 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(encrypted, SupportMessageText, message.ID, message.Body); err != nil {
+		if message.Body, err = s.text.Open(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body); err != nil {
 			return SupportTicketDetail{}, err
 		}
 		ticket.Messages = append(ticket.Messages, message)
@@ -284,6 +285,7 @@ func (s *PostgresStore) ReplyToSupportTicket(ctx context.Context, accountID, tic
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
+	encrypt := s.text.CanSeal(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SupportTicketDetail{}, err
@@ -304,7 +306,7 @@ func (s *PostgresStore) ReplyToSupportTicket(ctx context.Context, accountID, tic
 	if status == "closed" {
 		return SupportTicketDetail{}, ErrSupportTicketClosed
 	}
-	if err := s.addUserMessage(ctx, tx, messageID, ticketID, body); err != nil {
+	if err := s.addUserMessage(ctx, tx, messageID, ticketID, body, encrypt); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `
@@ -389,7 +391,7 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectText, ticket.ID, ticket.Subject); err != nil {
+	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	ticket.CanClose = false
@@ -411,7 +413,7 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(encrypted, SupportMessageText, message.ID, message.Body); err != nil {
+		if message.Body, err = s.text.Open(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body); err != nil {
 			return SupportTicketDetail{}, err
 		}
 		ticket.Messages = append(ticket.Messages, message)
@@ -430,6 +432,7 @@ func (s *PostgresStore) ReplyToSupportTicketWithAccessToken(ctx context.Context,
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
+	encrypt := s.text.CanSeal(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SupportTicketDetail{}, err
@@ -439,7 +442,7 @@ func (s *PostgresStore) ReplyToSupportTicketWithAccessToken(ctx context.Context,
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if err := s.addUserMessage(ctx, tx, messageID, ticketID, body); err != nil {
+	if err := s.addUserMessage(ctx, tx, messageID, ticketID, body, encrypt); err != nil {
 		return SupportTicketDetail{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `

@@ -1,13 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
+	"usesesame.app/backend/internal/testdb"
 )
 
 func supportRequestFor(accountID, subject string) accounts.SupportRequest {
@@ -86,8 +90,8 @@ func TestOneUnreadableSubjectDoesNotHideTheOtherTickets(t *testing.T) {
 		}
 	})
 	for query, id := range map[string]string{
-		`UPDATE sesame_support_requests SET subject = 'sealed-v1:damaged' WHERE id = $1`:                                                                 damaged,
-		`UPDATE sesame_support_requests SET subject = 'sealed-v1: walnut typed by a person', message = 'Question', text_encrypted = FALSE WHERE id = $1`: older,
+		`UPDATE sesame_support_requests SET subject = 'damaged text' WHERE id = $1`:                                                                 damaged,
+		`UPDATE sesame_support_requests SET subject = 'Fictional walnut typed earlier', message = 'Question', text_encrypted = FALSE WHERE id = $1`: older,
 	} {
 		if _, err := env.db.ExecContext(context.Background(), query, id); err != nil {
 			t.Fatal(err)
@@ -98,10 +102,81 @@ func TestOneUnreadableSubjectDoesNotHideTheOtherTickets(t *testing.T) {
 		t.Fatalf("search = %d %s", found.Code, body)
 	}
 	list := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support", nil)
-	if body := list.Body.String(); list.Code != http.StatusOK || !strings.Contains(body, damaged) || !strings.Contains(body, "This subject cannot be read") || !strings.Contains(body, "sealed-v1: walnut typed by a person") || strings.Contains(body, "sealed-v1:damaged") {
+	if body := list.Body.String(); list.Code != http.StatusOK || !strings.Contains(body, damaged) || !strings.Contains(body, "This subject cannot be read") || !strings.Contains(body, "Fictional walnut typed earlier") || strings.Contains(body, "damaged text") {
 		t.Fatalf("list = %d %s", list.Code, body)
+	}
+	own, err := env.accountStore.SupportTicketsForAccount(context.Background(), "acct-stored-damaged")
+	if err != nil || len(own) != 3 || !slices.ContainsFunc(own, func(ticket accounts.SupportTicketSummary) bool {
+		return ticket.ID == damaged && ticket.Subject == "This subject cannot be read"
+	}) {
+		t.Fatalf("the person's list = %+v, %v", own, err)
 	}
 	if detail := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support/"+damaged, nil); detail.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the unreadable ticket = %d %s", detail.Code, detail.Body.String())
+	}
+}
+
+func TestAnUnconfirmedKeyKeepsSupportTextReadable(t *testing.T) {
+	env := newSupportTestEnv(t)
+	ctx := context.Background()
+	env.seedAccount(t, "acct-unconfirmed", supportTestOwnerEmail)
+	t.Cleanup(func() {
+		if _, err := env.db.ExecContext(ctx, `DELETE FROM sesame_support_requests WHERE account_id = 'acct-unconfirmed'`); err != nil {
+			t.Error(err)
+		}
+	})
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	write := func(staff *adminstore.Store, subject string) string {
+		t.Helper()
+		env.accountStore.UseTextSealer(staff.TextSealer())
+		log.Reset()
+		id, err := env.accountStore.CreateSupportRequest(ctx, supportRequestFor("acct-unconfirmed", subject))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.accountStore.SealStoredText(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	readable := func(id string) bool {
+		t.Helper()
+		var plain bool
+		if err := env.db.QueryRowContext(ctx, `
+			SELECT NOT ticket.text_encrypted AND ticket.subject LIKE 'Fictional%' AND bool_and(NOT message.text_encrypted AND message.body LIKE 'Fictional%')
+			FROM sesame_support_requests ticket JOIN sesame_support_messages message ON message.ticket_id = ticket.id
+			WHERE ticket.id = $1 GROUP BY ticket.id`, id).Scan(&plain); err != nil {
+			t.Fatal(err)
+		}
+		return plain
+	}
+	warned := func() bool { return strings.Contains(log.String(), "keeps support messages readable") }
+
+	if id := write(env.adminStore, "Fictional without an admin"); !readable(id) || !warned() {
+		t.Fatalf("without an admin: readable %v, log %s", readable(id), log.String())
+	}
+	support := env.seedAdmin(t, "admin-unconfirmed", "unconfirmed@example.invalid", adminstore.RoleSupport)
+	wrong, err := adminstore.Open(ctx, testdb.URL(t), bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wrong.Close() })
+	id := write(wrong, "Fictional with a wrong key")
+	admin := adminstore.Account{ID: "admin-unconfirmed", Email: "unconfirmed@example.invalid", Role: adminstore.RoleSupport}
+	if _, err := wrong.ReplyTicket(ctx, admin, id, "Fictional reply", nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !readable(id) || !warned() {
+		t.Fatalf("with a wrong key: readable %v, log %s", readable(id), log.String())
+	}
+	write(env.adminStore, "Fictional with the right key")
+	if readable(id) || warned() {
+		t.Fatalf("with the right key: readable %v, log %s", readable(id), log.String())
+	}
+	if detail := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support/"+id, nil).Body.String(); !strings.Contains(detail, "Fictional with a wrong key") || !strings.Contains(detail, "Fictional reply") {
+		t.Fatalf("staff see %s", detail)
 	}
 }

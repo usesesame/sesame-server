@@ -9,7 +9,6 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
-	"usesesame.app/backend/internal/authkit"
 )
 
 type extendRestrictionRequest struct {
@@ -105,7 +104,7 @@ func withheldEndedEmail(measure adminstore.Measure, webBaseURL string) AccountEm
 	return withheldEmail(text.endSubject, webBaseURL, text.endBody, "You can still ask for a review of the decision through Sesame support at the link below. "+statementRedress)
 }
 
-func WithheldRestrictionNews(sender EmailSender, text *authkit.TextSealer, webBaseURL string) adminstore.RestrictionTeller {
+func WithheldRestrictionNews(sender EmailSender, webBaseURL string) adminstore.RestrictionTeller {
 	return func(ctx context.Context, tx *sql.Tx, accountID string, news adminstore.RestrictionNews) (bool, error) {
 		message := withheldMessage(accountID, news.Measure, withheldRunningEmail(news.Measure, news.Started, news.Until, webBaseURL))
 		if news.Ended {
@@ -118,7 +117,7 @@ func WithheldRestrictionNews(sender EmailSender, text *authkit.TextSealer, webBa
 			addresses, err := accounts.NoticeAddresses(ctx, tx, accountID)
 			return len(addresses) > 0, err
 		}
-		return false, storedNotices{text: text}.SendAccountEmailTx(ctx, tx, message)
+		return false, storedNotices{}.SendAccountEmailTx(ctx, tx, message)
 	}
 }
 

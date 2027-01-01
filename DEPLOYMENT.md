@@ -82,14 +82,14 @@ the roles; no service uses it at run time.
 These values matter most. The comments in the example explain them as well.
 
 - `SESAME_ADMIN_ENCRYPTION_KEY` encrypts every administrator's MFA secret,
-  every customer's authenticator secret, support tickets, staff notes, account
-  notices other than suspension statements, and every queued account-email
-  action link. If it changes, all of that becomes unreadable. Administrators
-  then get the same message a wrong password gets, customers with two-step
-  sign-in need a passkey or their recovery code, old tickets and notices
-  cannot be opened, and queued email can never be delivered. The API refuses
-  to start without this key unless `SESAME_ENV=development`. Back it up
-  somewhere that survives this disk.
+  every customer's authenticator secret, the text of support tickets and staff
+  notes, and the action link and confirmation code in queued account email. If
+  it changes, those secrets and texts become unreadable. Administrators then
+  get the same message a wrong password gets, customers with two-step sign-in
+  need a passkey or their recovery code, older tickets cannot be opened, and
+  queued email with a link or code can never be delivered. The API refuses to
+  start when SMTP is configured without this key. Back it up somewhere that
+  survives this disk.
 - `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
   addresses in rate-limit rows, of admin addresses in audit entries, and of
   admin search terms. The API refuses to
@@ -664,14 +664,11 @@ If a stage fails, the failure is contained and recorded:
   review. An empty `started_at` on a `running` row means the start is unknown.
   Leave the rows in place then too. The person may get the same notice
   again after the next deployment, which is better than getting none.
-- A release before migration 0092 cannot read encrypted support tickets, staff
-  notes and account notices and shows them as unreadable text. Nothing is
-  lost, and a release with migration 0092 reads them again. Suspension
-  statements are never encrypted, because an older release sends them by email
-  when a suspended person asks for a new password. Older rows are first
-  encrypted one hour after the API starts, so an automatic rollback leaves
-  them as they were. They stay readable, with a warning in the log every hour,
-  until every administrator's MFA secret can be read with the configured key.
+- A release before migration 0092 shows encrypted support tickets and staff
+  notes as unreadable text. Nothing is lost, and a release with migration 0092
+  reads them again. Text written by the new release is encrypted at once. Older
+  text is first encrypted one hour after the API starts, so an automatic
+  rollback leaves it as it was.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
@@ -953,8 +950,7 @@ Those are normal.
 - **Email action links are sealed, never stored in plaintext.** The API seals
   each queued action link with a key derived from
   `SESAME_ADMIN_ENCRYPTION_KEY`, and the delivery worker opens it only to send
-  the message. The subject and text of queued email stay readable in the
-  database, staff replies and notices included. A delivered or failed outbox row,
+  the message. A delivered or failed outbox row,
   including its sealed link, is purged seven days after its last update; an
   undelivered row expires at its own deadline first. Verification links live
   24 hours, recovery and email-change links 30 minutes, and support access
@@ -962,6 +958,15 @@ Those are normal.
   that carries a single-use token and clears its link, so those users request
   a new one. Queued notifications without a token stay pending and send, with
   their link cleared.
+- **Support text is encrypted only while the key is confirmed.** That needs at
+  least one administrator, and every administrator's MFA secret must open with
+  `SESAME_ADMIN_ENCRYPTION_KEY`. Otherwise the API stores tickets, messages and
+  staff notes readable, logs `Sesame keeps support messages readable in the
+  database` for each new one and every hour, and encrypts them later once the
+  key is confirmed. Without the key they stay readable. The sender's address,
+  account notices and the subject and text of queued email, which can hold a
+  staff reply, are always readable in the database, and so are backups made
+  before the text was encrypted.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a

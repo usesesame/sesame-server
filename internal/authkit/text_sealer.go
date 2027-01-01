@@ -1,26 +1,25 @@
 package authkit
 
 import (
+	"context"
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"strings"
+	"log/slog"
 )
 
-const (
-	SealedTextPrefix  = "sealed-v1:"
-	textSealerKeyInfo = "sesame-stored-text-v1"
-)
+const textSealerKeyInfo = "sesame-stored-text-v1"
 
 var ErrTextUnreadable = errors.New("stored text cannot be read with the configured key")
 
 type TextSealer struct {
-	key []byte
+	key          []byte
+	keyConfirmed func(context.Context) (bool, error)
 }
 
-func NewTextSealer(deploymentKey []byte) (*TextSealer, error) {
+func NewTextSealer(deploymentKey []byte, keyConfirmed func(context.Context) (bool, error)) (*TextSealer, error) {
 	if len(deploymentKey) != 32 {
 		return nil, errors.New("text sealer: the deployment key must be 32 bytes")
 	}
@@ -28,41 +27,49 @@ func NewTextSealer(deploymentKey []byte) (*TextSealer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("text sealer: %w", err)
 	}
-	return &TextSealer{key: key}, nil
+	return &TextSealer{key: key, keyConfirmed: keyConfirmed}, nil
 }
 
-func (s *TextSealer) Encrypts() bool { return s != nil }
-
-func (s *TextSealer) Seal(column, owner, text string) (string, error) {
+func (s *TextSealer) CanSeal(ctx context.Context) bool {
 	if s == nil {
+		return false
+	}
+	confirmed, err := s.keyConfirmed(ctx)
+	if confirmed && err == nil {
+		return true
+	}
+	slog.Warn("Sesame keeps support messages readable in the database",
+		"reason", "no admin account confirms SESAME_ADMIN_ENCRYPTION_KEY, or one cannot be read with it",
+		"fix", "restore the original key, or run `adminctl reset <email>` for each admin account that cannot be read",
+		"error", err)
+	return false
+}
+
+func (s *TextSealer) Seal(encrypt bool, place, text string) (string, error) {
+	if !encrypt {
 		return text, nil
 	}
-	sealed, err := Seal(s.key, []byte(text), textPlace(column, owner))
+	sealed, err := Seal(s.key, []byte(text), []byte(place))
 	if err != nil {
 		return "", err
 	}
-	return SealedTextPrefix + base64.RawURLEncoding.EncodeToString(sealed), nil
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (s *TextSealer) Open(encrypted bool, column, owner, stored string) (string, error) {
+func (s *TextSealer) Open(encrypted bool, place, stored string) (string, error) {
 	if !encrypted {
 		return stored, nil
 	}
-	encoded, sealed := strings.CutPrefix(stored, SealedTextPrefix)
-	if s == nil || !sealed {
+	if s == nil {
 		return "", ErrTextUnreadable
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	raw, err := base64.RawURLEncoding.DecodeString(stored)
 	if err != nil {
 		return "", ErrTextUnreadable
 	}
-	text, err := Open(s.key, raw, textPlace(column, owner))
+	text, err := Open(s.key, raw, []byte(place))
 	if err != nil {
 		return "", ErrTextUnreadable
 	}
 	return string(text), nil
-}
-
-func textPlace(column, owner string) []byte {
-	return []byte(column + "\x00" + owner)
 }

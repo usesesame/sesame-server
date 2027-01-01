@@ -17,8 +17,6 @@ const notClosedTicketCondition = "status IN ('open', 'in_progress', 'waiting')"
 const pastFirstReplyDeadline = "first_response_at IS NULL AND created_at < NOW() - INTERVAL '24 hours'"
 const activeQueueOrder = `CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC, t.id`
 
-const unreadableSubject = "This subject cannot be read"
-
 func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size int) ([]TicketSummary, int, error) {
 	if page < 1 {
 		page = 1
@@ -94,8 +92,8 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &encrypted, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
-		if t.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, t.ID, t.Subject); err != nil {
-			t.Subject = unreadableSubject
+		if t.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectPlace(t.ID), t.Subject); err != nil {
+			t.Subject = accounts.UnreadableSubject
 		}
 		if assigned.Valid {
 			id := assigned.String
@@ -131,7 +129,7 @@ func (s *Store) ticketsWithSubject(ctx context.Context, tx *sql.Tx, words, where
 		if err := rows.Scan(&id, &subject, &encrypted); err != nil {
 			return nil, err
 		}
-		if subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, id, subject); err != nil {
+		if subject, err = s.text.Open(encrypted, accounts.TicketSubjectPlace(id), subject); err != nil {
 			continue
 		}
 		if strings.Contains(strings.ToLower(subject), strings.ToLower(words)) {
@@ -174,7 +172,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	if d.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectText, d.ID, d.Subject); err != nil {
+	if d.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectPlace(d.ID), d.Subject); err != nil {
 		return TicketDetail{}, err
 	}
 	if accountID.Valid {
@@ -244,7 +242,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		if err := msgRows.Scan(&m.ID, &m.AuthorRole, &m.AdminEmail, &m.Body, &encrypted, &m.SentViaEmail, &m.CreatedAt, &emailStatus, &m.EmailAttempts, &nextAttempt); err != nil {
 			return TicketDetail{}, err
 		}
-		if m.Body, err = s.text.Open(encrypted, accounts.SupportMessageText, m.ID, m.Body); err != nil {
+		if m.Body, err = s.text.Open(encrypted, accounts.SupportMessagePlace(ticketID, m.ID), m.Body); err != nil {
 			return TicketDetail{}, err
 		}
 		if emailStatus.Valid && emailStatus.String != "" {
@@ -275,7 +273,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		if err := noteRows.Scan(&n.ID, &n.AdminEmail, &n.Body, &encrypted, &n.CreatedAt); err != nil {
 			return TicketDetail{}, err
 		}
-		if n.Body, err = s.text.Open(encrypted, accounts.SupportNoteText, n.ID, n.Body); err != nil {
+		if n.Body, err = s.text.Open(encrypted, accounts.SupportNotePlace(ticketID, n.ID), n.Body); err != nil {
 			return TicketDetail{}, err
 		}
 		d.Notes = append(d.Notes, n)
@@ -303,6 +301,7 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 	if err != nil {
 		return TicketDetail{}, err
 	}
+	encrypt := s.text.CanSeal(ctx)
 	err = s.mutate(ctx, actor, "ticket.reply", "ticket", ticketID, ipHash, map[string]any{
 		"sentViaEmail": sendEmail,
 		"bodyLength":   len(body),
@@ -318,7 +317,7 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 		if status == string(TicketClosed) {
 			return errors.New("this ticket is closed; reopen it before replying")
 		}
-		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, sendEmail); err != nil {
+		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, sendEmail, encrypt); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -347,15 +346,15 @@ func (s *Store) ReplyTicket(ctx context.Context, actor Account, ticketID, body s
 	return s.Ticket(ctx, ticketID)
 }
 
-func (s *Store) addStaffMessage(ctx context.Context, tx *sql.Tx, actor Account, messageID, ticketID, body string, sentViaEmail bool) error {
-	sealed, err := s.text.Seal(accounts.SupportMessageText, messageID, body)
+func (s *Store) addStaffMessage(ctx context.Context, tx *sql.Tx, actor Account, messageID, ticketID, body string, sentViaEmail, encrypt bool) error {
+	sealed, err := s.text.Seal(encrypt, accounts.SupportMessagePlace(ticketID, messageID), body)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_support_messages (id, ticket_id, author_role, admin_id, admin_email, body, sent_via_email, text_encrypted)
 		VALUES ($1, $2, 'staff', $3, $4, $5, $6, $7)
-	`, messageID, ticketID, actor.ID, actor.Email, sealed, sentViaEmail, s.text.Encrypts())
+	`, messageID, ticketID, actor.ID, actor.Email, sealed, sentViaEmail, encrypt)
 	return err
 }
 
@@ -364,7 +363,8 @@ func (s *Store) AddTicketNote(ctx context.Context, actor Account, ticketID, body
 	if err != nil {
 		return TicketNote{}, err
 	}
-	sealed, err := s.text.Seal(accounts.SupportNoteText, noteID, body)
+	encrypt := s.text.CanSeal(ctx)
+	sealed, err := s.text.Seal(encrypt, accounts.SupportNotePlace(ticketID, noteID), body)
 	if err != nil {
 		return TicketNote{}, err
 	}
@@ -383,7 +383,7 @@ func (s *Store) AddTicketNote(ctx context.Context, actor Account, ticketID, body
 			INSERT INTO sesame_support_notes (id, ticket_id, admin_id, admin_email, body, text_encrypted)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			RETURNING id, admin_email, created_at
-		`, noteID, ticketID, actor.ID, actor.Email, sealed, s.text.Encrypts()).Scan(&note.ID, &note.AdminEmail, &note.CreatedAt); err != nil {
+		`, noteID, ticketID, actor.ID, actor.Email, sealed, encrypt).Scan(&note.ID, &note.AdminEmail, &note.CreatedAt); err != nil {
 			return err
 		}
 		return nil

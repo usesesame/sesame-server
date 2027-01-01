@@ -41,10 +41,6 @@ func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store
 	if len(encryptionKey) != 32 {
 		return nil, errors.New("admin encryption key must be 32 bytes")
 	}
-	text, err := authkit.NewTextSealer(encryptionKey)
-	if err != nil {
-		return nil, err
-	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, errors.New("database URL is invalid")
@@ -58,45 +54,51 @@ func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...), text: text}, nil
+	store := &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...)}
+	if store.text, err = authkit.NewTextSealer(encryptionKey, store.encryptionKeyConfirmed); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return store, nil
 }
+
+func (s *Store) TextSealer() *authkit.TextSealer { return s.text }
 
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) PoolStats() sql.DBStats { return s.db.Stats() }
 
 func (s *Store) UnreadableSecrets(ctx context.Context) ([]string, error) {
-	_, unreadable, err := s.checkSecrets(ctx)
-	return unreadable, err
-}
-
-func (s *Store) EncryptionKeyConfirmed(ctx context.Context) (bool, error) {
-	readable, unreadable, err := s.checkSecrets(ctx)
-	return err == nil && readable > 0 && len(unreadable) == 0, err
-}
-
-func (s *Store) checkSecrets(ctx context.Context) (readable int, unreadable []string, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT email, totp_secret FROM sesame_admin_accounts ORDER BY email`)
 	if err != nil {
-		return 0, nil, fmt.Errorf("list admin accounts: %w", err)
+		return nil, fmt.Errorf("list admin accounts: %w", err)
 	}
 	defer rows.Close()
+	var unreadable []string
 	for rows.Next() {
 		var email string
 		var encrypted []byte
 		if err := rows.Scan(&email, &encrypted); err != nil {
-			return 0, nil, fmt.Errorf("read admin account: %w", err)
+			return nil, fmt.Errorf("read admin account: %w", err)
 		}
 		if _, err := decryptSecret(s.encryptionKey, encrypted); err != nil {
 			unreadable = append(unreadable, email)
-		} else {
-			readable++
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, nil, fmt.Errorf("iterate admin accounts: %w", err)
+		return nil, fmt.Errorf("iterate admin accounts: %w", err)
 	}
-	return readable, unreadable, nil
+	return unreadable, nil
+}
+
+func (s *Store) encryptionKeyConfirmed(ctx context.Context) (bool, error) {
+	unreadable, err := s.UnreadableSecrets(ctx)
+	if err != nil || len(unreadable) > 0 {
+		return false, err
+	}
+	var hasAdmin bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_admin_accounts)`).Scan(&hasAdmin)
+	return hasAdmin, err
 }
 
 func (s *Store) SecretReadable(ctx context.Context, email string) (bool, error) {

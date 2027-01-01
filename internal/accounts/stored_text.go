@@ -5,32 +5,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"usesesame.app/backend/internal/authkit"
 )
 
 const (
-	NoticeSubjectText  = "sesame_account_notices.subject"
-	NoticeBodyText     = "sesame_account_notices.body"
-	TicketSubjectText  = "sesame_support_requests.subject"
-	TicketMessageText  = "sesame_support_requests.message"
-	SupportMessageText = "sesame_support_messages.body"
-	SupportNoteText    = "sesame_support_notes.body"
-
-	sealTextBatch = 200
+	UnreadableSubject = "This subject cannot be read"
+	sealTextBatch     = 200
 )
 
 type encryptedTable struct {
-	name, only string
-	columns    []string
+	name         string
+	ids, columns []string
 }
 
 var encryptedTables = []encryptedTable{
-	{name: "sesame_support_requests", columns: []string{"subject", "message"}},
-	{name: "sesame_support_messages", columns: []string{"body"}},
-	{name: "sesame_support_notes", columns: []string{"body"}},
-	{name: "sesame_account_notices", columns: []string{"subject", "body"}, only: " AND suspension_reason IS NULL"},
+	{"sesame_support_requests", []string{"id"}, []string{"subject", "message"}},
+	{"sesame_support_messages", []string{"ticket_id", "id"}, []string{"body"}},
+	{"sesame_support_notes", []string{"ticket_id", "id"}, []string{"body"}},
+}
+
+func TicketSubjectPlace(ticketID string) string {
+	return textPlace("sesame_support_requests", "subject", ticketID)
+}
+
+func TicketMessagePlace(ticketID string) string {
+	return textPlace("sesame_support_requests", "message", ticketID)
+}
+
+func SupportMessagePlace(ticketID, messageID string) string {
+	return textPlace("sesame_support_messages", "body", ticketID, messageID)
+}
+
+func SupportNotePlace(ticketID, noteID string) string {
+	return textPlace("sesame_support_notes", "body", ticketID, noteID)
+}
+
+func textPlace(table, column string, ids ...string) string {
+	return table + "." + column + "\x00" + strings.Join(ids, "\x00")
 }
 
 func (s *PostgresStore) UseTextSealer(sealer *authkit.TextSealer) {
@@ -38,7 +52,7 @@ func (s *PostgresStore) UseTextSealer(sealer *authkit.TextSealer) {
 }
 
 func (s *PostgresStore) SealStoredText(ctx context.Context) (int, error) {
-	if !s.text.Encrypts() {
+	if !s.text.CanSeal(ctx) {
 		return 0, nil
 	}
 	total := 0
@@ -58,21 +72,16 @@ func (s *PostgresStore) SealStoredText(ctx context.Context) (int, error) {
 }
 
 func (s *PostgresStore) sealTextBatch(ctx context.Context, table encryptedTable) (int, error) {
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT id::text, ARRAY[%s] FROM %s WHERE NOT text_encrypted%s LIMIT $1`,
-		strings.Join(table.columns, ", "), table.name, table.only), sealTextBatch)
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT ARRAY[%s], ARRAY[%s] FROM %s WHERE NOT text_encrypted LIMIT $1`,
+		strings.Join(table.ids, ", "), strings.Join(table.columns, ", "), table.name), sealTextBatch)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	type plainRow struct {
-		id    string
-		texts []string
-	}
-	var found []plainRow
+	var found []struct{ ids, texts []string }
 	for rows.Next() {
-		var row plainRow
-		if err := rows.Scan(&row.id, &row.texts); err != nil {
+		var row struct{ ids, texts []string }
+		if err := rows.Scan(&row.ids, &row.texts); err != nil {
 			return 0, err
 		}
 		found = append(found, row)
@@ -81,17 +90,17 @@ func (s *PostgresStore) sealTextBatch(ctx context.Context, table encryptedTable)
 		return 0, err
 	}
 	for _, row := range found {
-		if err := s.sealTextRow(ctx, table, row.id, row.texts); err != nil {
+		if err := s.sealTextRow(ctx, table, row.ids, row.texts); err != nil {
 			return 0, err
 		}
 	}
 	return len(found), nil
 }
 
-func (s *PostgresStore) sealTextRow(ctx context.Context, table encryptedTable, id string, texts []string) error {
-	changes, unchanged, args := "text_encrypted = TRUE", "NOT text_encrypted", []any{id}
+func (s *PostgresStore) sealTextRow(ctx context.Context, table encryptedTable, ids, texts []string) error {
+	changes, unchanged, args := "text_encrypted = TRUE", "NOT text_encrypted", []any{ids[len(ids)-1]}
 	for index, column := range table.columns {
-		sealed, err := s.text.Seal(table.name+"."+column, id, texts[index])
+		sealed, err := s.text.Seal(true, textPlace(table.name, column, ids...), texts[index])
 		if err != nil {
 			return err
 		}
@@ -104,36 +113,34 @@ func (s *PostgresStore) sealTextRow(ctx context.Context, table encryptedTable, i
 }
 
 func OpenStoredRow(sealer *authkit.TextSealer, name string, row map[string]json.RawMessage) error {
-	for _, table := range encryptedTables {
-		if table.name != name || string(row["text_encrypted"]) != "true" {
-			continue
-		}
-		var id string
-		var unreadable error
-		if err := json.Unmarshal(row["id"], &id); err != nil {
-			return fmt.Errorf("open %s: %w", name, err)
-		}
-		for _, column := range table.columns {
-			if _, exported := row[column]; !exported {
-				continue
-			}
-			var stored string
-			if err := json.Unmarshal(row[column], &stored); err != nil {
-				return fmt.Errorf("open %s.%s: %w", name, column, err)
-			}
-			text, err := sealer.Open(true, name+"."+column, id, stored)
-			if err != nil {
-				unreadable = errors.Join(unreadable, fmt.Errorf("open %s.%s in %s: %w", name, column, id, err))
-				continue
-			}
-			if row[column], err = json.Marshal(text); err != nil {
-				return err
-			}
-		}
-		if unreadable != nil {
-			return unreadable
-		}
-		row["text_encrypted"] = json.RawMessage("false")
+	if string(row["text_encrypted"]) != "true" {
+		return nil
 	}
-	return nil
+	position := slices.IndexFunc(encryptedTables, func(table encryptedTable) bool { return table.name == name })
+	if position < 0 {
+		return fmt.Errorf("%s has no encrypted text this release knows", name)
+	}
+	table := encryptedTables[position]
+	ids := make([]string, len(table.ids))
+	for index, column := range table.ids {
+		if err := json.Unmarshal(row[column], &ids[index]); err != nil {
+			return fmt.Errorf("read %s.%s: %w", name, column, err)
+		}
+	}
+	var unreadable error
+	for _, column := range table.columns {
+		var stored string
+		if err := json.Unmarshal(row[column], &stored); err != nil {
+			return fmt.Errorf("read %s.%s: %w", name, column, err)
+		}
+		text, err := sealer.Open(true, textPlace(name, column, ids...), stored)
+		if err != nil {
+			delete(row, column)
+			unreadable = errors.Join(unreadable, fmt.Errorf("%s.%s in %s: %w", name, column, ids[len(ids)-1], err))
+		} else if row[column], err = json.Marshal(text); err != nil {
+			return err
+		}
+	}
+	row["text_encrypted"] = json.RawMessage("false")
+	return unreadable
 }

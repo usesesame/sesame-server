@@ -29,7 +29,6 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/activity"
 	adminstore "usesesame.app/backend/internal/admin"
-	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/buildinfo"
@@ -182,6 +181,7 @@ func main() {
 			os.Exit(1)
 		}
 		defer adminService.Close()
+		store.UseTextSealer(adminService.TextSealer())
 
 		if unreadable, checkErr := adminService.UnreadableSecrets(ctx); checkErr != nil {
 			slog.Warn("Sesame API could not verify the admin encryption key", "error", checkErr)
@@ -193,15 +193,10 @@ func main() {
 				"fix", "restore the original key, or run `adminctl reset <email>` to issue a new setup link")
 		}
 	} else {
-		slog.Warn("Sesame admin API is disabled", "reason", "SESAME_ADMIN_ENCRYPTION_KEY is not configured")
+		slog.Warn("Sesame admin API is disabled", "reason", "SESAME_ADMIN_ENCRYPTION_KEY is not configured",
+			"effect", "support messages stay readable in the database")
 	}
-	storedText, err := storedTextSealer(adminKey, env("SESAME_ENV", ""))
-	if err != nil {
-		slog.Error("Sesame API stored text configuration is invalid", "error", err)
-		os.Exit(1)
-	}
-	store.UseTextSealer(storedText)
-	emailSender, outbox, worker, err := buildEmailSender(ctx, store.DB(), adminKey, storedText)
+	emailSender, outbox, worker, err := buildEmailSender(ctx, store.DB(), adminKey)
 	if err != nil {
 		slog.Error("Sesame API email configuration is invalid", "error", err)
 		os.Exit(1)
@@ -239,7 +234,6 @@ func main() {
 		TrustedProxies:            trustedProxies,
 		Passkeys:                  buildPasskeys(webOrigin, env("SESAME_RP_ID", ""), env("SESAME_RP_NAME", "Sesame")),
 		TwoStep:                   twoStep,
-		StoredText:                storedText,
 		Admin:                     adminService,
 		AdminOrigin:               adminOrigin,
 		AdminSecure:               adminSecure,
@@ -322,16 +316,14 @@ func main() {
 	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
 	}})
-	if adminService != nil {
-		jobs = append(jobs, backgroundJob{name: "stored text encryption", run: func(ctx context.Context) {
-			runStoredTextEncryption(ctx, store, adminService.EncryptionKeyConfirmed, time.Hour)
-		}})
-	}
+	jobs = append(jobs, backgroundJob{name: "stored text encryption", run: func(ctx context.Context) {
+		runStoredTextEncryption(ctx, store, storedTextInterval)
+	}})
 	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
 		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)
 	}})
 	jobs = append(jobs, backgroundJob{name: "restriction notices", run: func(ctx context.Context) {
-		runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, storedText, webOrigin))
+		runRestrictionNotices(ctx, store.DB(), endedRestrictionsInterval, restrictionNoticesBudget, httpapi.WithheldRestrictionNews(emailSender, webOrigin))
 	}})
 	if backgroundJobsOn {
 		maintenancePass(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
@@ -551,17 +543,7 @@ func supportNotifyAddress(value string) (string, error) {
 	return value, nil
 }
 
-func storedTextSealer(key []byte, environment string) (*authkit.TextSealer, error) {
-	if len(key) == 0 {
-		if environment == "development" {
-			return nil, nil
-		}
-		return nil, errors.New("SESAME_ADMIN_ENCRYPTION_KEY is required to encrypt support messages and notices unless SESAME_ENV=development")
-	}
-	return authkit.NewTextSealer(key)
-}
-
-func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte, storedText *authkit.TextSealer) (httpapi.EmailSender, notifications.Outbox, *notifications.Worker, error) {
+func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte) (httpapi.EmailSender, notifications.Outbox, *notifications.Worker, error) {
 	address := strings.TrimSpace(os.Getenv("SESAME_SMTP_ADDR"))
 	if address == "" {
 		return nil, nil, nil, nil
@@ -590,7 +572,7 @@ func buildEmailSender(ctx context.Context, db *sql.DB, encryptionKey []byte, sto
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	outbox := notifications.NewPostgresOutbox(db, sealer, storedText)
+	outbox := notifications.NewPostgresOutbox(db, sealer)
 	worker := notifications.NewWorker(outbox, sender, sealer)
 	if err := outbox.Ping(ctx); err != nil {
 		return nil, nil, nil, err
@@ -682,7 +664,9 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 	}
 }
 
-func runStoredTextEncryption(ctx context.Context, store *accounts.PostgresStore, keyConfirmed func(context.Context) (bool, error), interval time.Duration) {
+const storedTextInterval = time.Hour
+
+func runStoredTextEncryption(ctx context.Context, store *accounts.PostgresStore, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -690,13 +674,10 @@ func runStoredTextEncryption(ctx context.Context, store *accounts.PostgresStore,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if confirmed, err := keyConfirmed(ctx); err != nil || !confirmed {
-				slog.Warn("Sesame API did not encrypt older support messages and notices",
-					"reason", "no admin account confirms that SESAME_ADMIN_ENCRYPTION_KEY is the right key", "error", err)
-			} else if count, err := store.SealStoredText(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("Sesame API could not encrypt older support messages and notices", "error", err)
+			if count, err := store.SealStoredText(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("Sesame API could not encrypt older support messages", "error", err)
 			} else if count > 0 {
-				slog.Info("Sesame encrypted older support messages and notices", "count", count)
+				slog.Info("Sesame encrypted older support messages", "count", count)
 			}
 		}
 	}

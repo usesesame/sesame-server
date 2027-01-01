@@ -76,7 +76,7 @@ func TestAConvertedRestrictionGivenAReasonWithoutEmailStoresTheStatement(t *test
 			t.Fatalf("the audit entry for %s is wrong", measure.path)
 		}
 	}
-	sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, WithheldRestrictionNews(nil, nil, "https://account.example.invalid"))
+	sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, WithheldRestrictionNews(nil, "https://account.example.invalid"))
 	if sent != 0 || failed != 0 || err != nil || w.owedStarts() != 0 {
 		t.Fatalf("pass = %d %d %v, left %d", sent, failed, err, w.owedStarts())
 	}

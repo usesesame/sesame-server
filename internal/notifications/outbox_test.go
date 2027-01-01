@@ -34,7 +34,7 @@ func testOutbox(t *testing.T) (*PostgresOutbox, *ActionURLSealer, *sql.DB) {
 		t.Fatalf("clear email outbox: %v", err)
 	}
 	sealer := testActionURLSealer(t)
-	return NewPostgresOutbox(db, sealer, nil), sealer, db
+	return NewPostgresOutbox(db, sealer), sealer, db
 }
 
 func lockDatabaseTest(t *testing.T, db *sql.DB) {

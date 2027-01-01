@@ -740,7 +740,7 @@ func TestAStatementRecordedAfterWaitingForTheAccountBelongsToItsSuspension(t *te
 	if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = clock_timestamp(), suspended_reason = 'abuse' WHERE id = 'acct-late-statement'`); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
-	if _, err := RecordNotice(ctx, tx, nil, NoticeEntry{
+	if _, err := RecordNotice(ctx, tx, NoticeEntry{
 		AccountID: "acct-late-statement", Kind: "statement-of-reasons", Subject: "Fictional late statement",
 		Body: "Fictional statement body.", SuspensionReason: "abuse",
 	}); err != nil {

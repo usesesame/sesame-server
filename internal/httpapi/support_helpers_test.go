@@ -34,32 +34,29 @@ type supportTestEnv struct {
 	ipCounter    int64
 }
 
+var supportTestAdminKey = bytes.Repeat([]byte{9}, 32)
+
 func newSupportTestEnv(t *testing.T, options ...func(*Config)) *supportTestEnv {
 	t.Helper()
 	databaseURL := testdb.URL(t)
 	ctx := context.Background()
 	accountStore := testdb.Open(t, accounts.Open)
-	storedText, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	accountStore.UseTextSealer(storedText)
 	db := accountStore.DB()
 	lockDatabaseTests(t, db)
 	truncateAuditTables(t, db, `
 		TRUNCATE sesame_support_requests, sesame_support_messages, sesame_support_notes,
 		         sesame_admin_audit_log, sesame_admin_sessions, sesame_admin_accounts
 		RESTART IDENTITY CASCADE`)
-	adminStore, err := adminstore.Open(ctx, databaseURL, bytes.Repeat([]byte{9}, 32))
+	adminStore, err := adminstore.Open(ctx, databaseURL, supportTestAdminKey)
 	if err != nil {
 		t.Fatalf("open admin store: %v", err)
 	}
 	t.Cleanup(func() { _ = adminStore.Close() })
+	accountStore.UseTextSealer(adminStore.TextSealer())
 	seed := time.Now().UnixNano()
 	config := Config{
 		Accounts:      accountStore,
 		Admin:         adminStore,
-		StoredText:    storedText,
 		AllowedOrigin: supportTestOrigin,
 		AdminOrigin:   supportTestAdminOrigin,
 		WebBaseURL:    supportTestOrigin,
@@ -155,7 +152,11 @@ func (e *supportTestEnv) seedAdmin(t *testing.T, id, email string, role adminsto
 	if _, err := e.db.ExecContext(context.Background(), `DELETE FROM sesame_admin_accounts WHERE id = $1`, id); err != nil {
 		t.Fatalf("clear admin %s: %v", id, err)
 	}
-	if _, err := e.db.ExecContext(context.Background(), `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ($1, $2, 'fictional-test-hash', $3, TRUE)`, id, email, string(role)); err != nil {
+	secret, err := authkit.Seal(supportTestAdminKey, []byte("fictional-secret"), []byte("sesame-admin-totp-v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.ExecContext(context.Background(), `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_secret, totp_verified) VALUES ($1, $2, 'fictional-test-hash', $3, $4, TRUE)`, id, email, string(role), secret); err != nil {
 		t.Fatalf("seed admin %s: %v", id, err)
 	}
 	t.Cleanup(func() {

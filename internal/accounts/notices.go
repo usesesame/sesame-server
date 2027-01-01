@@ -9,10 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
 	"time"
-
-	"usesesame.app/backend/internal/authkit"
 )
 
 const (
@@ -61,27 +58,12 @@ type NoticeEntry struct {
 	SuspensionReason string
 }
 
-func RecordNotice(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, entry NoticeEntry) ([]string, error) {
-	if entry.SuspensionReason != "" {
-		sealer = nil
-	}
+func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) ([]string, error) {
 	accountID := entry.AccountID
-	id, err := newNoticeID()
-	if err != nil {
-		return nil, err
-	}
-	subject, err := sealer.Seal(NoticeSubjectText, id, entry.Subject)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt account notice: %w", err)
-	}
-	body, err := sealer.Seal(NoticeBodyText, id, entry.Body)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt account notice: %w", err)
-	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_notices (id, account_id, kind, subject, body, text_encrypted, suspension_reason, created_at)
-		SELECT $6::uuid, id, $2, $3, $4, $7, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
-	`, accountID, entry.Kind, subject, body, entry.SuspensionReason, id, sealer.Encrypts())
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
+		SELECT id, $2, $3, $4, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
+	`, accountID, entry.Kind, entry.Subject, entry.Body, entry.SuspensionReason)
 	if err != nil {
 		return nil, fmt.Errorf("record account notice: %w", err)
 	}
@@ -89,14 +71,6 @@ func RecordNotice(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSeal
 		return nil, ErrNotFound
 	}
 	return NoticeAddresses(ctx, tx, accountID)
-}
-
-func newNoticeID() (string, error) {
-	id, err := newID()
-	if err != nil {
-		return "", err
-	}
-	return strings.Join([]string{id[:8], id[8:12], id[12:16], id[16:20], id[20:]}, "-"), nil
 }
 
 func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]string, error) {
@@ -123,7 +97,7 @@ func NoticeAddresses(ctx context.Context, tx NoticeWriter, accountID string) ([]
 
 func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]Notice, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id::text, kind, subject, body, text_encrypted, created_at FROM sesame_account_notices
+		SELECT id::text, kind, subject, body, created_at FROM sesame_account_notices
 		WHERE account_id = $1
 		ORDER BY created_at DESC, id DESC
 		LIMIT $2
@@ -135,14 +109,7 @@ func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]No
 	notices := []Notice{}
 	for rows.Next() {
 		var notice Notice
-		var encrypted bool
-		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &encrypted, &notice.CreatedAt); err != nil {
-			return nil, err
-		}
-		if notice.Subject, err = s.text.Open(encrypted, NoticeSubjectText, notice.ID, notice.Subject); err != nil {
-			return nil, err
-		}
-		if notice.Body, err = s.text.Open(encrypted, NoticeBodyText, notice.ID, notice.Body); err != nil {
+		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt); err != nil {
 			return nil, err
 		}
 		notice.CreatedAt = notice.CreatedAt.UTC()

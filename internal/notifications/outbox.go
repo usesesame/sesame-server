@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
-	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/httpapi"
 )
 
@@ -49,13 +48,12 @@ type OutboxItem struct {
 type PostgresOutbox struct {
 	db               *sql.DB
 	sealer           *ActionURLSealer
-	text             *authkit.TextSealer
 	maxRetryInterval time.Duration
 	leaseDuration    time.Duration
 	maxAttempts      int
 }
 
-func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer, text *authkit.TextSealer) *PostgresOutbox {
+func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer) *PostgresOutbox {
 	if db == nil {
 		panic("outbox requires a non-nil *sql.DB")
 	}
@@ -65,7 +63,6 @@ func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer, text *authkit.TextSe
 	return &PostgresOutbox{
 		db:               db,
 		sealer:           sealer,
-		text:             text,
 		maxRetryInterval: 24 * time.Hour,
 		leaseDuration:    5 * time.Minute,
 		maxAttempts:      8,
@@ -343,7 +340,7 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 }
 
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
-	addresses, err := accounts.RecordNotice(ctx, tx, o.text, accounts.NoticeEntry{
+	addresses, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
 	})

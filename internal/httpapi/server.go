@@ -15,7 +15,6 @@ import (
 	"usesesame.app/backend/internal/accounts"
 	"usesesame.app/backend/internal/activity"
 	adminstore "usesesame.app/backend/internal/admin"
-	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/billing"
 	"usesesame.app/backend/internal/billing/stripe"
 	"usesesame.app/backend/internal/maildir"
@@ -85,9 +84,8 @@ type Config struct {
 	SupportNotifyEmail        string
 	RecentAuthDuration        time.Duration
 	// Nil disables the passkey endpoints. It never touches the local vault.
-	Passkeys   *webauthn.WebAuthn
-	TwoStep    *accounts.TwoStepSealer
-	StoredText *authkit.TextSealer
+	Passkeys *webauthn.WebAuthn
+	TwoStep  *accounts.TwoStepSealer
 	// Only these peers may supply X-Forwarded-For, so a caller cannot choose its limiter key.
 	TrustedProxies []netip.Prefix
 	// Nil leaves GET /v1/project/activity unavailable.

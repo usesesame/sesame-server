@@ -12,12 +12,14 @@ import (
 	"usesesame.app/backend/internal/authkit"
 )
 
-func openStoredText(input io.Reader, output, warnings io.Writer, keyValue string) error {
+const leaveOutUnreadable = "--leave-out-unreadable"
+
+func openStoredText(input io.Reader, output, warnings io.Writer, keyValue string, leaveOut bool) error {
 	key, err := adminstore.ParseEncryptionKey(strings.TrimSpace(keyValue))
 	if err != nil {
 		return err
 	}
-	sealer, err := authkit.NewTextSealer(key)
+	sealer, err := authkit.NewTextSealer(key, nil)
 	if err != nil {
 		return err
 	}
@@ -32,8 +34,8 @@ func openStoredText(input io.Reader, output, warnings io.Writer, keyValue string
 		} else if err != nil {
 			return err
 		}
-		if err := accounts.OpenStoredRow(sealer, item.Table, item.Row); errors.Is(err, authkit.ErrTextUnreadable) {
-			fmt.Fprintln(warnings, err)
+		if err := accounts.OpenStoredRow(sealer, item.Table, item.Row); leaveOut && errors.Is(err, authkit.ErrTextUnreadable) {
+			fmt.Fprintln(warnings, "left out", err)
 		} else if err != nil {
 			return err
 		}

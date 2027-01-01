@@ -1,16 +1,13 @@
 package notifications
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
-	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/testdb"
 )
@@ -211,26 +208,5 @@ func TestASuspensionStatementKeepsItsReasonThroughTheOutbox(t *testing.T) {
 	statement, found, err := store.LatestSuspensionStatement(ctx, id)
 	if err != nil || !found || statement.Subject != "Fictional suspension statement" {
 		t.Fatalf("the statement sent through the outbox = %+v %v %v", statement, found, err)
-	}
-}
-
-func TestANoticeSentByEmailIsStoredEncrypted(t *testing.T) {
-	_, sealer, db := testOutbox(t)
-	text, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	outbox, store, ctx := NewPostgresOutbox(db, sealer, text), testdb.Open(t, accounts.Open), context.Background()
-	store.UseTextSealer(text)
-	id := seedNoticeAccount(t, db, "encrypted", "", "notice-encrypted@example.invalid", true)
-	if err := outbox.EnqueueAccountNotice(ctx, noticeMessage(id)); err != nil {
-		t.Fatal(err)
-	}
-	var stored string
-	if err := db.QueryRowContext(ctx, `SELECT subject || body FROM sesame_account_notices WHERE account_id = $1`, id).Scan(&stored); err != nil || strings.Contains(stored, "Fictional") {
-		t.Fatalf("stored notice = %q, %v", stored, err)
-	}
-	if notices, err := store.ListNotices(ctx, id); err != nil || len(notices) != 1 || notices[0].Body != "Fictional notice body." {
-		t.Fatalf("notices = %+v, %v", notices, err)
 	}
 }
