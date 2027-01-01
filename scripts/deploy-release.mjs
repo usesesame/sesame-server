@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fileIO } from './deploy-io.mjs'
 import { attestationArgs, BACKUP_COMPLETE_MARKER, classifyDeployment, deployRelease, parseBackupRecipients, parseRelease, pgDumpArguments, readDeployedState, rehearsalEnvFile, rollbackRelease, writeEncryptedBackup } from './deploy-release-lib.mjs'
-import { acquireLock, fileDigests, makePrivateDirectory, readHead, readPingSettings, runCurl, runScheduledBackup, sendPing } from './scheduled-backup-lib.mjs'
+import { acquireLock, fileDigests, listRegularFiles, makePrivateDirectory, readHead, readPingSettings, runCurl, runScheduledBackup, sendPing } from './scheduled-backup-lib.mjs'
 import { parseEnvText } from './setup-lib.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -123,6 +123,8 @@ async function scheduledBackup() {
     now: () => new Date().toISOString(),
     makePrivateDirectory: (path) => makePrivateDirectory(path),
     listDir: (path) => readdir(path),
+    listFiles: (path) => listRegularFiles(path),
+    readText: (path) => fileIO.readText(path),
     unlink: (path) => fileIO.unlink(path),
     readHead: (path, length) => readHead(path, length),
     fileSize: async (path) => (await stat(path)).size,
