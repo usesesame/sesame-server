@@ -235,6 +235,10 @@ test('the settings copy is encrypted to its own key, so the database key does no
   })
   assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: settingsRecipient }), { database: [RECIPIENT], settings: [settingsRecipient], ok: true, error: null })
   assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: ' ' }), { database: [RECIPIENT], settings: [RECIPIENT], ok: true, error: null })
+  assert.deepEqual(await usedFor({}), { database: [RECIPIENT], settings: [RECIPIENT], ok: true, error: null })
+  const noKey = await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: ',' })
+  assert.match(noKey.error, /names no key/)
+  assert.equal(noKey.database, undefined)
   const sharedKeys = [
     { SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: `${settingsRecipient},${RECIPIENT}` },
     { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAfictional laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519  AAAAfictional safe copy' },

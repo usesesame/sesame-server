@@ -372,9 +372,9 @@ Set `SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS` to the public recipient of a second
 identity, made the same way and kept in another place. The nightly copy of
 `.env.production` is then encrypted to that key, so a stolen database backup
 and its key don't also open the settings that decrypt parts of it. The backup
-refuses to run when both values name the same key. Write the line as
-`NAME=value` like the others in that file, because the backup tool skips any
-other form and then uses the database key. Before you rely on it, run one
+refuses to run when both values name the same key. Write the line
+as `NAME=value` without quotes. The backup tool skips `export NAME=value` and
+`NAME: value`, and then uses the database key. Before you rely on it, run one
 backup and decrypt its `.env.age` file with the new identity. Copies made
 earlier still open with the database identity until they are pruned here and
 removed from the bucket. Losing the settings identity and the host together

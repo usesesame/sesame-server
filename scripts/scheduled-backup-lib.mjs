@@ -58,8 +58,10 @@ export function readBackupSettings(env) {
 }
 
 function readSettingsRecipients(env, databaseRecipients) {
-  const recipients = parseBackupRecipients(env.get('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS'))
-  if (recipients.length === 0) return databaseRecipients
+  const value = optionalValue(env, 'SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS')
+  if (value === null) return databaseRecipients
+  const recipients = parseBackupRecipients(value)
+  if (recipients.length === 0) throw new Error('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS names no key. Set a public recipient or leave it empty.')
   const keyWithoutComment = (recipient) => recipient.split(/\s+/, 2).join(' ')
   const databaseKeys = databaseRecipients.map(keyWithoutComment)
   if (recipients.some((recipient) => databaseKeys.includes(keyWithoutComment(recipient)))) {
