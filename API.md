@@ -1263,7 +1263,8 @@ the failed payment, which is when the latest invoice was finalized, or the
 start of the period when Stripe gives no invoice time. A later failure in the
 same period does not extend that. `canceled`, `unpaid`, `incomplete_expired`
 and `paused` end the licence, and `incomplete` grants nothing. Hosted Sync does
-not ask for this licence while it is free, so it keeps working in every state.
+not ask for this licence while it is free, so the state of the plan does not
+affect it.
 
 A full refund of the subscription's latest invoice, or a dispute on any of its
 invoices that is open or lost, cancels the subscription at Stripe and ends the

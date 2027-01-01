@@ -130,13 +130,13 @@ test('a Stripe page address that is not on stripe.com is never opened', async ()
   expect(openAddress).not.toHaveBeenCalled()
 })
 
-test('payment due says Sync keeps working and offers to update the payment method', async () => {
+test('payment due says the payment status does not affect Sync and offers to update the payment method', async () => {
   serve({ state: 'payment_due', interval: 'monthly', currentPeriodEnd: '2026-12-01T00:00:00Z', cancelAtPeriodEnd: false, graceEndsAt: '2026-11-24T18:30:00Z' }, {
     'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0007' }),
   })
   const openAddress = open()
   expect(await screen.findByText('Your last payment did not go through.')).toBeTruthy()
-  expect(screen.getByText('Sync keeps working.')).toBeTruthy()
+  expect(screen.getByText('Your payment status does not affect Sync.')).toBeTruthy()
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Update payment method'])
   await fireEvent.click(screen.getByRole('button', { name: 'Update payment method' }))
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0007'))
@@ -237,13 +237,13 @@ test('an unfinished payment can be left alone', async () => {
   await waitFor(() => expect(openAddress).toHaveBeenCalledWith('https://billing.stripe.com/p/session/test_fictional0011'))
 })
 
-test('a paused plan says Sync keeps working and points to support instead of offering to resume it', async () => {
+test('a paused plan says the payment status does not affect Sync and points to support instead of offering to resume it', async () => {
   serve({ state: 'paused', interval: 'yearly', currentPeriodEnd: '2026-12-01T00:00:00Z', cancelAtPeriodEnd: false }, {
     'POST /v1/account/billing/portal': () => json(200, { url: 'https://billing.stripe.com/p/session/test_fictional0012' }),
   })
   const openAddress = open()
   expect(await screen.findByRole('heading', { level: 2, name: 'Your plan is paused' })).toBeTruthy()
-  expect(screen.getByText('Sync keeps working. You can cancel this plan in Stripe.')).toBeTruthy()
+  expect(screen.getByText('Your payment status does not affect Sync. You can cancel this plan in Stripe.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Resume plan' })).toBeNull()
   expect(screen.getByRole('link', { name: 'Ask support' }).getAttribute('href')).toBe('/support?category=billing#new-request')
   await fireEvent.click(screen.getByRole('button', { name: 'Manage plan and invoices' }))

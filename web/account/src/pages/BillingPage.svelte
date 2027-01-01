@@ -187,7 +187,7 @@
     {:else if plan.state === 'payment_due'}
       <section class="group" aria-labelledby="billing-due-title">
         <h2 class="section-title" id="billing-due-title">Payment due</h2>
-        <Notice kind="warn" title="Your last payment did not go through." body="Sync keeps working." />
+        <Notice kind="warn" title="Your last payment did not go through." body="Your payment status does not affect Sync." />
         {#if mustVerify}
           <p class="group-note">Verify your email address before you update the payment method. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
@@ -208,7 +208,7 @@
     {:else if plan.state === 'paused'}
       <section class="group" aria-labelledby="billing-paused-title">
         <h2 class="section-title" id="billing-paused-title">Your plan is paused</h2>
-        <p class="group-note">Sync keeps working. You can cancel this plan in Stripe.</p>
+        <p class="group-note">Your payment status does not affect Sync. You can cancel this plan in Stripe.</p>
         {#if mustVerify}
           <p class="group-note">Verify your email address before you manage this plan. <a href="/account">Send the verification email from Overview</a>.</p>
         {:else}
