@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,10 +62,10 @@ func TestSupportTextCannotBeReadInTheDatabase(t *testing.T) {
 	}
 
 	store.UseTextSealer(textSealerWith(t, 8))
-	if _, err := store.SupportTicketForAccount(ctx, "acct-stored-text", id); !errors.Is(err, authkit.ErrTextUnreadable) {
-		t.Fatalf("a different key read the ticket: %v", err)
+	if detail, err := store.ReplyToSupportTicket(ctx, "acct-stored-text", id, "Fictional later reply"); err != nil || detail.Subject != authkit.UnreadableText || len(detail.Messages) != 3 || detail.Messages[0].Body != authkit.UnreadableText || detail.Messages[1].Body != authkit.UnreadableText || detail.Messages[2].Body != "Fictional later reply" {
+		t.Fatalf("a reply with a different key = %+v, %v", detail, err)
 	}
-	if list, err := store.SupportTicketsForAccount(ctx, "acct-stored-text"); err != nil || len(list) != 1 || list[0].Subject != UnreadableSubject {
+	if list, err := store.SupportTicketsForAccount(ctx, "acct-stored-text"); err != nil || len(list) != 1 || list[0].Subject != authkit.UnreadableText {
 		t.Fatalf("list with a different key = %+v, %v", list, err)
 	}
 }
@@ -155,14 +155,14 @@ func TestEncryptedTextOpensOnlyInItsOwnPlace(t *testing.T) {
 	change(`UPDATE sesame_support_requests SET subject = (SELECT subject FROM sesame_support_requests WHERE id = $2) WHERE id = $1`, first, second)
 	change(`UPDATE sesame_support_requests SET subject = message, message = subject WHERE id = $1`, third)
 	for name, id := range map[string]string{"another ticket": first, "another column": third} {
-		if detail, err := store.SupportTicketForAccount(ctx, account, id); !errors.Is(err, authkit.ErrTextUnreadable) {
+		if detail, err := store.SupportTicketForAccount(ctx, account, id); err != nil || detail.Subject != authkit.UnreadableText {
 			t.Fatalf("a subject from %s opened as %q, %v", name, detail.Subject, err)
 		}
 	}
 
 	fourth := newTicket("Fictional fourth")
 	change(`UPDATE sesame_support_messages SET ticket_id = $2 WHERE ticket_id = $1`, second, fourth)
-	if detail, err := store.SupportTicketForAccount(ctx, account, fourth); !errors.Is(err, authkit.ErrTextUnreadable) {
+	if detail, err := store.SupportTicketForAccount(ctx, account, fourth); err != nil || !slices.ContainsFunc(detail.Messages, func(message SupportTicketMessage) bool { return message.Body == authkit.UnreadableText }) || slices.ContainsFunc(detail.Messages, func(message SupportTicketMessage) bool { return message.Body == "Fictional second question" }) {
 		t.Fatalf("a message moved to another ticket opened as %+v, %v", detail.Messages, err)
 	}
 }

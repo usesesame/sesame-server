@@ -11,10 +11,7 @@ import (
 	"usesesame.app/backend/internal/authkit"
 )
 
-const (
-	UnreadableSubject = "This subject cannot be read"
-	sealTextBatch     = 200
-)
+const sealTextBatch = 200
 
 type encryptedTable struct {
 	name         string

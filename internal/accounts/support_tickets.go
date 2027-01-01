@@ -140,9 +140,7 @@ func (s *PostgresStore) SupportTicketsForAccount(ctx context.Context, accountID 
 		if err := rows.Scan(&ticket.ID, &ticket.Subject, &encrypted, &ticket.Status, &ticket.Category, &ticket.AppVersion, &ticket.DiagnosticCode, &ticket.BrowserIntegration, &ticket.RequestID, &ticket.CreatedAt, &ticket.UpdatedAt, &closedAt, &ticket.AutoClosed, &reopenUntil, &ticket.MessageCount, &ticket.UnreadCount); err != nil {
 			return nil, err
 		}
-		if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
-			ticket.Subject = UnreadableSubject
-		}
+		ticket.Subject = s.text.Show(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject)
 		if closedAt.Valid {
 			value := closedAt.Time
 			ticket.ClosedAt = &value
@@ -172,9 +170,7 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
-		return SupportTicketDetail{}, err
-	}
+	ticket.Subject = s.text.Show(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject)
 	if closedAt.Valid {
 		value := closedAt.Time
 		ticket.ClosedAt = &value
@@ -198,9 +194,7 @@ func (s *PostgresStore) SupportTicketForAccount(ctx context.Context, accountID, 
 		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body); err != nil {
-			return SupportTicketDetail{}, err
-		}
+		message.Body = s.text.Show(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body)
 		ticket.Messages = append(ticket.Messages, message)
 	}
 	return ticket, rows.Err()
@@ -391,9 +385,7 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 	if err != nil {
 		return SupportTicketDetail{}, err
 	}
-	if ticket.Subject, err = s.text.Open(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject); err != nil {
-		return SupportTicketDetail{}, err
-	}
+	ticket.Subject = s.text.Show(encrypted, TicketSubjectPlace(ticket.ID), ticket.Subject)
 	ticket.CanClose = false
 	ticket.CanReopen = false
 	rows, err := tx.QueryContext(ctx, `
@@ -413,9 +405,7 @@ func (s *PostgresStore) SupportTicketForAccessToken(ctx context.Context, tokenHa
 		if err := rows.Scan(&message.ID, &message.AuthorRole, &message.Body, &encrypted, &message.CreatedAt); err != nil {
 			return SupportTicketDetail{}, err
 		}
-		if message.Body, err = s.text.Open(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body); err != nil {
-			return SupportTicketDetail{}, err
-		}
+		message.Body = s.text.Show(encrypted, SupportMessagePlace(ticketID, message.ID), message.Body)
 		ticket.Messages = append(ticket.Messages, message)
 	}
 	if err := rows.Err(); err != nil {

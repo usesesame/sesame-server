@@ -64,9 +64,9 @@ func TestStaffRepliesAndNotesAreEncryptedAndSubjectsStaySearchable(t *testing.T)
 		t.Fatalf("the person does not see the staff reply: %.400s", seen)
 	}
 	for query, want := range map[string]bool{"WALNUT": true, "100%25": true, "missing": false} {
-		found := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support?query="+query, nil).Body.String()
-		if strings.Contains(found, id) != want || strings.Contains(found, other) {
-			t.Fatalf("search for %s = %s", query, found)
+		found := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support?query="+query, nil)
+		if body := found.Body.String(); found.Code != http.StatusOK || strings.Contains(body, id) != want || strings.Contains(body, other) {
+			t.Fatalf("search for %s = %d %s", query, found.Code, body)
 		}
 	}
 }
@@ -102,16 +102,16 @@ func TestOneUnreadableSubjectDoesNotHideTheOtherTickets(t *testing.T) {
 		t.Fatalf("search = %d %s", found.Code, body)
 	}
 	list := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support", nil)
-	if body := list.Body.String(); list.Code != http.StatusOK || !strings.Contains(body, damaged) || !strings.Contains(body, "This subject cannot be read") || !strings.Contains(body, "Fictional walnut typed earlier") || strings.Contains(body, "damaged text") {
+	if body := list.Body.String(); list.Code != http.StatusOK || !strings.Contains(body, damaged) || !strings.Contains(body, "This text cannot be read") || !strings.Contains(body, "Fictional walnut typed earlier") || strings.Contains(body, "damaged text") {
 		t.Fatalf("list = %d %s", list.Code, body)
 	}
 	own, err := env.accountStore.SupportTicketsForAccount(context.Background(), "acct-stored-damaged")
 	if err != nil || len(own) != 3 || !slices.ContainsFunc(own, func(ticket accounts.SupportTicketSummary) bool {
-		return ticket.ID == damaged && ticket.Subject == "This subject cannot be read"
+		return ticket.ID == damaged && ticket.Subject == "This text cannot be read"
 	}) {
 		t.Fatalf("the person's list = %+v, %v", own, err)
 	}
-	if detail := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support/"+damaged, nil); detail.Code != http.StatusServiceUnavailable {
+	if detail := env.adminRequest(t, support, http.MethodGet, "/v1/admin/support/"+damaged, nil); detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), "This text cannot be read") || !strings.Contains(detail.Body.String(), "Fictional question") {
 		t.Fatalf("the unreadable ticket = %d %s", detail.Code, detail.Body.String())
 	}
 }

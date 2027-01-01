@@ -92,13 +92,12 @@ func (s *Store) UnreadableSecrets(ctx context.Context) ([]string, error) {
 }
 
 func (s *Store) encryptionKeyConfirmed(ctx context.Context) (bool, error) {
-	unreadable, err := s.UnreadableSecrets(ctx)
-	if err != nil || len(unreadable) > 0 {
+	var hasAdmin bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_admin_accounts)`).Scan(&hasAdmin); err != nil || !hasAdmin {
 		return false, err
 	}
-	var hasAdmin bool
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sesame_admin_accounts)`).Scan(&hasAdmin)
-	return hasAdmin, err
+	unreadable, err := s.UnreadableSecrets(ctx)
+	return err == nil && len(unreadable) == 0, err
 }
 
 func (s *Store) SecretReadable(ctx context.Context, email string) (bool, error) {

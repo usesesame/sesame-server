@@ -92,9 +92,7 @@ func (s *Store) Tickets(ctx context.Context, filter TicketListFilter, page, size
 		if err := rows.Scan(&t.ID, &t.Email, &t.Subject, &encrypted, &t.Status, &t.Priority, &t.Category, &t.AppVersion, &t.DiagnosticCode, &t.BrowserIntegration, &t.RequestID, &assigned, &t.CreatedAt, &t.UpdatedAt, &firstResponse, &closedAt, &now, &t.MessageCount, &t.AccountUsername); err != nil {
 			return nil, 0, err
 		}
-		if t.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectPlace(t.ID), t.Subject); err != nil {
-			t.Subject = accounts.UnreadableSubject
-		}
+		t.Subject = s.text.Show(encrypted, accounts.TicketSubjectPlace(t.ID), t.Subject)
 		if assigned.Valid {
 			id := assigned.String
 			t.AssignedAdminID = &id
@@ -172,9 +170,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 	if err != nil {
 		return TicketDetail{}, err
 	}
-	if d.Subject, err = s.text.Open(encrypted, accounts.TicketSubjectPlace(d.ID), d.Subject); err != nil {
-		return TicketDetail{}, err
-	}
+	d.Subject = s.text.Show(encrypted, accounts.TicketSubjectPlace(d.ID), d.Subject)
 	if accountID.Valid {
 		d.AccountID = accountID.String
 		devices, err := s.db.QueryContext(ctx, `SELECT device_id, device_name, created_at, expires_at FROM sesame_desktop_connections WHERE account_id = $1 AND expires_at > NOW() ORDER BY created_at DESC`, d.AccountID)
@@ -242,9 +238,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		if err := msgRows.Scan(&m.ID, &m.AuthorRole, &m.AdminEmail, &m.Body, &encrypted, &m.SentViaEmail, &m.CreatedAt, &emailStatus, &m.EmailAttempts, &nextAttempt); err != nil {
 			return TicketDetail{}, err
 		}
-		if m.Body, err = s.text.Open(encrypted, accounts.SupportMessagePlace(ticketID, m.ID), m.Body); err != nil {
-			return TicketDetail{}, err
-		}
+		m.Body = s.text.Show(encrypted, accounts.SupportMessagePlace(ticketID, m.ID), m.Body)
 		if emailStatus.Valid && emailStatus.String != "" {
 			m.EmailDeliveryStatus = emailStatus.String
 		}
@@ -273,9 +267,7 @@ func (s *Store) Ticket(ctx context.Context, ticketID string) (TicketDetail, erro
 		if err := noteRows.Scan(&n.ID, &n.AdminEmail, &n.Body, &encrypted, &n.CreatedAt); err != nil {
 			return TicketDetail{}, err
 		}
-		if n.Body, err = s.text.Open(encrypted, accounts.SupportNotePlace(ticketID, n.ID), n.Body); err != nil {
-			return TicketDetail{}, err
-		}
+		n.Body = s.text.Show(encrypted, accounts.SupportNotePlace(ticketID, n.ID), n.Body)
 		d.Notes = append(d.Notes, n)
 	}
 	return d, noteRows.Err()

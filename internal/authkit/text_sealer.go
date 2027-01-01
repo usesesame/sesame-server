@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
-const textSealerKeyInfo = "sesame-stored-text-v1"
+const (
+	UnreadableText    = "This text cannot be read"
+	textSealerKeyInfo = "sesame-stored-text-v1"
+)
 
 var ErrTextUnreadable = errors.New("stored text cannot be read with the configured key")
 
@@ -72,4 +76,13 @@ func (s *TextSealer) Open(encrypted bool, place, stored string) (string, error) 
 		return "", ErrTextUnreadable
 	}
 	return string(text), nil
+}
+
+func (s *TextSealer) Show(encrypted bool, place, stored string) string {
+	text, err := s.Open(encrypted, place, stored)
+	if err != nil {
+		slog.Error("Sesame shows a support text as unreadable", "text", strings.ReplaceAll(place, "\x00", " "), "error", err)
+		return UnreadableText
+	}
+	return text
 }

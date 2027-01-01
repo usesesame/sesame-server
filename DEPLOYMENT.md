@@ -982,9 +982,11 @@ Those are normal.
   staff notes readable, logs `Sesame keeps support messages readable in the
   database` for each new one and every hour, and encrypts them later once the
   key is confirmed. Without the key they stay readable. The sender's address,
-  account notices and the subject and text of queued email, which can hold a
-  staff reply, are always readable in the database, and so are backups made
-  before the text was encrypted.
+  account notices and queued email, which can hold a staff reply, are always
+  readable in the database. Only confirmation codes and action links in queued
+  email are encrypted. Backups made before the text was encrypted stay
+  readable too. Encrypted text that the key can't open shows as `This text
+  cannot be read`, and the API logs which one it was.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a
