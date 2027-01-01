@@ -49,7 +49,7 @@ func TestAPurchaseFromAnEUAddressBinds(t *testing.T) {
 	account := env.account("eu-buyer")
 	env.paidView(account, "sub_eu_buyer")
 	result, err := env.handle(Event{ID: "evt_eu_buyer", Type: "customer.subscription.created", SubscriptionID: "sub_eu_buyer"})
-	if err != nil || result.Outcome != OutcomeApplied || !env.bound("sub_eu_buyer") || !env.syncAllowed(account).Allowed {
+	if err != nil || result.Outcome != OutcomeApplied || !env.bound("sub_eu_buyer") || !env.paidForSync(account) {
 		t.Fatalf("an EU purchase = %+v %v", result, err)
 	}
 }
@@ -77,7 +77,7 @@ func TestAPurchaseFromOutsideTheEUIsCancelledAndRefundedWhicheverEventComesFirst
 			if err != nil || result.Outcome != OutcomeRejected || result.Rejection != RejectedOutsideEU {
 				t.Fatalf("a purchase from %q = %+v %v", tc.country, result, err)
 			}
-			if env.bound("sub_outside") || env.syncAllowed(account).Allowed {
+			if env.bound("sub_outside") || env.paidForSync(account) {
 				t.Fatalf("a purchase from %q was bound or granted Sync", tc.country)
 			}
 			if env.provider.cancelCount("sub_outside") != 1 || !env.provider.refunded("sub_outside") {
@@ -108,7 +108,7 @@ func TestARefusedPurchaseDuringAnOutageIsRefundedByTheQueue(t *testing.T) {
 	if env.count(`SELECT COUNT(*) FROM sesame_billing_pending_cancels WHERE provider_subscription_id = 'sub_outside_outage' AND refund AND NOT completed`) != 1 {
 		t.Fatalf("a refused purchase whose cancel failed was not queued")
 	}
-	if env.bound("sub_outside_outage") || env.syncAllowed(account).Allowed {
+	if env.bound("sub_outside_outage") || env.paidForSync(account) {
 		t.Fatalf("a refused purchase was granted while its cancel waits")
 	}
 	env.provider.failCancel = false
@@ -171,7 +171,7 @@ func TestABoundSubscriptionIsNotCheckedAgain(t *testing.T) {
 	if result, err := env.handle(Event{ID: "evt_eu_moves_2", Type: "customer.subscription.updated", SubscriptionID: "sub_eu_moves"}); err != nil || result.Outcome != OutcomeApplied {
 		t.Fatalf("a renewal of a bound subscription = %+v %v", result, err)
 	}
-	if env.provider.countryCalls != calls || !env.syncAllowed(account).Allowed || len(env.provider.cancels) != 0 {
+	if env.provider.countryCalls != calls || !env.paidForSync(account) || len(env.provider.cancels) != 0 {
 		t.Fatalf("a bound subscription was checked again or lost Sync")
 	}
 }

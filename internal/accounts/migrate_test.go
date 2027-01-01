@@ -517,6 +517,51 @@ func TestMigratedPlanRowsMatchTheCatalog(t *testing.T) {
 	}
 }
 
+func TestTheFreeSyncUpgradeRefusesMailOnlyToUninvitedAccountsOnAnyServer(t *testing.T) {
+	store := freshMigrationStore(t)
+	ctx := t.Context()
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(migrations, func(m migration) bool { return m.version == "0094_free_sync" })
+	if index <= 0 {
+		t.Fatal("the free Sync migration is missing")
+	}
+	if err := store.runMigrations(ctx, migrations[:index]); err != nil {
+		t.Fatal(err)
+	}
+	signUpOnTheOlderServer := func(id string) {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash, beta_access) VALUES ($1, $1 || '@example.invalid', 'fictional-hash', TRUE)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openMailboxOnTheOlderServer := func(id string) error {
+		_, err := store.db.ExecContext(ctx, `
+			INSERT INTO sesame_mail_mailboxes (
+				id, account_id, oidc_sub, primary_address, mail_shard, quota_bytes, used_bytes, outbound_enabled, created_at, updated_at
+			) VALUES ('fictional-box-' || $1, $1, 'fictional-sub-' || $1, $1 || '@mail.example.test', 'shard-a', 1024, 0, TRUE, NOW(), NOW())
+		`, id)
+		return err
+	}
+	signUpOnTheOlderServer("before-upgrade")
+	if err := store.runMigrations(ctx, migrations[:index+1]); err != nil {
+		t.Fatal(err)
+	}
+	signUpOnTheOlderServer("during-upgrade")
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO sesame_accounts (id, username, password_hash, mail_invited) VALUES ('fictional-stranger', 'fictional-stranger', 'fictional-hash', FALSE)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"before-upgrade", "during-upgrade"} {
+		if err := openMailboxOnTheOlderServer(id); err != nil {
+			t.Fatalf("%s lost Mail: %v", id, err)
+		}
+	}
+	if err := openMailboxOnTheOlderServer("fictional-stranger"); err == nil {
+		t.Fatal("an older server opened a mailbox for an account that was not invited")
+	}
+}
+
 func TestContactDeliveryUpgradeRetiresUnprotectedMessages(t *testing.T) {
 	store := freshMigrationStore(t)
 	ctx := t.Context()

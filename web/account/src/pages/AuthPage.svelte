@@ -389,7 +389,7 @@
               <input id="auth-identity" type="text" bind:value={identity} autocomplete={quietPasskeyAvailable ? 'username webauthn' : 'username'} autocapitalize="none" spellcheck="false" required maxlength="254" disabled={submitting} />
             </div>
           {/if}
-          {#if isRegistering && registration?.requiresInvite}
+          {#if isRegistering && registration}
             {#if inviteFromLink}
               <div class="invite-applied">
                 <p><strong>Invitation applied</strong></p>
@@ -397,8 +397,9 @@
               </div>
             {:else}
               <div class="field">
-                <label for="auth-invite">Invitation code</label>
-                <input id="auth-invite" bind:this={inviteInput} type="text" bind:value={inviteCode} aria-invalid={fieldErrors.invite ? 'true' : undefined} aria-describedby={fieldErrors.invite ? 'auth-invite-error' : undefined} autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="128" disabled={submitting} />
+                <label for="auth-invite">Invitation code {#if !registration.requiresInvite}<span class="field-optional">optional</span>{/if}</label>
+                <input id="auth-invite" bind:this={inviteInput} type="text" bind:value={inviteCode} aria-invalid={fieldErrors.invite ? 'true' : undefined} aria-describedby={fieldErrors.invite ? 'auth-invite-error' : registration.requiresInvite ? undefined : 'auth-invite-hint'} autocomplete="off" autocapitalize="characters" spellcheck="false" required={registration.requiresInvite} maxlength="128" disabled={submitting} />
+                {#if !registration.requiresInvite}<p id="auth-invite-hint" class="field-hint">You only need one for Sesame Mail.</p>{/if}
                 {#if fieldErrors.invite}<p id="auth-invite-error" class="inline-notice inline-danger"><Icon name="error" size={15} />{fieldErrors.invite}</p>{/if}
               </div>
             {/if}

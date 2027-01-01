@@ -244,6 +244,8 @@ func writeMailDirError(response http.ResponseWriter, err error) {
 		writeError(response, http.StatusForbidden, "email_verification_required", "Verify your Sesame account email address first.")
 	case errors.Is(err, maildir.ErrUsernameRequired):
 		writeError(response, http.StatusConflict, "username_required", "Choose a username for your Sesame account first.")
+	case errors.Is(err, maildir.ErrInvitationRequired):
+		writeError(response, http.StatusForbidden, "mail_invitation_required", "Sesame Mail is open by invitation for now.")
 	case errors.Is(err, maildir.ErrMailboxNameMismatch):
 		writeError(response, http.StatusConflict, "mailbox_name_mismatch", "Your mailbox opens on your username.")
 	case errors.Is(err, maildir.ErrPaidPlanRequired):
