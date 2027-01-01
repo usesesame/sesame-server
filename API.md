@@ -1236,8 +1236,8 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   answer, the billing maintenance loop retries until both are done. It answers
   `202` with the state above, also when the purchase was already withdrawn,
   `409 withdrawal_period_over` after the deadline and
-  `409 withdrawal_not_available` when there is nothing to withdraw. Sync ends
-  when Stripe confirms the cancel through the webhook.
+  `409 withdrawal_not_available` when there is nothing to withdraw. The Sync
+  licence ends when Stripe confirms the cancel through the webhook.
 - `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
   no CSRF token, it refuses any request with an `Origin` header, and the body
   limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body
@@ -1257,11 +1257,12 @@ price listed in `SESAME_STRIPE_RETIRED_PRICES` grants nothing. Only rows of the
 mode the configured key belongs to count, test or live.
 
 `active` and `trialing` give a Sync licence until the end of the paid period
-plus one day. `past_due` keeps Sync for 3 days from the time Stripe reports for
+plus one day. `past_due` keeps the licence for 3 days from the time Stripe reports for
 the failed payment, which is when the latest invoice was finalized, or the
 start of the period when Stripe gives no invoice time. A later failure in the
 same period does not extend that. `canceled`, `unpaid`, `incomplete_expired`
-and `paused` end the licence, and `incomplete` grants nothing.
+and `paused` end the licence, and `incomplete` grants nothing. Hosted Sync does
+not ask for this licence while it is free, so it keeps working in every state.
 
 A full refund of the subscription's latest invoice, or a dispute on any of its
 invoices that is open or lost, cancels the subscription at Stripe and ends the

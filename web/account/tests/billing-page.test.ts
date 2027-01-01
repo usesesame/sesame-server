@@ -120,6 +120,17 @@ test('while Sync is free there is nothing to start or pay', async () => {
   }
 })
 
+test.each([
+  ['payment_due', 'Sync is free now and keeps working.', 'Update payment method'],
+  ['paused', 'Sync is free now and keeps working. You can cancel this plan in Stripe.', 'Manage plan and invoices'],
+] as const)('while Sync is free a %s plan does not say uploads stopped', async (state, text, button) => {
+  serve({ state, interval: 'yearly', cancelAtPeriodEnd: false }, { 'GET /v1/plans': () => json(200, { plans: [{ id: 'sync', price: '0', currency: 'EUR' }] }) })
+  open()
+  expect(await screen.findByText(text)).toBeTruthy()
+  expect(screen.queryByText(/not upload/)).toBeNull()
+  expect(screen.getByRole('button', { name: button })).toBeTruthy()
+})
+
 test('a refusal of an interval no longer sold asks for a reload', async () => {
   serve(none, { 'POST /v1/account/billing/checkout': () => json(400, { error: { code: 'billing_interval_not_offered', message: 'Sesame Sync is sold yearly.' } }) })
   open()
