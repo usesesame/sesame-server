@@ -692,6 +692,11 @@ deploy, because the deploy tool rewrites only the three image lines. Without
 the line the API runs as `operator` and answers `404` on the release
 administration routes and `503` on the download routes.
 
+Before updating to a release with migration 0094, set the `registration_mode`
+flag to `invite`, because every account made on an older release counts as
+invited to Mail. Keep the Stripe settings until every existing subscription has
+ended, even though hosted Sync is free from that release on.
+
 An existing `.env.production` keeps its own values. The deploy tool rewrites
 only the three image lines, so nothing narrows a wide
 `SESAME_TRUSTED_PROXIES` for you. Set it to the pinned Compose subnet,
