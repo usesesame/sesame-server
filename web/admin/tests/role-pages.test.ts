@@ -127,14 +127,14 @@ const readTicket = [...filters, 'Back to queue', 'Ticket details', 'Internal not
 const readTickets = { Support: filters, 'ticket-billing': readTicket, 'ticket-abuse': readTicket, 'ticket-held': readTicket, 'ticket-closed': readTicket }
 const ticketTotals = ['2 open tickets', '1 overdue ticket', '1 unassigned ticket']
 const table = (name: string) => `Show ${name} as a table`
-const graph = ['4 weeks', '12 weeks', '6 months', ...['accounts', 'new accounts', 'desktops', 'website users in 30 days', 'sync', 'new tickets'].map(table)]
+const graph = ['4 weeks', '12 weeks', '6 months', ...['accounts', 'new accounts', 'desktops', 'website users in 30 days', 'synced vaults', 'new tickets'].map(table)]
 const health = ['DownloadsDelivery not configured', 'View system']
 const mail = ['24 hours', '7 days', '30 days', ...['longest delay', 'most waiting to go out', 'mailbox storage', 'free disk space'].map(table)]
 const noSearch = ['Find a user', ...off(['Find'])]
 const opened = ['Find a user', 'Find', 'Close details']
 const moderation = ['Grant beta', 'Revoke sessions', 'Warn', 'Pause outgoing mail', 'Suspend']
 const links = ['Invite link lasts', 'Create invite link', 'Refresh links', 'Revoke link eeeeeeeeeeee']
-const money = ['Grant Sync', 'Refund the latest payment']
+const money = ['Refund the latest payment']
 const flags = ['Registration setting', 'Public download setting']
 const extension = 'Show the Chrome extension on the website'
 const releases = ['Publish', 'Rollout percentage', 'Set rollout', 'Emergency stop', 'Withdraw', extension, 'Package records', 'Mark uploaded', 'Store', 'Version', 'Package sha256', 'Package bytes', 'File name', ...off(['Record built package'])]

@@ -25,88 +25,68 @@ func moveSyncLicence(t *testing.T, db *sql.DB, id, status string, graceEndsAt *t
 	}
 }
 
-func TestSyncAccessNeedsAVerifiedEmailAndALiveSyncLicence(t *testing.T) {
+func TestSyncIsFreeForEveryConfirmedAccount(t *testing.T) {
 	store, db := lifecycleTestStore(t)
 	ctx := context.Background()
 	past := time.Now().UTC().Add(-time.Hour)
 	future := time.Now().UTC().Add(time.Hour)
 
 	cases := []struct {
-		name    string
-		verify  bool
-		beta    bool
-		seed    func(accountID string)
-		allowed bool
-		reason  SyncDenial
+		name      string
+		verify    bool
+		suspended bool
+		seed      func(accountID string)
+		allowed   bool
 	}{
-		{name: "beta access and no licence", verify: true, beta: true, seed: func(string) {}, reason: SyncDeniedNoPlan},
-		{name: "an active licence with no end", verify: true, seed: func(id string) {
-			seedSyncLicence(t, db, id+"-l", id, "manual", "active", nil, nil)
-		}, allowed: true},
-		{name: "an active licence that ends later", verify: true, seed: func(id string) {
-			seedSyncLicence(t, db, id+"-l", id, "billing", "active", &future, nil)
-		}, allowed: true},
-		{name: "an active licence whose end has passed", verify: true, seed: func(id string) {
+		{name: "no licence", verify: true, allowed: true},
+		{name: "a licence whose end has passed", verify: true, seed: func(id string) {
 			seedSyncLicence(t, db, id+"-l", id, "billing", "active", &past, nil)
-		}, reason: SyncDeniedNoPlan},
-		{name: "a licence for another product", verify: true, seed: func(id string) {
-			if _, err := db.ExecContext(ctx, `INSERT INTO sesame_licences (id, account_id, product, status) VALUES ($1, $2, 'desktop', 'active')`, id+"-l", id); err != nil {
-				t.Fatal(err)
-			}
-		}, reason: SyncDeniedNoPlan},
-		{name: "a grace period that has not ended", verify: true, seed: func(id string) {
-			seedSyncLicence(t, db, id+"-l", id, "billing", "grace_period", &future, &future)
 		}, allowed: true},
-		{name: "a grace period that has ended", verify: true, seed: func(id string) {
+		{name: "an unpaid licence after its grace period", verify: true, seed: func(id string) {
 			seedSyncLicence(t, db, id+"-l", id, "billing", "grace_period", &future, &past)
-		}, reason: SyncDeniedPaymentDue},
-		{name: "a licence that expired out of its grace period", verify: true, seed: func(id string) {
-			seedSyncLicence(t, db, id+"-l", id, "billing", "active", &future, nil)
-			moveSyncLicence(t, db, id+"-l", "grace_period", &past)
-			moveSyncLicence(t, db, id+"-l", "expired", nil)
-		}, reason: SyncDeniedPaymentDue},
-		{name: "a licence that was cancelled while paid up", verify: true, seed: func(id string) {
-			seedSyncLicence(t, db, id+"-l", id, "billing", "active", &future, nil)
-			moveSyncLicence(t, db, id+"-l", "expired", nil)
-		}, reason: SyncDeniedNoPlan},
+		}, allowed: true},
 		{name: "a revoked licence", verify: true, seed: func(id string) {
 			seedSyncLicence(t, db, id+"-l", id, "manual", "active", nil, nil)
 			moveSyncLicence(t, db, id+"-l", "revoked", nil)
-		}, reason: SyncDeniedNoPlan},
-		{name: "an unverified email with an active licence", verify: false, seed: func(id string) {
+		}, allowed: true},
+		{name: "an unverified email with an active licence", seed: func(id string) {
 			seedSyncLicence(t, db, id+"-l", id, "manual", "active", nil, nil)
-		}, reason: SyncDeniedEmailUnverified},
+		}},
+		{name: "a suspended account", verify: true, suspended: true},
 	}
 	for index, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			accountID := "acct-sync-access-" + string(rune('a'+index))
 			seedSecurityAccount(t, db, accountID, tc.verify)
-			if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET beta_access = $2 WHERE id = $1`, accountID, tc.beta); err != nil {
-				t.Fatal(err)
+			if tc.suspended {
+				if _, err := db.ExecContext(ctx, `UPDATE sesame_accounts SET suspended_at = NOW() WHERE id = $1`, accountID); err != nil {
+					t.Fatal(err)
+				}
 			}
-			tc.seed(accountID)
-			access, err := store.SyncAccess(ctx, accountID)
-			if err != nil {
-				t.Fatalf("SyncAccess: %v", err)
+			if tc.seed != nil {
+				tc.seed(accountID)
 			}
-			if access.Allowed != tc.allowed || access.Denial != tc.reason {
-				t.Fatalf("SyncAccess = %+v, want allowed=%v denial=%q", access, tc.allowed, tc.reason)
-			}
-			downloads, err := store.AccountAccess(ctx, accountID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.beta && tc.verify && !downloads.DownloadsAllowed {
-				t.Fatalf("beta access no longer allows downloads")
+			allowed, err := store.SyncAllowed(ctx, accountID)
+			if err != nil || allowed != tc.allowed {
+				t.Fatalf("SyncAllowed = %v, %v, want %v", allowed, err, tc.allowed)
 			}
 		})
 	}
 }
 
-func TestSyncAccessForAnUnknownAccountIsNotFound(t *testing.T) {
+func TestFreeSyncGivesNoPaidProduct(t *testing.T) {
+	store, db := lifecycleTestStore(t)
+	seedSecurityAccount(t, db, "acct-sync-no-product", true)
+	products, err := store.ActiveProducts(context.Background(), "acct-sync-no-product")
+	if err != nil || len(products) != 0 {
+		t.Fatalf("active products = %v, %v", products, err)
+	}
+}
+
+func TestSyncForAnUnknownAccountIsNotFound(t *testing.T) {
 	store, _ := lifecycleTestStore(t)
-	if _, err := store.SyncAccess(context.Background(), "acct-sync-access-missing"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("SyncAccess for a missing account = %v, want ErrNotFound", err)
+	if _, err := store.SyncAllowed(context.Background(), "acct-sync-access-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SyncAllowed for a missing account = %v, want ErrNotFound", err)
 	}
 }
 

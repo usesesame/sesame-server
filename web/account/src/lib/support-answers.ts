@@ -51,7 +51,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
     categories: ['account', 'general'],
     keywords: ['link code', 'desktop link', 'link my desktop', 'link desktop', 'connect desktop', 'code expired', 'code does not work'],
     title: 'Connecting a device with a code',
-    answer: 'Get a one-time code on the Devices page. On a computer, open Settings in Sesame, then Account. On a phone, open Settings, then Sync. Enter the code before it expires. You need beta access for this.',
+    answer: 'Get a one-time code on the Devices page. On a computer, open Settings in Sesame, then Account. On a phone, open Settings, then Sync. Enter the code before it expires.',
     link: { label: 'Open Devices', path: '/account/devices' },
   },
   {
@@ -65,9 +65,9 @@ export const HELP_ENTRIES: HelpEntry[] = [
     id: 'sync-availability',
     categories: ['sync', 'general'],
     keywords: ['sync not working', 'sync does not work', 'sync available', 'when is sync', 'sync not available', 'turn on sync', 'enable sync'],
-    title: 'Sesame Sync is not open yet',
-    answer: 'Sesame Sync, which is Sync on our servers, is not open yet. Sync itself is in the latest desktop release, and you can run the Sync server yourself for free.',
-    link: { label: 'Read the roadmap', path: '/roadmap#sync', site: true },
+    title: 'Turn on Sesame Sync',
+    answer: 'Sync is free. When our server is open, connect the device to your account, then turn Sync on in Settings. You can also run your own server.',
+    link: { label: 'Open Devices', path: '/account/devices' },
   },
   {
     id: 'import-formats',

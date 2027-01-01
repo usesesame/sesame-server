@@ -143,9 +143,9 @@ place.
 These endpoints are read-only. They reject mutation methods and parse no request
 body.
 
-- `GET /v1/plans` returns the free app and Sesame Sync, which is not open yet,
-  including its optional `annualPrice` and the `currency` of both prices,
-  which is `EUR`.
+- `GET /v1/plans` returns the free app and Sesame Sync, which is free too, each with
+  an optional `annualPrice` and its `currency`, which is `EUR`. Whether hosted
+  Sync is open is in `cloudSyncAvailable` from `GET /v1/product/status`.
 - `GET /v1/product/status` returns current phase, platform, account, sign-in, sync,
   and download availability.
 - `GET /v1/project/activity` returns
@@ -217,10 +217,15 @@ body.
   `409 username_taken`, and a body with both `username` and `email` answers
   `400 invalid_registration`. In `invite` mode the request needs an invitation
   code that is not bound to an email address and is unused, unexpired and not
-  revoked, and any other code answers `403 registration_not_eligible`. The
+  revoked, and any other code answers `403 registration_not_eligible`. In
+  `public` mode the code is optional, and one that is sent has to pass the same
+  check. Only an account made with an invitation can open a Sesame Mail
+  mailbox. The
   name, the account, the recovery code, the session and the invitation use
   are written in one transaction, so a refused sign-up leaves the name free.
   Without a valid `SESAME_NAME_PEPPER` it answers `503 names_unavailable`.
+  Each client address can make 20 sign-up attempts of either kind in 24 hours
+  and then gets `429 too_many_attempts`.
 - `POST /v1/auth/register` with
   `{email,password,inviteCode?,work?}` and no `username` returns `202`
   with an empty body. `work` is required while the sign-up check is on. The server enforces the registration mode and consumes
@@ -643,17 +648,10 @@ Under the `operator` profile, Sync keeps the rule above: creating a vault,
 starting a pairing, approving a device and uploading need a ready account with beta access or a live licence, and otherwise answer
 `402 sync_not_entitled`.
 
-Under the `project` profile, hosted Sync has its own rule, and beta access does
-not open it. Creating a vault, starting a pairing, approving a device and
-uploading need a ready account and a licence for the product `sync` that is
-active and not past its end, or in a grace period that has not ended.
-Otherwise those four operations
-answer `402`. The code is `sync_payment_due` when the account's last billing
-licence is in a grace period that has ended or ended from one, which means a
-payment failed, and `sync_not_entitled` otherwise. Every other Sync route
-stays open, including downloads, device removal, rotating the vault key,
-vault reset and storing a device's checkpoint, so a person who stopped paying
-can still rekey after losing a device and clear the server copy.
+Under the `project` profile, hosted Sync is free for every ready account and
+needs no licence. For an account that is not ready, creating a vault, starting
+a pairing, approving a device and uploading answer `402 sync_not_entitled`.
+Every other Sync route stays open to it.
 
 `Release` contains one immutable artifact set for a channel, platform,
 architecture, and version. Each artifact records its package format,
@@ -715,12 +713,12 @@ recorded in the account activity log without the raw ticket or artifact object k
 - `GET /v1/desktop/config` returns
   `{minimumProtocolVersion,syncAvailable,browserHelper:{capable,lastObservedAt}}`.
 - `GET /v1/desktop/account` returns
-  `{billing,email,username?,sync:{state,interval,renewsAt,endsAt,graceEndsAt}}`
+  `{billing,email,username?,sync:{state}}`
   for the linked account on the hosted service only. `billing` says whether the
   account has a billing page to open. A username account gets its
   `username`, and its `email` is empty until the recovery email is confirmed.
-  `state` is `included`, `active`, `payment_due`, `email_unverified`, `ended`
-  or `none`, and it follows the same check that hosted Sync uses. The other fields appear only when they apply.
+  `state` is `included` or `email_unverified`, and it follows the same check
+  that hosted Sync uses.
 - `DELETE /v1/desktop/connection` revokes the connection from the desktop.
 - `GET /v1/account/devices` returns `{devices:[...]}`.
 - `PATCH /v1/account/devices/{deviceId}` with `{deviceName}` returns `204` and
@@ -963,7 +961,10 @@ mailbox the account already has, whatever name the body gives. This answer and
 billing page to open. Before the mailbox exists, the body may leave out
 `localPart` or give the username, and any other name answers
 `409 mailbox_name_mismatch`. An account without a username and without a mailbox
-answers `409 username_required`.
+answers `409 username_required`. An account without a mailbox that was not made
+with an invitation answers `403 mail_invitation_required` on both routes, and
+the database refuses the mailbox too.
+Accounts from before migration 0094 count as invited.
 Opening the mailbox records no new name, because the username was recorded
 when the account chose it.
 
@@ -1201,7 +1202,10 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
 - `POST /v1/account/billing/checkout` with `{interval:"yearly"}`
   returns `{url}`, a Stripe Checkout address on `stripe.com`. Sesame Sync is
   sold only yearly, so any other interval answers
-  `400 billing_interval_not_offered` without calling Stripe. The session takes
+  `400 billing_interval_not_offered` without calling Stripe. Unless
+  the published Sync plan is available, has billing and has a yearly price
+  above zero, every checkout answers `409 sync_is_free` without calling
+  Stripe, as now. The session takes
   cards only and always collects the billing address. The first event for the
   subscription after its checkout session is complete binds it to the account
   only if that address is in one of the 27 EU member states. Otherwise it is
@@ -1233,8 +1237,8 @@ configured, as DEPLOYMENT.md describes. Otherwise they answer `404`.
   answer, the billing maintenance loop retries until both are done. It answers
   `202` with the state above, also when the purchase was already withdrawn,
   `409 withdrawal_period_over` after the deadline and
-  `409 withdrawal_not_available` when there is nothing to withdraw. Sync ends
-  when Stripe confirms the cancel through the webhook.
+  `409 withdrawal_not_available` when there is nothing to withdraw. The Sync
+  licence ends when Stripe confirms the cancel through the webhook.
 - `POST /v1/billing/stripe/webhook` takes Stripe events. It has no session and
   no CSRF token, it refuses any request with an `Origin` header, and the body
   limit is 256 KiB. The `Stripe-Signature` header is checked over the raw body
@@ -1254,11 +1258,13 @@ price listed in `SESAME_STRIPE_RETIRED_PRICES` grants nothing. Only rows of the
 mode the configured key belongs to count, test or live.
 
 `active` and `trialing` give a Sync licence until the end of the paid period
-plus one day. `past_due` keeps Sync for 3 days from the time Stripe reports for
+plus one day. `past_due` keeps the licence for 3 days from the time Stripe reports for
 the failed payment, which is when the latest invoice was finalized, or the
 start of the period when Stripe gives no invoice time. A later failure in the
 same period does not extend that. `canceled`, `unpaid`, `incomplete_expired`
-and `paused` end the licence, and `incomplete` grants nothing.
+and `paused` end the licence, and `incomplete` grants nothing. Hosted Sync does
+not ask for this licence while it is free, so the state of the plan does not
+affect it.
 
 A full refund of the subscription's latest invoice, or a dispute on any of its
 invoices that is open or lost, cancels the subscription at Stripe and ends the
@@ -1508,7 +1514,8 @@ Sign-in and setup count as a fresh re-authentication. A missing or expired check
   `super` role and a fresh step-up, write `user.sync_licence.grant` or
   `user.sync_licence.end` to the audit chain in the same transaction, and
   answer `204`. `expiresAt` is an RFC 3339 time in the future, and leaving it
-  out grants a licence with no end. They never change a licence the billing
+  out grants a licence with no end. Hosted Sync no longer needs a licence, and
+  the admin console does not show them. They never change a licence the billing
   core wrote. An unknown account, or ending when no hand-made licence is live,
   answers `404 admin_record_not_found`.
 - `GET /v1/admin/users/{accountID}/billing` needs `users:read`, exists only
