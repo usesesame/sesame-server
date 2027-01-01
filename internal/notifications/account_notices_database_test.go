@@ -1,10 +1,12 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +226,10 @@ func TestANoticeToEveryoneIsQueuedOnOneLineAndHidesAddressesInErrors(t *testing.
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	sender := &recordingSender{err: errors.New("550 notice-one-line@example.invalid is unknown")}
 	NewWorker(outbox, sender, sealer).DeliverAllOnce(ctx)
 	sent := sender.sent()
@@ -237,6 +243,9 @@ func TestANoticeToEveryoneIsQueuedOnOneLineAndHidesAddressesInErrors(t *testing.
 	var saved string
 	if err := db.QueryRowContext(ctx, `SELECT error_message FROM sesame_email_outbox WHERE to_email = 'notice-one-line@example.invalid'`).Scan(&saved); err != nil || saved != "service change email delivery failed" {
 		t.Fatalf("saved error = %q, %v", saved, err)
+	}
+	if !strings.Contains(log.String(), "service change email delivery failed") || strings.Contains(log.String(), "notice-one-line@example.invalid") {
+		t.Fatalf("worker log = %s", log.String())
 	}
 }
 
