@@ -781,17 +781,17 @@ separately, somewhere other than this host.
 ### Nightly backups and the off-site copy
 
 `npm run deploy:release -- backup` takes one backup outside a deploy. It
-writes the encrypted dump and an age-encrypted copy of `.env.production`
-under `deploy/state/backups/scheduled/` as `sesame-<stamp>.sql.gz.age` and
+writes the encrypted dump and an age-encrypted copy of `.env.production` under
+`deploy/state/backups/scheduled/` as `sesame-<stamp>.sql.gz.age` and
 `sesame-<stamp>.env.age`, and it keeps the newest 14 of each unless
 `SESAME_BACKUP_KEEP` says otherwise. It also deletes the backups a deploy took
-more than 90 days ago, but always keeps the newest of them. A deploy or a rollback holds `deploy/state/operation.lock` while it
-runs, and a backup holds it only while it dumps the database and copies the
-env file, so an upload to a slow bucket never blocks a rollback. A second
-backup refuses to start while `deploy/state/backup.lock` is held. Both are
-kernel locks that end when their process ends. The run also stops before
-dumping when less than 1 GiB, or three times the largest earlier dump, is
-free next to the backups.
+more than 90 days ago, but always keeps the newest of them. A deploy or a
+rollback holds `deploy/state/operation.lock` while it runs, and a backup holds
+it only while it dumps the database and copies the env file, so an upload to a
+slow bucket never blocks a rollback. A second backup refuses to start while
+`deploy/state/backup.lock` is held. Both are kernel locks that end when their
+process ends. The run also stops before dumping when less than 1 GiB, or three
+times the largest earlier dump, is free next to the backups.
 
 When the four `SESAME_BACKUP_OFFSITE_` settings are set, every scheduled file
 that has not been uploaded yet goes to an S3-compatible bucket at another
