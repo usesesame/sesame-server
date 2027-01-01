@@ -23,7 +23,7 @@ func (o *PostgresOutbox) enqueueContact(ctx context.Context, tx *sql.Tx, message
 	if err := tx.QueryRowContext(ctx, `
   SELECT delivery_id FROM sesame_contact_codes
   WHERE account_id=$1 AND email=$2 AND expires_at=$3
-  FOR UPDATE`, message.AccountID, o.sealer.text.StoredAddress(message.To), message.ExpiresAt).Scan(&id); err != nil {
+  FOR UPDATE`, message.AccountID, o.text.StoredAddress(message.To), message.ExpiresAt).Scan(&id); err != nil {
 		return "", errors.New("missing contact challenge")
 	}
 	sealed, err := o.sealer.Seal(contactBodyPurpose(id), message.To, message.Body)
@@ -32,7 +32,7 @@ func (o *PostgresOutbox) enqueueContact(ctx context.Context, tx *sql.Tx, message
 	}
 	_, err = tx.ExecContext(ctx, `
    INSERT INTO sesame_email_outbox (id,kind,to_email,action_url,expires_at,subject)
-   VALUES ($1,'contact-code',$2,$3,$4,$5)`, id, o.sealer.text.StoredAddress(message.To), sealed, message.ExpiresAt, message.Subject)
+   VALUES ($1,'contact-code',$2,$3,$4,$5)`, id, o.text.StoredAddress(message.To), sealed, message.ExpiresAt, message.Subject)
 	if err != nil {
 		return "", err
 	}
@@ -89,6 +89,6 @@ func (o *PostgresOutbox) RecoveryPending(ctx context.Context, item OutboxItem, a
 	if err != nil || !pending || !suspendedAccount.Valid {
 		return RecoveryState{Pending: pending}, err
 	}
-	statement, err := accounts.SuspensionStatement(ctx, o.db, o.sealer.text, suspendedAccount.String)
+	statement, err := accounts.SuspensionStatement(ctx, o.db, suspendedAccount.String)
 	return RecoveryState{Pending: true, Suspended: true, Statement: statement}, err
 }

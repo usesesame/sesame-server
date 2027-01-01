@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/httpapi"
 )
 
@@ -48,12 +49,13 @@ type OutboxItem struct {
 type PostgresOutbox struct {
 	db               *sql.DB
 	sealer           *ActionURLSealer
+	text             *authkit.TextSealer
 	maxRetryInterval time.Duration
 	leaseDuration    time.Duration
 	maxAttempts      int
 }
 
-func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer) *PostgresOutbox {
+func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer, text *authkit.TextSealer) *PostgresOutbox {
 	if db == nil {
 		panic("outbox requires a non-nil *sql.DB")
 	}
@@ -63,6 +65,7 @@ func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer) *PostgresOutbox {
 	return &PostgresOutbox{
 		db:               db,
 		sealer:           sealer,
+		text:             text,
 		maxRetryInterval: 24 * time.Hour,
 		leaseDuration:    5 * time.Minute,
 		maxAttempts:      8,
@@ -97,14 +100,14 @@ func (o *PostgresOutbox) Enqueue(ctx context.Context, message httpapi.AccountEma
 	if message.Kind == "contact-code" {
 		return "", errors.New("contact confirmation needs a transaction")
 	}
-	return enqueueOutboxMessage(ctx, o.db, o.sealer, message)
+	return enqueueOutboxMessage(ctx, o.db, o.sealer, o.text, message)
 }
 
 func (o *PostgresOutbox) EnqueueTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) (string, error) {
 	if message.Kind == "contact-code" {
 		return o.enqueueContact(ctx, tx, message)
 	}
-	return enqueueOutboxMessage(ctx, tx, o.sealer, message)
+	return enqueueOutboxMessage(ctx, tx, o.sealer, o.text, message)
 }
 
 type outboxInserter interface {
@@ -112,32 +115,25 @@ type outboxInserter interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func enqueueOutboxMessage(ctx context.Context, db outboxInserter, sealer *ActionURLSealer, message httpapi.AccountEmail) (string, error) {
-	sealed, err := sealOutboxMessage(sealer, message)
+func enqueueOutboxMessage(ctx context.Context, db outboxInserter, sealer *ActionURLSealer, text *authkit.TextSealer, message httpapi.AccountEmail) (string, error) {
+	sealedActionURL, err := sealer.Seal(message.Kind, message.To, message.ActionURL)
 	if err != nil {
-		return "", fmt.Errorf("seal email outbox message: %w", err)
+		return "", fmt.Errorf("seal email outbox action URL: %w", err)
 	}
 	if message.Discard {
 		return "", accounts.CommitLikeAWrite(ctx, db)
 	}
 	var id string
 	err = db.QueryRowContext(ctx, `
-		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, support_message_id, status, next_attempt_at)
-		VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'pending', now())
+		INSERT INTO sesame_email_outbox (kind, to_email, action_url, expires_at, subject, body, support_message_id, status, next_attempt_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'pending', now())
 		RETURNING id`,
-		message.Kind, sealer.text.StoredAddress(message.To), sealed, message.ExpiresAt.UTC(), message.SupportMessageID,
+		message.Kind, text.StoredAddress(message.To), sealedActionURL, message.ExpiresAt.UTC(), message.Subject, message.Body, message.SupportMessageID,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("enqueue email outbox message: %w", err)
 	}
 	return id, nil
-}
-
-func sealOutboxMessage(sealer *ActionURLSealer, message httpapi.AccountEmail) (string, error) {
-	if message.Subject == "" && message.Body == "" {
-		return sealer.Seal(message.Kind, message.To, message.ActionURL)
-	}
-	return sealer.SealMessage(message.Kind, message.To, sealedMessage{ActionURL: message.ActionURL, Subject: message.Subject, Body: message.Body})
 }
 
 func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, error) {
@@ -153,7 +149,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	if _, err := o.db.ExecContext(ctx, `
 		UPDATE sesame_email_outbox
 		SET status = 'failed', error_message = 'action_url_not_sealed', lease_until = NULL, action_url = '', updated_at = now()
-		WHERE status IN ('pending', 'processing') AND action_url <> '' AND action_url NOT LIKE $1 AND action_url NOT LIKE $2`, actionURLSealedPrefix+"%", messageSealedPrefix+"%"); err != nil {
+		WHERE status IN ('pending', 'processing') AND action_url <> '' AND action_url NOT LIKE $1`, actionURLSealedPrefix+"%"); err != nil {
 		return nil, fmt.Errorf("clear unsealed email outbox action URLs: %w", err)
 	}
 	rows, err := o.db.QueryContext(ctx, `
@@ -193,7 +189,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 	var items []OutboxItem
 	for rows.Next() {
 		var item OutboxItem
-		if err := rows.Scan(&item.ID, &item.Kind, o.sealer.text.ReadAddress(&item.To), &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt, &item.LeaseUntil); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, o.text.ReadAddress(&item.To), &item.SealedActionURL, &item.Subject, &item.Body, &item.ExpiresAt, &item.Attempts, &item.CreatedAt, &item.UpdatedAt, &item.LeaseUntil); err != nil {
 			return nil, fmt.Errorf("scan email outbox row: %w", err)
 		}
 		items = append(items, item)
@@ -347,7 +343,7 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 }
 
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
-	addresses, err := accounts.RecordNotice(ctx, tx, o.sealer.text, accounts.NoticeEntry{
+	addresses, err := accounts.RecordNotice(ctx, tx, o.text, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
 	})
@@ -361,7 +357,7 @@ func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx,
 		delivery := message
 		delivery.To = address
 		delivery.CopyTo = ""
-		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, delivery); err != nil {
+		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, o.text, delivery); err != nil {
 			return err
 		}
 	}

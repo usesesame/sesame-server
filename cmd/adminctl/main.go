@@ -17,7 +17,7 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "open-stored-text" {
-		if err := openStoredText(os.Stdin, os.Stdout, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY")); err != nil {
+		if err := openStoredText(os.Stdin, os.Stdout, os.Stderr, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY")); err != nil {
 			slog.Error("could not open the stored text", "error", err)
 			os.Exit(1)
 		}

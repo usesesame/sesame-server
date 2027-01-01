@@ -47,8 +47,10 @@ func NewTextSealer(deploymentKey []byte) (*TextSealer, error) {
 	return &TextSealer{key: key, addresses: addresses, addressNonceKey: nonceKey}, nil
 }
 
+func (s *TextSealer) Encrypts() bool { return s != nil }
+
 func (s *TextSealer) Seal(column, owner, text string) (string, error) {
-	if s == nil || text == "" {
+	if s == nil {
 		return text, nil
 	}
 	sealed, err := Seal(s.key, []byte(text), textPlace(column, owner))
@@ -58,12 +60,12 @@ func (s *TextSealer) Seal(column, owner, text string) (string, error) {
 	return SealedTextPrefix + base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (s *TextSealer) Open(column, owner, stored string) (string, error) {
-	encoded, sealed := strings.CutPrefix(stored, SealedTextPrefix)
-	if !sealed {
+func (s *TextSealer) Open(encrypted bool, column, owner, stored string) (string, error) {
+	if !encrypted {
 		return stored, nil
 	}
-	if s == nil {
+	encoded, sealed := strings.CutPrefix(stored, SealedTextPrefix)
+	if s == nil || !sealed {
 		return "", ErrTextUnreadable
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)

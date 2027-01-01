@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"usesesame.app/backend/internal/authkit"
@@ -61,19 +62,27 @@ type NoticeEntry struct {
 }
 
 func RecordNotice(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, entry NoticeEntry) ([]string, error) {
+	textSealer := sealer
+	if entry.SuspensionReason != "" {
+		textSealer = nil
+	}
 	accountID := entry.AccountID
-	subject, err := sealer.Seal(NoticeSubjectText, accountID, entry.Subject)
+	id, err := newNoticeID()
+	if err != nil {
+		return nil, err
+	}
+	subject, err := textSealer.Seal(NoticeSubjectText, id, entry.Subject)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt account notice: %w", err)
 	}
-	body, err := sealer.Seal(NoticeBodyText, accountID, entry.Body)
+	body, err := textSealer.Seal(NoticeBodyText, id, entry.Body)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt account notice: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
-		SELECT id, $2, $3, $4, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
-	`, accountID, entry.Kind, subject, body, entry.SuspensionReason)
+		INSERT INTO sesame_account_notices (id, account_id, kind, subject, body, text_encrypted, suspension_reason, created_at)
+		SELECT $6::uuid, id, $2, $3, $4, $7, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
+	`, accountID, entry.Kind, subject, body, entry.SuspensionReason, id, textSealer.Encrypts())
 	if err != nil {
 		return nil, fmt.Errorf("record account notice: %w", err)
 	}
@@ -92,6 +101,14 @@ func HasNoticeAddress(ctx context.Context, tx *sql.Tx, accountID string) (bool, 
 		) OR EXISTS (SELECT 1 FROM sesame_mail_mailboxes WHERE account_id = $1)
 	`, accountID).Scan(&found)
 	return found, err
+}
+
+func newNoticeID() (string, error) {
+	id, err := newID()
+	if err != nil {
+		return "", err
+	}
+	return strings.Join([]string{id[:8], id[8:12], id[12:16], id[16:20], id[20:]}, "-"), nil
 }
 
 func noticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, accountID string) ([]string, error) {
@@ -118,7 +135,7 @@ func noticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextS
 
 func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]Notice, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id::text, kind, subject, body, created_at FROM sesame_account_notices
+		SELECT id::text, kind, subject, body, text_encrypted, created_at FROM sesame_account_notices
 		WHERE account_id = $1
 		ORDER BY created_at DESC, id DESC
 		LIMIT $2
@@ -130,10 +147,14 @@ func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]No
 	notices := []Notice{}
 	for rows.Next() {
 		var notice Notice
-		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt); err != nil {
+		var encrypted bool
+		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &encrypted, &notice.CreatedAt); err != nil {
 			return nil, err
 		}
-		if err := notice.open(s.text, accountID); err != nil {
+		if notice.Subject, err = s.text.Open(encrypted, NoticeSubjectText, notice.ID, notice.Subject); err != nil {
+			return nil, err
+		}
+		if notice.Body, err = s.text.Open(encrypted, NoticeBodyText, notice.ID, notice.Body); err != nil {
 			return nil, err
 		}
 		notice.CreatedAt = notice.CreatedAt.UTC()
@@ -143,14 +164,14 @@ func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]No
 }
 
 func (s *PostgresStore) LatestSuspensionStatement(ctx context.Context, accountID string) (Notice, bool, error) {
-	statement, err := SuspensionStatement(ctx, s.db, s.text, accountID)
+	statement, err := SuspensionStatement(ctx, s.db, accountID)
 	if statement == nil {
 		return Notice{}, false, err
 	}
 	return *statement, true, nil
 }
 
-func SuspensionStatement(ctx context.Context, db *sql.DB, sealer *authkit.TextSealer, accountID string) (*Notice, error) {
+func SuspensionStatement(ctx context.Context, db *sql.DB, accountID string) (*Notice, error) {
 	var notice Notice
 	err := db.QueryRowContext(ctx, `
 		SELECT notice.id::text, notice.kind, notice.subject, notice.body, notice.created_at
@@ -168,19 +189,8 @@ func SuspensionStatement(ctx context.Context, db *sql.DB, sealer *authkit.TextSe
 	if err != nil {
 		return nil, err
 	}
-	if err := notice.open(sealer, accountID); err != nil {
-		return nil, err
-	}
 	notice.CreatedAt = notice.CreatedAt.UTC()
 	return &notice, nil
-}
-
-func (n *Notice) open(sealer *authkit.TextSealer, accountID string) (err error) {
-	if n.Subject, err = sealer.Open(NoticeSubjectText, accountID, n.Subject); err != nil {
-		return err
-	}
-	n.Body, err = sealer.Open(NoticeBodyText, accountID, n.Body)
-	return err
 }
 
 func NewContactCode() (string, error) {

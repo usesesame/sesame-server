@@ -17,7 +17,7 @@ When `SESAME_ENCRYPT_ADDRESSES` is on, the email addresses in `sesame_accounts`,
 | `sesame_webauthn_credentials` | Passkey public keys and the names the person gave them | Until the person removes them | Yes |
 | `sesame_webauthn_sessions` | Short passkey ceremony state | Until it expires | Yes |
 | `sesame_account_events` | The account activity the person sees, such as a sign-in label or a device name, also counted without names in the project numbers | 90 days | Yes |
-| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to or stored in the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to. The subject and text are encrypted with a key kept outside the database | 180 days, and a statement of reasons stays while the account is suspended | Yes |
+| `sesame_account_notices` | A copy of each security email, billing confirmation, abuse warning and statement of reasons sent to or stored in the account, with its kind, subject, text and time, and for a suspension statement the suspension reason it belongs to. The subject and text are encrypted with a key kept outside the database, except for a suspension statement | 180 days, and a statement of reasons stays while the account is suspended | Yes |
 | `sesame_owed_end_notices` | That an account still has to be told that a suspension or mail pause with a withheld reason ended, which of the two it was and since when | Until the notice is sent, usually within two minutes | Yes |
 | `sesame_owed_start_notices` | That an account still has to be told about a suspension or mail pause that migration 0085 gave an end, which of the two it is, when it started and since when the notice is owed | Until the notice is sent, or the restriction has been lifted or changed, usually within a minute of background jobs running | Yes |
 | `sesame_contact_codes` | The recovery email address waiting for confirmation, a SHA-256 hash of its 6-digit code, a random delivery ID, the tries used and when it expires | Until confirmed, replaced, five wrong tries or 30 minutes | Yes |
@@ -103,7 +103,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 | `sesame_support_notes` | Staff notes on a ticket, encrypted with a key kept outside the database | With its ticket | Yes |
 | `sesame_support_access_links` | Hashed links that let a signed-out sender read a ticket, with their email address | Until they expire or the ticket closes | Yes |
 | `sesame_support_saved_replies` | Reply templates written by staff, with nothing about a person | Until staff remove them | Not applicable |
-| `sesame_email_outbox` | Queued emails with the address, subject, body and link. The subject, body and link are encrypted with a key kept outside the database, except the fixed subject of a confirmation code. | Superseded recovery messages are discarded at dispatch. Other rows stay for 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
+| `sesame_email_outbox` | Queued emails with the address, subject and body. The outbox encrypts confirmation bodies and action links. | Superseded recovery messages are discarded at dispatch. Other rows stay for 7 days after sending or failing | Support replies and `abuse-decision` emails linked to a ticket message yes, other emails are still sent |
 
 ## Administration
 
