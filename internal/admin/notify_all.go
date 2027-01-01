@@ -11,12 +11,14 @@ var (
 	errNoticePreview     = errors.New("the notice is only a preview")
 )
 
+var serverCommand = Account{Email: "adminctl"}
+
 type DeliverNotice func(tx *sql.Tx, accountID string, ready bool) error
 
-func (s *Store) NotifyAll(ctx context.Context, actor Account, subject string, send bool, deliver DeliverNotice) (int, error) {
+func (s *Store) NotifyAll(ctx context.Context, subject string, send bool, deliver DeliverNotice) (int, error) {
 	detail := map[string]any{}
 	count := 0
-	err := s.mutate(ctx, actor, "account.notify_all", "notice", subject, "", detail, func(tx *sql.Tx) error {
+	err := s.mutate(ctx, serverCommand, "account.notify_all", "notice", subject, "", detail, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('sesame-admin-notify-all'))`); err != nil {
 			return err
 		}

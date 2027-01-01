@@ -107,7 +107,7 @@ Stripe keeps the person's name, card details and invoices. The server keeps only
 
 | Table | What it holds | How long it is kept | Deleted with the account |
 | --- | --- | --- | --- |
-| `sesame_admin_audit_log` | Who did what and when, naming the admin, the action and the target id. A notice to every account is logged with its subject. Reasons are codes from a list, searches hold a keyed hash of the term, and no entry holds a customer's email address, free text, card data or Stripe id. Admin addresses are stored as a peppered hash. Older entries can still hold a typed suspension reason or an invitee's email, because the log cannot be edited | Always, because the log is append-only and hash-chained | No, it keeps the account id, which then matches no account |
+| `sesame_admin_audit_log` | Who did what and when, naming the admin, the action and the target id. A notice to every account names the server command instead of an admin and keeps its subject, which is free text. Apart from that, reasons are codes from a list, searches hold a keyed hash of the term, and no entry holds a customer's email address, free text, card data or Stripe id. Admin addresses are stored as a peppered hash. Older entries can still hold a typed suspension reason or an invitee's email, because the log cannot be edited | Always, because the log is append-only and hash-chained | No, it keeps the account id, which then matches no account |
 | `sesame_admin_audit_chain_head` | The latest hash of the audit chain | Always | Not applicable |
 | `sesame_admin_audit_checkpoints` | Signed checkpoints of the audit chain | Always | Not applicable |
 | `sesame_admin_accounts` | Admin email addresses, roles and second-factor secrets | While the admin exists | Not applicable |

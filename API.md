@@ -583,8 +583,9 @@ refuses the sign-in instead of creating a session.
   security email, a billing withdrawal or refund confirmation, an abuse
   warning, a statement of reasons and a `service-change` notice sent to every
   account with `adminctl notify-all`. Each one is saved in the same
-  transaction that queues its emails, and it is sent once to every address of
-  the account. An account that signs in by email uses its sign-in address, an
+  transaction that queues its emails, and it is queued once for every address of
+  the account. A `service-change` notice is queued once for each address, even
+  when two accounts share it. An account that signs in by email uses its sign-in address, an
   account with a username uses its verified recovery email, and an account
   with a mailbox also uses its mailbox address. A notice is saved even when
   the account has no address, so an account without email still reads it

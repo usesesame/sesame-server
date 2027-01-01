@@ -975,10 +975,12 @@ Those are normal.
 
   This shows the text and the number of accounts and sends nothing. Add
   `--send` after the subject to send it. Every account gets the notice on its
-  account page, and every confirmed address gets an email. It ignores the
-  email choices people made, so never use it for advertising. One subject can
-  be sent once, and the administrator log keeps when it was sent and to how
-  many accounts. For a correction, use a new subject.
+  account page, and one email is queued for every confirmed address. It ignores
+  the email choices people made, so never use it for advertising. One subject
+  can be queued once, and the administrator log keeps when that was and for how
+  many accounts. It doesn't show which emails arrived. An email that can't be
+  sent is tried eight times over about two hours. For a correction, use a new
+  subject.
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a

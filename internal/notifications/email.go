@@ -24,6 +24,8 @@ import (
 const (
 	safetyLine    = "Sesame never asks for your vault password, recovery kit, TOTP seeds or backup codes."
 	markContentID = "sesame-mark@usesesame.app"
+
+	queuedLineBreak = " \u2028"
 )
 
 //go:embed sesame-mark.png

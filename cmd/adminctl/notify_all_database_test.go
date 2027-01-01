@@ -20,7 +20,6 @@ type notifyAllTest struct {
 	db     *sql.DB
 	store  *adminstore.Store
 	outbox *notifications.PostgresOutbox
-	actor  adminstore.Account
 	label  string
 }
 
@@ -37,16 +36,11 @@ func newNotifyAllTest(t *testing.T) *notifyAllTest {
 		t.Fatal(err)
 	}
 	label := fmt.Sprintf("notify-all-%d", time.Now().UnixNano())
-	actor := adminstore.Account{ID: label + "-admin", Email: label + "@example.invalid", Role: adminstore.RoleSuper}
-	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_admin_accounts (id, email, password_hash, role, totp_verified) VALUES ($1, $2, 'test', 'super', TRUE)`, actor.ID, actor.Email); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(ctx, `DELETE FROM sesame_email_outbox WHERE subject LIKE $1`, label+"%")
 		_, _ = db.ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id LIKE $1`, label+"%")
-		_, _ = db.ExecContext(ctx, `DELETE FROM sesame_admin_accounts WHERE id = $1`, actor.ID)
 	})
-	return &notifyAllTest{db: db, store: store, outbox: notifications.NewPostgresOutbox(db, sealer), actor: actor, label: label}
+	return &notifyAllTest{db: db, store: store, outbox: notifications.NewPostgresOutbox(db, sealer), label: label}
 }
 
 func (n *notifyAllTest) account(t *testing.T, name string, username, verified, suspended bool) string {
@@ -63,7 +57,7 @@ func (n *notifyAllTest) account(t *testing.T, name string, username, verified, s
 
 func (n *notifyAllTest) run(subject string, send bool) (string, error) {
 	var output bytes.Buffer
-	err := notifyAll(context.Background(), n.store, n.outbox, n.actor, subject, "First paragraph.\n\nSecond paragraph.", send, &output)
+	err := notifyAll(context.Background(), n.store, n.outbox, subject, "First paragraph.\n\nSecond paragraph.", send, &output)
 	return output.String(), err
 }
 
@@ -89,6 +83,22 @@ func (n *notifyAllTest) recorded(t *testing.T, subject string) (entries, count i
 	return entries, count
 }
 
+func (n *notifyAllTest) accounts(t *testing.T) (count int) {
+	t.Helper()
+	if err := n.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_accounts`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func (n *notifyAllTest) queued(t *testing.T, subject string) (count int) {
+	t.Helper()
+	if err := n.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sesame_email_outbox WHERE subject = $1`, subject).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
 func TestEveryAccountGetsTheNoticeOnce(t *testing.T) {
 	n := newNotifyAllTest(t)
 	subject := n.label + " terms change"
@@ -96,6 +106,9 @@ func TestEveryAccountGetsTheNoticeOnce(t *testing.T) {
 	suspended := n.account(t, "suspended", false, true, true)
 	stranger := n.account(t, "stranger", false, false, false)
 	username := n.account(t, "username", true, false, false)
+	if _, err := n.db.ExecContext(context.Background(), `UPDATE sesame_accounts SET email = NULL WHERE id = $1`, username); err != nil {
+		t.Fatal(err)
+	}
 	noNews := n.account(t, "nonews", false, true, false)
 	if _, err := n.db.ExecContext(context.Background(), `INSERT INTO sesame_account_notification_preferences (account_id, product_announcements, support_replies, beta_releases) VALUES ($1, FALSE, FALSE, FALSE)`, noNews); err != nil {
 		t.Fatal(err)
@@ -105,8 +118,13 @@ func TestEveryAccountGetsTheNoticeOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	wanted := map[string][2]int{withEmail: {1, 1}, suspended: {1, 1}, noNews: {1, 1}, stranger: {1, 0}, username: {1, 0}, deleted: {0, 0}}
-	if _, err := n.run(subject, true); err != nil {
+	everyone := n.accounts(t)
+	output, err := n.run(subject, true)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("Saved for %d accounts and queued %d emails.\n", everyone, n.queued(t, subject)); output != want {
+		t.Errorf("output = %q, want %q", output, want)
 	}
 	if _, err := n.run(subject, true); !errors.Is(err, adminstore.ErrNoticeAlreadySent) {
 		t.Fatalf("sending the same notice again: %v", err)
@@ -116,8 +134,69 @@ func TestEveryAccountGetsTheNoticeOnce(t *testing.T) {
 			t.Errorf("%s has %d saved and %d emailed, want %v", id, saved, emailed, want)
 		}
 	}
-	if entries, count := n.recorded(t, subject); entries != 1 || count < 5 {
-		t.Errorf("the administrator log has %d entries for %d accounts", entries, count)
+	if entries, count := n.recorded(t, subject); entries != 1 || count != everyone {
+		t.Errorf("the administrator log has %d entries for %d accounts, want 1 for %d", entries, count, everyone)
+	}
+	var actor string
+	var admin sql.NullString
+	if err := n.db.QueryRowContext(context.Background(), `SELECT admin_email, admin_id FROM sesame_admin_audit_log WHERE action = 'account.notify_all' AND target_id = $1`, subject).Scan(&actor, &admin); err != nil || actor != "adminctl" || admin.Valid {
+		t.Errorf("the log names %q with id %v, %v", actor, admin, err)
+	}
+}
+
+func TestAnAddressSharedByTwoAccountsGetsOneEmail(t *testing.T) {
+	n := newNotifyAllTest(t)
+	subject := n.label + " shared"
+	mailbox, recovery := n.account(t, "mailbox", true, true, false), n.account(t, "recovery", true, true, false)
+	shared := recovery + "@example.invalid"
+	if _, err := n.db.ExecContext(context.Background(), `INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes) VALUES ($1, $1, $1, $2, 1)`, mailbox, shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.run(subject, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{mailbox, recovery} {
+		if saved, emailed := n.received(t, id, subject); saved != 1 || emailed != 1 {
+			t.Errorf("%s has %d saved and %d emailed", id, saved, emailed)
+		}
+	}
+}
+
+func TestTheCommandSavesNothingWithoutSend(t *testing.T) {
+	n := newNotifyAllTest(t)
+	id := n.account(t, "email", false, true, false)
+	t.Setenv("DATABASE_URL", testdb.URL(t))
+	t.Setenv("SESAME_ADMIN_ENCRYPTION_KEY", strings.Repeat("01", 32))
+	t.Setenv("SESAME_SMTP_ADDR", "smtp.example.invalid:587")
+	t.Setenv("SESAME_SMTP_FROM", "Sesame <accounts@example.invalid>")
+	subject := n.label + " command"
+	for name, step := range map[string]struct {
+		args    []string
+		from    string
+		refused bool
+	}{
+		"preview":        {[]string{subject}, "Sesame <accounts@example.invalid>", false},
+		"wrong option":   {[]string{subject, "--sned"}, "Sesame <accounts@example.invalid>", true},
+		"extra argument": {[]string{subject, "--send", "now"}, "Sesame <accounts@example.invalid>", true},
+		"no subject":     {nil, "Sesame <accounts@example.invalid>", true},
+		"no sender":      {[]string{subject, "--send"}, "", true},
+		"broken sender":  {[]string{subject, "--send"}, "accounts", true},
+	} {
+		t.Setenv("SESAME_SMTP_FROM", step.from)
+		if err := runNotifyAll(step.args, strings.NewReader("Text."), &bytes.Buffer{}); (err != nil) != step.refused {
+			t.Errorf("%s: %v", name, err)
+		}
+		saved, emailed := n.received(t, id, subject)
+		if entries, _ := n.recorded(t, subject); saved != 0 || emailed != 0 || entries != 0 {
+			t.Fatalf("%s left %d saved, %d emailed and %d log entries", name, saved, emailed, entries)
+		}
+	}
+	t.Setenv("SESAME_SMTP_FROM", "Sesame <accounts@example.invalid>")
+	if err := runNotifyAll([]string{subject, "--send"}, strings.NewReader("Text."), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, emailed := n.received(t, id, subject); saved != 1 || emailed != 1 {
+		t.Fatalf("--send left %d saved and %d emailed", saved, emailed)
 	}
 }
 
@@ -129,7 +208,7 @@ func TestAPreviewSendsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output, subject+"\n\nFirst paragraph.\n\nSecond paragraph.") || !strings.Contains(output, "Nothing was sent.") || strings.Contains(output, "\n0 accounts") {
+	if !strings.Contains(output, subject+"\n\nFirst paragraph.\n\nSecond paragraph.") || !strings.Contains(output, "Nothing was sent.") || !strings.Contains(output, fmt.Sprintf(" %d accounts would get this", n.accounts(t))) {
 		t.Fatalf("preview = %q", output)
 	}
 	saved, emailed := n.received(t, id, subject)
@@ -143,11 +222,11 @@ func TestANoticeThatFailsHalfwayReachesNobodyAndCanBeSentAgain(t *testing.T) {
 	subject := n.label + " halfway"
 	first, second := n.account(t, "a", false, true, false), n.account(t, "b", false, true, false)
 	broken := errors.New("fictional outage")
-	_, err := n.store.NotifyAll(context.Background(), n.actor, subject, true, func(tx *sql.Tx, accountID string, ready bool) error {
+	_, err := n.store.NotifyAll(context.Background(), subject, true, func(tx *sql.Tx, accountID string, ready bool) error {
 		if accountID == second {
 			return broken
 		}
-		return n.outbox.EnqueueServiceChangeTx(context.Background(), tx, accountID, ready, subject, "Fictional body.", time.Now().Add(time.Hour))
+		return n.outbox.EnqueueServiceChangeTx(context.Background(), tx, accountID, ready, subject, "Fictional body.", time.Now().Add(time.Hour), map[string]bool{})
 	})
 	if !errors.Is(err, broken) {
 		t.Fatal(err)
@@ -201,8 +280,8 @@ func TestANoticeNeedsASubjectAndAText(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
-	subject, body, err := readNotice(" Subject ", strings.NewReader("One.\r\n\r\nTwo.\n"))
-	if err != nil || subject != "Subject" || body != "One.\n\nTwo." {
+	subject, body, err := readNotice(" Subject ", strings.NewReader("One.\r\n\r\nTwo.\r\rThree.\n"))
+	if err != nil || subject != "Subject" || body != "One.\n\nTwo.\n\nThree." {
 		t.Fatalf("read %q, %q, %v", subject, body, err)
 	}
 }

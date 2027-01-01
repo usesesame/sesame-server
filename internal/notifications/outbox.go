@@ -339,14 +339,24 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 	return tx.Commit()
 }
 
-func (o *PostgresOutbox) EnqueueServiceChangeTx(ctx context.Context, tx *sql.Tx, accountID string, ready bool, subject, body string, expiresAt time.Time) error {
-	if !ready {
-		_, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: accountID, Kind: "service-change", Subject: subject, Body: body})
+func (o *PostgresOutbox) EnqueueServiceChangeTx(ctx context.Context, tx *sql.Tx, accountID string, ready bool, subject, body string, expiresAt time.Time, emailed map[string]bool) error {
+	addresses, err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: accountID, Kind: "service-change", Subject: subject, Body: body})
+	if err != nil || !ready {
 		return err
 	}
-	return o.EnqueueAccountNoticeTx(ctx, tx, httpapi.AccountEmail{
-		Kind: "service-change", AccountID: accountID, Subject: subject, Body: body, ExpiresAt: expiresAt,
-	})
+	for _, address := range addresses {
+		recipient := strings.ToLower(address)
+		if emailed[recipient] {
+			continue
+		}
+		emailed[recipient] = true
+		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, httpapi.AccountEmail{
+			Kind: "service-change", To: address, Subject: subject, Body: strings.ReplaceAll(body, "\n", queuedLineBreak), ExpiresAt: expiresAt,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {

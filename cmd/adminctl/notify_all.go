@@ -26,8 +26,12 @@ func runNotifyAll(args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--send") {
 		return errors.New("usage: " + notifyAllUsage)
 	}
-	if strings.TrimSpace(os.Getenv("SESAME_SMTP_ADDR")) == "" {
+	address := strings.TrimSpace(os.Getenv("SESAME_SMTP_ADDR"))
+	if address == "" {
 		return errors.New("SESAME_SMTP_ADDR is not set, so this server sends no email")
+	}
+	if _, err := notifications.NewSMTP(address, "", "", strings.TrimSpace(os.Getenv("SESAME_SMTP_FROM"))); err != nil {
+		return fmt.Errorf("check SESAME_SMTP_ADDR and SESAME_SMTP_FROM: %w", err)
 	}
 	subject, body, err := readNotice(args[0], input)
 	if err != nil {
@@ -54,14 +58,7 @@ func runNotifyAll(args []string, input io.Reader, output io.Writer) error {
 		return err
 	}
 	defer store.Close()
-	admins, err := store.Admins(ctx)
-	if err != nil {
-		return err
-	}
-	if len(admins) == 0 {
-		return errors.New("no administrator exists, so run adminctl bootstrap first")
-	}
-	return notifyAll(ctx, store, notifications.NewPostgresOutbox(accountStore.DB(), sealer), admins[0], subject, body, len(args) == 2, output)
+	return notifyAll(ctx, store, notifications.NewPostgresOutbox(accountStore.DB(), sealer), subject, body, len(args) == 2, output)
 }
 
 func readNotice(subject string, input io.Reader) (string, string, error) {
@@ -73,26 +70,27 @@ func readNotice(subject string, input io.Reader) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	body := strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	body := strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(raw)))
 	if body == "" || !utf8.ValidString(body) || utf8.RuneCountInString(body) > noticeBodyLimit {
 		return "", "", fmt.Errorf("the text on standard input must have between 1 and %d characters", noticeBodyLimit)
 	}
 	return subject, body, nil
 }
 
-func notifyAll(ctx context.Context, store *adminstore.Store, outbox *notifications.PostgresOutbox, actor adminstore.Account, subject, body string, send bool, output io.Writer) error {
+func notifyAll(ctx context.Context, store *adminstore.Store, outbox *notifications.PostgresOutbox, subject, body string, send bool, output io.Writer) error {
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
-	count, err := store.NotifyAll(ctx, actor, subject, send, func(tx *sql.Tx, accountID string, ready bool) error {
-		return outbox.EnqueueServiceChangeTx(ctx, tx, accountID, ready, subject, body, expiresAt)
+	emailed := map[string]bool{}
+	count, err := store.NotifyAll(ctx, subject, send, func(tx *sql.Tx, accountID string, ready bool) error {
+		return outbox.EnqueueServiceChangeTx(ctx, tx, accountID, ready, subject, body, expiresAt, emailed)
 	})
 	if errors.Is(err, adminstore.ErrNoticeAlreadySent) {
-		return fmt.Errorf("%w, so nothing was sent", err)
+		return fmt.Errorf("%w, so nothing was saved or queued", err)
 	}
 	if err != nil {
 		return err
 	}
 	if send {
-		fmt.Fprintf(output, "Saved for %d accounts. The emails go out within minutes.\n", count)
+		fmt.Fprintf(output, "Saved for %d accounts and queued %d emails.\n", count, len(emailed))
 		return nil
 	}
 	fmt.Fprintf(output, "%s\n\n%s\n\nNothing was sent. %d accounts would get this, whatever their email choices are.\nUse it only for a change people have to know about, never for advertising.\nRun it again with --send to send it.\n", subject, body, count)
