@@ -11,7 +11,6 @@ import { pipeline } from 'node:stream/promises'
 import test from 'node:test'
 import { fileIO } from './deploy-io.mjs'
 import { writeEncryptedBackup } from './deploy-release-lib.mjs'
-import { parseEnvText } from './setup-lib.mjs'
 import {
   acquireLock,
   MIN_FREE_BYTES,
@@ -248,13 +247,6 @@ test('the settings copy is encrypted to its own key, so the database key does no
   }
   const sshKeys = { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAone laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519 AAAAtwo laptop' }
   assert.deepEqual(await usedFor(sshKeys), { database: ['ssh-ed25519 AAAAone laptop'], settings: ['ssh-ed25519 AAAAtwo laptop'], ok: true, error: null })
-})
-
-test('the settings key is read in every form that Compose accepts', () => {
-  for (const line of ['NAME=age1settings', 'NAME = age1settings', 'export NAME=age1settings', 'NAME: age1settings', 'export NAME: age1settings']) {
-    const text = `SESAME_BACKUP_AGE_RECIPIENTS=${RECIPIENT}\n${line.replace('NAME', 'SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS')}\n`
-    assert.deepEqual(readBackupSettings(parseEnvText(text)).settingsRecipients, ['age1settings'], line)
-  }
 })
 
 test('a run without off-site settings keeps the local backups and still pings', async () => {

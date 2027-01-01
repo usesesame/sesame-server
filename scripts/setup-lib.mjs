@@ -4,7 +4,7 @@ import { chmodSync, closeSync, fsyncSync, openSync, renameSync, unlinkSync, writ
 const ASSIGNMENT = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/
 
 function envAssignment(line) {
-  return line.match(ASSIGNMENT) ?? line.match(/^\s*(?:export[ \t]+)?(SESAME_NAME_PEPPER|SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS)\s*[:=]\s*(.*)$/)
+  return line.match(ASSIGNMENT) ?? line.match(/^\s*(?:export[ \t]+)?(SESAME_NAME_PEPPER)\s*[:=]\s*(.*)$/)
 }
 
 export function writeEnvFileAtomic(path, body, mode = 0o600) {
