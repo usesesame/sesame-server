@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"usesesame.app/backend/internal/accounts"
+	"usesesame.app/backend/internal/authkit"
 )
 
 var (
@@ -33,6 +34,7 @@ var (
 type Store struct {
 	db            *sql.DB
 	encryptionKey []byte
+	text          *authkit.TextSealer
 }
 
 func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store, error) {
@@ -52,34 +54,53 @@ func Open(ctx context.Context, databaseURL string, encryptionKey []byte) (*Store
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...)}, nil
+	store := &Store{db: db, encryptionKey: append([]byte(nil), encryptionKey...)}
+	if store.text, err = authkit.NewTextSealer(encryptionKey, store.encryptionKeyConfirmed); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return store, nil
 }
+
+func (s *Store) TextSealer() *authkit.TextSealer { return s.text }
 
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) PoolStats() sql.DBStats { return s.db.Stats() }
 
 func (s *Store) UnreadableSecrets(ctx context.Context) ([]string, error) {
+	_, unreadable, err := s.checkSecrets(ctx)
+	return unreadable, err
+}
+
+func (s *Store) checkSecrets(ctx context.Context) (int, []string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT email, totp_secret FROM sesame_admin_accounts ORDER BY email`)
 	if err != nil {
-		return nil, fmt.Errorf("list admin accounts: %w", err)
+		return 0, nil, fmt.Errorf("list admin accounts: %w", err)
 	}
 	defer rows.Close()
+	admins := 0
 	var unreadable []string
 	for rows.Next() {
 		var email string
 		var encrypted []byte
 		if err := rows.Scan(&email, &encrypted); err != nil {
-			return nil, fmt.Errorf("read admin account: %w", err)
+			return 0, nil, fmt.Errorf("read admin account: %w", err)
 		}
+		admins++
 		if _, err := decryptSecret(s.encryptionKey, encrypted); err != nil {
 			unreadable = append(unreadable, email)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate admin accounts: %w", err)
+		return 0, nil, fmt.Errorf("iterate admin accounts: %w", err)
 	}
-	return unreadable, nil
+	return admins, unreadable, nil
+}
+
+func (s *Store) encryptionKeyConfirmed(ctx context.Context) (bool, error) {
+	admins, unreadable, err := s.checkSecrets(ctx)
+	return admins > 0 && len(unreadable) == 0, err
 }
 
 func (s *Store) SecretReadable(ctx context.Context, email string) (bool, error) {

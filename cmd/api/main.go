@@ -181,6 +181,7 @@ func main() {
 			os.Exit(1)
 		}
 		defer adminService.Close()
+		store.UseTextSealer(adminService.TextSealer())
 
 		if unreadable, checkErr := adminService.UnreadableSecrets(ctx); checkErr != nil {
 			slog.Warn("Sesame API could not verify the admin encryption key", "error", checkErr)
@@ -192,7 +193,8 @@ func main() {
 				"fix", "restore the original key, or run `adminctl reset <email>` to issue a new setup link")
 		}
 	} else {
-		slog.Warn("Sesame admin API is disabled", "reason", "SESAME_ADMIN_ENCRYPTION_KEY is not configured")
+		slog.Warn("Sesame admin API is disabled", "reason", "SESAME_ADMIN_ENCRYPTION_KEY is not configured",
+			"effect", "support messages stay readable in the database")
 	}
 	emailSender, outbox, worker, err := buildEmailSender(ctx, store.DB(), adminKey)
 	if err != nil {
@@ -313,6 +315,9 @@ func main() {
 	}
 	jobs = append(jobs, backgroundJob{name: "maintenance", run: func(ctx context.Context) {
 		runMaintenance(ctx, store, outbox, maintenance, config.CapabilitySigningKey, config.CapabilityKeyID)
+	}})
+	jobs = append(jobs, backgroundJob{name: "stored text encryption", run: func(ctx context.Context) {
+		runStoredTextEncryption(ctx, store, storedTextInterval)
 	}})
 	jobs = append(jobs, backgroundJob{name: "ended restrictions", run: func(ctx context.Context) {
 		runEndedRestrictions(ctx, store.DB(), endedRestrictionsInterval)
@@ -655,6 +660,25 @@ func runMaintenance(ctx context.Context, store maintenanceStore, outbox notifica
 			return
 		case <-ticker.C:
 			maintenancePass(ctx, store, outbox, maintenance, capabilityKey, capabilityKeyID)
+		}
+	}
+}
+
+const storedTextInterval = time.Hour
+
+func runStoredTextEncryption(ctx context.Context, store *accounts.PostgresStore, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if count, err := store.SealStoredText(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("Sesame API could not encrypt older support messages", "error", err)
+			} else if count > 0 {
+				slog.Info("Sesame encrypted older support messages", "count", count)
+			}
 		}
 	}
 }

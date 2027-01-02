@@ -82,13 +82,14 @@ the roles; no service uses it at run time.
 These values matter most. The comments in the example explain them as well.
 
 - `SESAME_ADMIN_ENCRYPTION_KEY` encrypts every administrator's MFA secret,
-  every customer's authenticator secret and every queued account-email action
-  link. If it changes, those secrets become unreadable. Administrators then
+  every customer's authenticator secret, the text of support tickets and staff
+  notes, and the action link and confirmation code in queued account email. If
+  it changes, those secrets and texts become unreadable. Administrators then
   get the same message a wrong password gets, customers with two-step sign-in
-  need a passkey or their recovery code, and queued email can never be
-  delivered. The API refuses to start when SMTP
-  is configured without this key. Back it up somewhere that survives this
-  disk.
+  need a passkey or their recovery code, older tickets cannot be opened, and
+  queued email with a link or code can never be delivered. The API refuses to
+  start when SMTP is configured without this key. Back it up somewhere that
+  survives this disk.
 - `SESAME_ADMIN_IP_PEPPER` keys the hashes of client addresses and email
   addresses in rate-limit rows, of admin addresses in audit entries, and of
   admin search terms. The API refuses to
@@ -680,6 +681,11 @@ If a stage fails, the failure is contained and recorded:
   review. An empty `started_at` on a `running` row means the start is unknown.
   Leave the rows in place then too. The person may get the same notice
   again after the next deployment, which is better than getting none.
+- A release before migration 0092 shows encrypted support tickets and staff
+  notes as unreadable text. Nothing is lost, and a release with migration 0092
+  reads them again. Text written by the new release is encrypted at once. Older
+  text is first encrypted one hour after the API starts, so an automatic
+  rollback leaves it as it was.
 - The rehearsal proves the previous revision still runs against the
   migrated schema, so an ordinary rollback after migration is safe.
   Rollback restores the recorded image references and leaves every other
@@ -982,6 +988,18 @@ Those are normal.
   that carries a single-use token and clears its link, so those users request
   a new one. Queued notifications without a token stay pending and send, with
   their link cleared.
+- **Support text is encrypted only while the key is confirmed.** That needs at
+  least one administrator, and every administrator's MFA secret must open with
+  `SESAME_ADMIN_ENCRYPTION_KEY`. Otherwise the API stores tickets, messages and
+  staff notes readable, logs `Sesame keeps support messages readable in the
+  database` for each new one and every hour, and encrypts them later once the
+  key is confirmed. Without the key they stay readable, and the API says so
+  once when it starts. The sender's address, account notices and queued
+  email, which can hold a staff reply, are always readable in the database.
+  Only confirmation codes and action links in queued email are encrypted.
+  Backups made before the text was encrypted stay readable too. Encrypted text
+  that the key can't open shows as `This text cannot be read`, and the API
+  logs which one it was.
 - **Write to every account** when the terms, the privacy policy or the service
   changes in a way people have to know about. Put the text in a file, with an
   empty line between paragraphs, and run:
