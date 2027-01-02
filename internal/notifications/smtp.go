@@ -67,6 +67,9 @@ func (s *SMTP) OpenBatch() EmailBatch {
 }
 
 func (s *SMTP) composeAccountEmail(message httpapi.AccountEmail) ([]byte, error) {
+	if message.Kind == "service-change" {
+		message.Body = strings.ReplaceAll(message.Body, queuedLineBreak, "\n")
+	}
 	multiParagraph := isMultiParagraphKind(message.Kind)
 	if strings.ContainsAny(message.To, "\r\n") || strings.ContainsAny(message.ActionURL, "\r\n") || strings.ContainsAny(message.Subject, "\r\n") ||
 		strings.ContainsRune(message.Body, '\r') || (!multiParagraph && strings.ContainsRune(message.Body, '\n')) {

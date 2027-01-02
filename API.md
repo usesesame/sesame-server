@@ -578,17 +578,22 @@ refuses the sign-in instead of creating a session.
   is `none`.
 - `GET /v1/account/activity` returns `{events:[...]}`, the account's own 50 most
   recent security events.
-- `GET /v1/account/notices` returns `{notices:[{id,kind,subject,body,createdAt}]}`,
-  the account's own 100 newest notices, newest first. A notice is every
-  security email, a billing withdrawal or refund confirmation, an abuse
-  warning and a statement of reasons. Each one is saved in the same
-  transaction that queues its emails, and it is sent once to every address of
-  the account. An account that signs in by email uses its sign-in address, an
-  account with a username uses its verified recovery email, and an account
-  with a mailbox also uses its mailbox address. A notice is saved even when
-  the account has no address, so an account without email still reads it
-  here. A server without SMTP sends no notices and saves only statements of
-  reasons and recovery email changes. Notices are deleted with the account.
+- `GET /v1/account/notices` returns
+  `{notices:[{id,kind,subject,body,createdAt}]}`, the account's own 100 newest
+  notices, newest first. A notice is every security email, a billing
+  withdrawal or refund confirmation, an abuse warning, a statement of reasons
+  and a `service-change` notice sent to every account with `adminctl
+  notify-all`. Each one is saved in the same transaction that queues its
+  emails, and it is queued once for every address of the account. A
+  `service-change` notice is queued once for each distinct confirmed address,
+  mailbox addresses included, even when two accounts share it. An account
+  whose sign-in address is not confirmed gets only the saved notice. An
+  account that signs in by email uses its sign-in address, an account with a
+  username uses its verified recovery email, and an account with a mailbox
+  also uses its mailbox address. A notice is saved even when the account has
+  no address, so an account without email still reads it here. A server
+  without SMTP sends no notices and saves only statements of reasons and
+  recovery email changes. Notices are deleted with the account.
 - `GET /v1/account/notifications` returns `{securityMandatory:true,preferences}`.
   `PATCH` the same path with `{betaReleases,supportReplies,productAnnouncements}`
   returns `204`. `supportReplies` defaults to on for every account and can be
