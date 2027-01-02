@@ -715,6 +715,11 @@ deploy, because the deploy tool rewrites only the three image lines. Without
 the line the API runs as `operator` and answers `404` on the release
 administration routes and `503` on the download routes.
 
+Before updating to a release with migration 0094, set the `registration_mode`
+flag to `invite`, because every account made on an older release counts as
+invited to Mail. Keep the Stripe settings until every existing subscription has
+ended, even though hosted Sync is free from that release on.
+
 An existing `.env.production` keeps its own values. The deploy tool rewrites
 only the three image lines, so nothing narrows a wide
 `SESAME_TRUSTED_PROXIES` for you. Set it to the pinned Compose subnet,
@@ -982,12 +987,43 @@ Those are normal.
   staff notes readable, logs `Sesame keeps support messages readable in the
   database` for each new one and every hour, and encrypts them later once the
   key is confirmed. Without the key they stay readable, and the API says so
-  once when it starts. The sender's address,
-  account notices and queued email, which can hold a staff reply, are always
-  readable in the database. Only confirmation codes and action links in queued
-  email are encrypted. Backups made before the text was encrypted stay
-  readable too. Encrypted text that the key can't open shows as `This text
-  cannot be read`, and the API logs which one it was.
+  once when it starts. The sender's address, account notices and queued
+  email, which can hold a staff reply, are always readable in the database.
+  Only confirmation codes and action links in queued email are encrypted.
+  Backups made before the text was encrypted stay readable too. Encrypted text
+  that the key can't open shows as `This text cannot be read`, and the API
+  logs which one it was.
+- **Write to every account** when the terms, the privacy policy or the service
+  changes in a way people have to know about. Put the text in a file, with an
+  empty line between paragraphs, and run:
+
+  ```bash
+  docker compose -f deploy/compose/compose.prod.yaml \
+    --env-file deploy/compose/.env.production \
+    run --rm -T --entrypoint /sesame-adminctl api \
+    notify-all "The Sesame terms change on 1 March" < notice.txt
+  ```
+
+  This shows the text and the number of accounts and sends nothing. Add
+  `--send` after the subject to send it, but only once the new version has
+  proved itself. Every account gets the notice on its account page, and one
+  email is queued for every confirmed address, also when the account is
+  deleted before it goes out. It ignores the email choices people made, so
+  never use it for advertising. One subject can be queued once, and the
+  administrator log keeps when that was and for how many accounts. It doesn't
+  show which emails arrived. An email that can't be sent is tried eight times
+  over about two hours. For a correction, use a new subject.
+
+  Before a rollback to a version without this command, wait until this shows
+  0. The older version would still send the waiting emails, but it writes a
+  refused address to its log and to the saved error.
+
+  ```bash
+  docker compose -f deploy/compose/compose.prod.yaml \
+    --env-file deploy/compose/.env.production \
+    exec -T db psql -U sesame_backup -d sesame -Atc \
+    "SELECT COUNT(*) FROM sesame_email_outbox WHERE kind = 'service-change' AND status IN ('pending', 'processing')"
+  ```
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a

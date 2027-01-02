@@ -314,6 +314,13 @@ func TestAbuseWarningButtonSaysContactSupport(t *testing.T) {
 	}
 }
 
+func TestANoticeToEveryoneKeepsItsParagraphs(t *testing.T) {
+	email := composeForTest(t, httpapi.AccountEmail{Kind: "service-change", To: "river@example.invalid", Subject: "The Sesame terms change", Body: "First paragraph.\n\nSecond paragraph.", ExpiresAt: time.Now().Add(time.Hour)})
+	if got := strings.Count(email.html, `<p class="text"`); got != 2 || !strings.Contains(email.text, "First paragraph.\n\nSecond paragraph.") {
+		t.Fatalf("paragraphs = %d:\n%s", got, email.text)
+	}
+}
+
 func TestDSADecisionAndStatementOfReasonsEmailsComposeAndEscapeHTML(t *testing.T) {
 	sender, err := NewSMTPForLocalDevelopment("127.0.0.1:2525", "Sesame <accounts@example.invalid>")
 	if err != nil {
