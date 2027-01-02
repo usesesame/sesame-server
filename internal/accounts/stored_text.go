@@ -55,8 +55,8 @@ func (s *PostgresStore) SealStoredText(ctx context.Context) (int, error) {
 	total := 0
 	for _, table := range encryptedTables {
 		for {
-			found, err := s.sealTextBatch(ctx, table)
-			total += found
+			found, sealed, err := s.sealTextBatch(ctx, table)
+			total += sealed
 			if err != nil {
 				return total, fmt.Errorf("encrypt %s: %w", table.name, err)
 			}
@@ -68,45 +68,51 @@ func (s *PostgresStore) SealStoredText(ctx context.Context) (int, error) {
 	return total, nil
 }
 
-func (s *PostgresStore) sealTextBatch(ctx context.Context, table encryptedTable) (int, error) {
+func (s *PostgresStore) sealTextBatch(ctx context.Context, table encryptedTable) (found, sealed int, err error) {
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT ARRAY[%s], ARRAY[%s] FROM %s WHERE NOT text_encrypted LIMIT $1`,
 		strings.Join(table.ids, ", "), strings.Join(table.columns, ", "), table.name), sealTextBatch)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer rows.Close()
-	var found []struct{ ids, texts []string }
+	var readable []struct{ ids, texts []string }
 	for rows.Next() {
 		var row struct{ ids, texts []string }
 		if err := rows.Scan(&row.ids, &row.texts); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		found = append(found, row)
+		readable = append(readable, row)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	for _, row := range found {
-		if err := s.sealTextRow(ctx, table, row.ids, row.texts); err != nil {
-			return 0, err
+	for _, row := range readable {
+		changed, err := s.sealTextRow(ctx, table, row.ids, row.texts)
+		if err != nil {
+			return len(readable), sealed, err
 		}
+		sealed += changed
 	}
-	return len(found), nil
+	return len(readable), sealed, nil
 }
 
-func (s *PostgresStore) sealTextRow(ctx context.Context, table encryptedTable, ids, texts []string) error {
+func (s *PostgresStore) sealTextRow(ctx context.Context, table encryptedTable, ids, texts []string) (int, error) {
 	changes, unchanged, args := "text_encrypted = TRUE", "NOT text_encrypted", []any{ids[len(ids)-1]}
 	for index, column := range table.columns {
 		sealed, err := s.text.Seal(true, textPlace(table.name, column, ids...), texts[index])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		args = append(args, sealed, texts[index])
 		changes += fmt.Sprintf(", %s = $%d", column, len(args)-1)
 		unchanged += fmt.Sprintf(" AND %s = $%d", column, len(args))
 	}
-	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE id = $1 AND %s`, table.name, changes, unchanged), args...)
-	return err
+	result, err := s.db.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE id = $1 AND %s`, table.name, changes, unchanged), args...)
+	if err != nil {
+		return 0, err
+	}
+	changed, err := result.RowsAffected()
+	return int(changed), err
 }
 
 func OpenStoredRow(sealer *authkit.TextSealer, name string, row map[string]json.RawMessage) error {

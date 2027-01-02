@@ -177,8 +177,8 @@ func TestEncryptingOlderTextNeverOverwritesANewerVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.UseTextSealer(textSealerWith(t, 9))
-	if err := store.sealTextRow(ctx, encryptedTables[0], []string{id}, []string{"Fictional older", "Fictional question"}); err != nil {
-		t.Fatal(err)
+	if changed, err := store.sealTextRow(ctx, encryptedTables[0], []string{id}, []string{"Fictional older", "Fictional question"}); err != nil || changed != 0 {
+		t.Fatalf("encrypting an older version changed %d rows, %v", changed, err)
 	}
 	if detail, err := store.SupportTicketForAccount(ctx, account, id); err != nil || detail.Subject != "Fictional newer" {
 		t.Fatalf("ticket = %+v, %v", detail, err)

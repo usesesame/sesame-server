@@ -180,3 +180,70 @@ func TestAnUnconfirmedKeyKeepsSupportTextReadable(t *testing.T) {
 		t.Fatalf("staff see %s", detail)
 	}
 }
+
+func TestStaffCannotReadEncryptedTextOutsideItsOwnPlace(t *testing.T) {
+	env := newSupportTestEnv(t)
+	ctx := context.Background()
+	env.seedAccount(t, "acct-stored-places", supportTestOwnerEmail)
+	env.seedAdmin(t, "admin-stored-places", "stored-places@example.invalid", adminstore.RoleSupport)
+	admin := adminstore.Account{ID: "admin-stored-places", Email: "stored-places@example.invalid", Role: adminstore.RoleSupport}
+	t.Cleanup(func() {
+		if _, err := env.db.ExecContext(ctx, `DELETE FROM sesame_support_requests WHERE account_id = 'acct-stored-places'`); err != nil {
+			t.Error(err)
+		}
+	})
+	newTicket := func() string {
+		t.Helper()
+		id, err := env.accountStore.CreateSupportRequest(ctx, supportRequestFor("acct-stored-places", "Fictional places"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.adminStore.ReplyTicket(ctx, admin, id, "Fictional reply", nil, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.adminStore.AddTicketNote(ctx, admin, id, "Fictional note", ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	replies, from, to, mixed := newTicket(), newTicket(), newTicket(), newTicket()
+	for query, args := range map[string][]any{
+		`UPDATE sesame_support_messages message SET body = other.body FROM sesame_support_messages other
+			WHERE message.ticket_id = $1 AND other.ticket_id = $1 AND message.id <> other.id`: {replies},
+		`UPDATE sesame_support_notes SET ticket_id = $2 WHERE ticket_id = $1`: {from, to},
+		`WITH staff AS (SELECT id, body FROM sesame_support_messages WHERE ticket_id = $1 AND author_role <> 'user'),
+			note AS (SELECT id, body FROM sesame_support_notes WHERE ticket_id = $1),
+			swapped AS (UPDATE sesame_support_messages message SET body = note.body FROM note, staff WHERE message.id = staff.id)
+			UPDATE sesame_support_notes target SET body = staff.body FROM staff, note WHERE target.id = note.id`: {mixed},
+	} {
+		if _, err := env.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := func(id string) string {
+		t.Helper()
+		ticket, err := env.adminStore.Ticket(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var texts []string
+		for _, message := range ticket.Messages {
+			texts = append(texts, message.Body)
+		}
+		for _, note := range ticket.Notes {
+			texts = append(texts, "note: "+note.Body)
+		}
+		slices.Sort(texts)
+		return strings.Join(texts, ", ")
+	}
+	const closed = "This text cannot be read"
+	for name, test := range map[string]struct{ id, want string }{
+		"two messages of one ticket swapped": {replies, closed + ", " + closed + ", note: Fictional note"},
+		"a note moved to another ticket":     {to, "Fictional question, Fictional reply, note: Fictional note, note: " + closed},
+		"a message and a note swapped":       {mixed, "Fictional question, " + closed + ", note: " + closed},
+	} {
+		if got := seen(test.id); got != test.want {
+			t.Errorf("%s: staff see %s, want %s", name, got, test.want)
+		}
+	}
+}
