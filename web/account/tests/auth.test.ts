@@ -126,9 +126,9 @@ test('register sends the username, the optional recovery email and the legal acc
   const { register } = await import('../src/lib/auth')
   const created = await register({ username: 'ada', password: 'correct horse battery staple', recoveryEmail: 'ada@example.invalid', inviteCode: 'INVITE-1' }, {
     termsAccepted: true,
-    termsVersion: '2026-12-30',
+    termsVersion: '2027-01-02',
     privacyAcknowledged: true,
-    privacyVersion: '2026-12-30',
+    privacyVersion: '2027-01-02',
   })
   expect(created).toEqual({ account: account({ username: 'ada', email: undefined }), recoveryCode: 'ABCDE-FGHJK-MNPQR-STVWX-YZ012', recoveryEmailSent: true })
   const [url, init] = fetchMock.mock.calls[2]
@@ -140,9 +140,9 @@ test('register sends the username, the optional recovery email and the legal acc
     recoveryEmail: 'ada@example.invalid',
     inviteCode: 'INVITE-1',
     termsAccepted: true,
-    termsVersion: '2026-12-30',
+    termsVersion: '2027-01-02',
     privacyAcknowledged: true,
-    privacyVersion: '2026-12-30',
+    privacyVersion: '2027-01-02',
   })
   expect(new Headers(init.headers).get('X-Sesame-CSRF')).toBe('csrf-test')
 })
