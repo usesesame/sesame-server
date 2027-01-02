@@ -15,9 +15,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "notify-all" {
+		if err := runNotifyAll(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			slog.Error("could not write to every account", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	inviteWithoutEmail := len(os.Args) == 2 && os.Args[1] == "invite"
 	if !inviteWithoutEmail && (len(os.Args) != 3 || (os.Args[1] != "bootstrap" && os.Args[1] != "reset" && os.Args[1] != "invite")) {
-		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, or adminctl invite [email]")
+		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, adminctl invite [email], or "+notifyAllUsage)
 		os.Exit(2)
 	}
 	email := ""
