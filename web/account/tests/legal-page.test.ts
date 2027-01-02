@@ -26,6 +26,6 @@ test.each(pages)('links the $document page to the website on the hosted service'
 test.each(pages)('keeps the generic $document text on a self-hosted portal with a separate website', ({ document, generic }) => {
   const { container } = render(LegalPage, { document })
   expect(screen.getByText(generic)).toBeTruthy()
-  expect(container.textContent).toMatch(/Version 2026-12-30/)
+  expect(container.textContent).toMatch(/Version 2027-01-02/)
   expect(container.querySelector('a[href*="website.test.invalid"]')).toBeNull()
 })
