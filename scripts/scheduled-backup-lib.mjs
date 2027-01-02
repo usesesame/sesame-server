@@ -1,15 +1,16 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { chmod, link, mkdir, open, readdir, readFile, unlink } from 'node:fs/promises'
+import { chmod, link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { assertBackupRecipients, parseBackupRecipients } from './deploy-release-lib.mjs'
+import { assertBackupRecipients, parseBackupRecipients, RELEASE_VERSION } from './deploy-release-lib.mjs'
 
 export const DEFAULT_KEEP = 14
 export const MIN_FREE_BYTES = 1024 * 1024 * 1024
 const MAX_KEEP = 365
+const DEPLOY_BACKUPS_TO_KEEP = 3
 const DEPLOY_BACKUP_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
-const DEPLOY_BACKUP_NAME = /^sesame-\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)(?:\.\d+)?)?-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.sql\.gz\.age$/
+const DEPLOY_BACKUP_NAME = /^sesame-(.+)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.sql\.gz\.age$/
 const BACKUP_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age$/
 const MARKER_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.uploaded$/
 const STAGING_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.part-[0-9a-f]{24}$/
@@ -198,9 +199,12 @@ export async function fileDigests(path) {
   return { sha256: sha256.digest('hex'), md5: md5.digest('base64') }
 }
 
-export async function listRegularFiles(path) {
-  const entries = await readdir(path, { withFileTypes: true })
-  return entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+export async function listFilesWithContent(path) {
+  const names = []
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    if (entry.isFile() && (await stat(join(path, entry.name))).size > 0) names.push(entry.name)
+  }
+  return names
 }
 
 export async function readHead(path, length) {
@@ -298,8 +302,8 @@ export function namesToPrune(names, keep, protectedStamp, { requireUploaded = fa
 
 function deployBackupTime(name) {
   const match = name.match(DEPLOY_BACKUP_NAME)
-  if (!match) return null
-  const [, year, month, day, hour, minute, second] = match
+  if (!match || !RELEASE_VERSION.test(match[1])) return null
+  const [, , year, month, day, hour, minute, second] = match
   const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`
   const time = Date.parse(iso)
   return Number.isFinite(time) && new Date(time).toISOString() === iso ? time : null
@@ -309,9 +313,10 @@ export function deployBackupsToPrune(files, protectedNames, now) {
   const backups = files
     .map((name) => ({ name, time: deployBackupTime(name) }))
     .filter(({ time }) => time !== null && time <= now)
-  const newest = Math.max(...backups.map(({ time }) => time))
+    .sort((left, right) => right.time - left.time)
   return backups
-    .filter(({ name, time }) => now - time > DEPLOY_BACKUP_MAX_AGE_MS && time !== newest && !protectedNames.includes(name))
+    .slice(DEPLOY_BACKUPS_TO_KEEP)
+    .filter(({ name, time }) => now - time > DEPLOY_BACKUP_MAX_AGE_MS && !protectedNames.includes(name))
     .map(({ name }) => name)
     .sort()
 }
@@ -351,7 +356,7 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
       result.pruned.push(name)
     }
     if (uploadError) throw uploadError
-    await pruneDeployBackups(io, dirname(dir), Date.parse(startedAt), result)
+    await pruneDeployBackups(io, dirname(dir), startedAt, result)
     result.ok = true
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error)
@@ -360,9 +365,10 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
   return result
 }
 
-async function pruneDeployBackups(io, dir, now, result) {
+async function pruneDeployBackups(io, dir, startedAt, result) {
   try {
     await io.withDumpLock(async () => {
+      const now = Math.min(Date.parse(startedAt), Date.parse(io.now()))
       const stateDir = dirname(dir)
       const deployed = await readRecord(io, join(stateDir, 'deployed.json'))
       const pending = await readRecord(io, join(stateDir, 'pending.json'))

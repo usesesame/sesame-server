@@ -18,6 +18,7 @@ const RELEASE_WORKFLOW = '.github/workflows/release.yml'
 const PENDING_FILE = 'pending.json'
 const STATE_FILE = 'deployed.json'
 const STAGING_ENV = 'deploy-candidate.env'
+export const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
 export const BACKUP_MARKER = '-- PostgreSQL database dump'
 export const BACKUP_COMPLETE_MARKER = '-- PostgreSQL database dump complete'
 
@@ -70,7 +71,7 @@ function parseReleaseImage(value, label) {
 }
 
 function versionParts(version) {
-  const match = String(version).match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/)
+  const match = String(version).match(RELEASE_VERSION)
   if (!match) throw new Error(`Version ${version} is not a supported release version.`)
   return { numbers: [Number(match[1]), Number(match[2]), Number(match[3])], prerelease: match[4] ?? null }
 }

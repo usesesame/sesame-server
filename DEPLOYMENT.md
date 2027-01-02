@@ -798,17 +798,19 @@ writes the encrypted dump and an age-encrypted copy of `.env.production` under
 `sesame-<stamp>.env.age`, and it keeps the newest 14 of each unless
 `SESAME_BACKUP_KEEP` says otherwise. After its own backup and upload worked,
 it also deletes the backups a deploy took more than 90 days ago. It always
-keeps the newest of them and the ones that the current or an unfinished deploy
-names in `deploy/state/`. A backup left by a deploy that was killed midway,
-ending in `.part-` and random letters, is for you to delete. A deploy or a
-rollback holds `deploy/state/operation.lock` while it runs, and a backup holds
-it only while it dumps the database and copies the env file, and again while
-it deletes old deploy backups, so an upload to a slow bucket never blocks a
-rollback. When a deploy holds the lock at that second moment, the old backups
-wait until the next night. A second backup refuses to start while
-`deploy/state/backup.lock` is held. Both are kernel locks that end when their
-process ends. The run also stops before dumping when less than 1 GiB, or three
-times the largest earlier dump, is free next to the backups.
+keeps the three newest of them and the ones that the current or an unfinished
+deploy names in `deploy/state/`. `deploy/state/backups/` belongs to the
+release script, so keep copies you make by hand somewhere else. A backup left
+by a deploy that was killed midway, ending in `.part-` and random letters, is
+for you to delete. A deploy or a rollback holds `deploy/state/operation.lock`
+while it runs, and a backup holds it only while it dumps the database and
+copies the env file, and again while it deletes old deploy backups, so an
+upload to a slow bucket never blocks a rollback. When a deploy holds the lock
+at that second moment, the old backups wait until the next night. A second
+backup refuses to start while `deploy/state/backup.lock` is held. Both are
+kernel locks that end when their process ends. The run also stops before
+dumping when less than 1 GiB, or three times the largest earlier dump, is free
+next to the backups.
 
 When the four `SESAME_BACKUP_OFFSITE_` settings are set, every scheduled file
 that has not been uploaded yet goes to an S3-compatible bucket at another

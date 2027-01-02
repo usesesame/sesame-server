@@ -16,7 +16,7 @@ import {
   MIN_FREE_BYTES,
   curlPingConfig,
   fileDigests,
-  listRegularFiles,
+  listFilesWithContent,
   makePrivateDirectory,
   readHead,
   curlUploadConfig,
@@ -83,7 +83,7 @@ function backupIO(dir, overrides = {}) {
     freeBytes: async () => 64 * MIN_FREE_BYTES,
     withDumpLock: async (run) => { calls.locked = true; try { return await run() } finally { calls.locked = false } },
     listDir: (path) => readdir(path),
-    listFiles: (path) => listRegularFiles(path),
+    listFiles: (path) => listFilesWithContent(path),
     readText: (path) => fileIO.readText(path),
     unlink: (path) => fileIO.unlink(path),
     takeBackup: async (destination) => {
@@ -626,29 +626,32 @@ test('a file that is not age output is removed and fails the run', async () => {
   })
 })
 
-test('backups from before an update go after 90 days but the newest and the named ones stay', () => {
+const updateBackup = (version, date) => `sesame-${version}-${date}-104327.sql.gz.age`
+const threeRecent = [updateBackup('0.8.0', '20261118'), updateBackup('0.8.1', '20261120'), updateBackup('0.8.2', '20261125')]
+
+test('backups from before an update go after 90 days but the three newest and the named ones stay', () => {
   const now = Date.parse('2026-11-30T03:30:00.000Z')
-  const old = ['sesame-0.6.0-20260801-104327.sql.gz.age', 'sesame-0.7.0-rc.1-20260830-104327.sql.gz.age', 'sesame-0.7.1-20260901-032959.sql.gz.age']
+  const old = [updateBackup('0.6.0', '20260801'), updateBackup('0.7.0-rc.1', '20260802'), updateBackup('0.7.0-rc1', '20260803'), 'sesame-0.7.1-20260901-032959.sql.gz.age']
   const limit = 'sesame-0.7.2-20260901-033000.sql.gz.age'
   const unrelated = [
     'sesame-20260101T033000Z.sql.gz.age',
     'sesame-2026-01-01.sql.gz.age',
     'sesame-manual-20260101-033000.sql.gz.age',
+    'sesame-00.6.0-20260101-033000.sql.gz.age',
     'sesame-0.6.0-20260801-104327-copy.sql.gz.age',
-    'sesame-0.6.0-copy-20260801-104327.sql.gz.age',
     'sesame-0.6.0-20260801-104327.sql.gz',
     'sesame-0.6.0-20260801-104327.sql.gz.age.uploaded',
+    'sesame-0.9.0-20261126-104327.sql.gz.age.part-0123456789abcdef01234567',
+    'sesame-0.9.0-20260101-104327.sql.gz.age.part-0123456789abcdef01234567',
     'sesame-0.9.0-20261301-104327.sql.gz.age',
     'sesame-0.9.0-20260230-104327.sql.gz.age',
     'sesame-0.9.0-20270101-104327.sql.gz.age',
   ]
-  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated, limit, 'sesame-0.8.0-20261120-104327.sql.gz.age'], [], now), old)
-  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated], [], now), old.slice(0, 2))
-  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated, limit], [old[1]], now), [old[0], old[2]])
-  assert.deepEqual(deployBackupsToPrune(unrelated, [], now), [])
+  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated, limit, ...threeRecent], [], now), old)
+  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated, limit, ...threeRecent], [old[1]], now), [old[0], old[2], old[3]])
+  assert.deepEqual(deployBackupsToPrune([...old, ...unrelated], [], now), [old[0]])
+  assert.deepEqual(deployBackupsToPrune([...old.slice(1), ...unrelated], [], now), [])
 })
-
-const updateBackup = (version, date) => `sesame-${version}-${date}-104327.sql.gz.age`
 
 async function withUpdateBackups(names, run) {
   await withDirectory(async (dir) => {
@@ -660,19 +663,29 @@ async function withUpdateBackups(names, run) {
 }
 
 test('the nightly run keeps the update backups that the deploy records name', async () => {
-  const [unused, deployed, pending, newest] = [updateBackup('0.5.0', '20260601'), updateBackup('0.6.0', '20260701'), updateBackup('0.7.0', '20260801'), updateBackup('0.8.0', '20260815')]
-  await withUpdateBackups([unused, deployed, pending, newest], async ({ dir, state, left }) => {
+  const [unused, deployed, pending] = [updateBackup('0.5.0', '20260601'), updateBackup('0.6.0', '20260701'), updateBackup('0.7.0', '20260801')]
+  await withUpdateBackups([unused, deployed, pending, ...threeRecent], async ({ dir, state, left }) => {
     await writeFile(join(state, 'deployed.json'), JSON.stringify({ current: { backup: { file: `/fictional/backups/${deployed}` } }, history: [{ backup: { file: `/fictional/backups/${unused}` } }] }))
     await writeFile(join(state, 'pending.json'), JSON.stringify({ backup: { file: `/fictional/backups/${pending}` } }))
     const result = await runScheduledBackup(backupIO(dir).io, { dir, env: env(), ping })
     assert.equal(result.ok, true, result.error)
     assert.deepEqual(result.pruned, [unused])
-    assert.deepEqual(await left(), [deployed, pending, newest])
+    assert.deepEqual(await left(), [deployed, pending, ...threeRecent])
+  })
+})
+
+test('after a rollback the backup from before the newer version stays', async () => {
+  const [oldest, serving, undone] = [updateBackup('0.5.0', '20260601'), updateBackup('0.6.0', '20260701'), updateBackup('0.7.0', '20260801')]
+  await withUpdateBackups([oldest, serving, undone], async ({ dir, state, left }) => {
+    await writeFile(join(state, 'deployed.json'), JSON.stringify({ current: { backup: { file: `/fictional/backups/${serving}` } }, history: [] }))
+    const result = await runScheduledBackup(backupIO(dir).io, { dir, env: env(), ping })
+    assert.equal(result.ok, true, result.error)
+    assert.deepEqual(await left(), [oldest, serving, undone])
   })
 })
 
 test('an unreadable deploy record stops the deletion and fails the run', async () => {
-  const names = [updateBackup('0.6.0', '20260801'), updateBackup('0.7.0', '20261120')]
+  const names = [updateBackup('0.6.0', '20260801'), ...threeRecent]
   await withUpdateBackups(names, async ({ dir, state, left }) => {
     await writeFile(join(state, 'deployed.json'), '{')
     assert.equal((await runScheduledBackup(backupIO(dir).io, { dir, env: env(), ping })).ok, false)
@@ -681,8 +694,8 @@ test('an unreadable deploy record stops the deletion and fails the run', async (
 })
 
 test('update backups are deleted under the lock and wait a night while it is held', async () => {
-  const [old, recent] = [updateBackup('0.6.0', '20260801'), updateBackup('0.7.0', '20261120')]
-  await withUpdateBackups([old, recent], async ({ dir, state, left }) => {
+  const old = updateBackup('0.6.0', '20260801')
+  await withUpdateBackups([old, ...threeRecent], async ({ dir, state, left }) => {
     const lock = join(state, 'operation.lock')
     const withDumpLock = async (run) => {
       const release = await acquireLock(lock, { holder: 'backup dump' })
@@ -693,7 +706,7 @@ test('update backups are deleted under the lock and wait a night while it is hel
     const busy = await runScheduledBackup(backupIO(dir, { withDumpLock, upload }).io, { dir, env: env(offsiteEnv()), ping })
     await release()
     assert.equal(busy.ok, true, busy.error)
-    assert.deepEqual(await left(), [old, recent])
+    assert.deepEqual(await left(), [old, ...threeRecent])
 
     const { io, calls } = backupIO(dir, { now: () => '2026-12-01T03:30:00.000Z' })
     const unlocked = []
@@ -704,12 +717,12 @@ test('update backups are deleted under the lock and wait a night while it is hel
     const free = await runScheduledBackup(io, { dir, env: env(offsiteEnv()), ping })
     assert.equal(free.ok, true, free.error)
     assert.deepEqual(unlocked, [])
-    assert.deepEqual(await left(), [recent])
+    assert.deepEqual(await left(), threeRecent)
   })
 })
 
 test('a run without its own finished backup and upload deletes no update backup', async () => {
-  const names = [updateBackup('0.6.0', '20260801'), updateBackup('0.7.0', '20261120')]
+  const names = [updateBackup('0.6.0', '20260801'), ...threeRecent]
   await withUpdateBackups(names, async ({ dir, left }) => {
     for (const broken of [{ takeBackup: async () => { throw new Error('dump interrupted') } }, { upload: async () => '503' }]) {
       const result = await runScheduledBackup(backupIO(dir, broken).io, { dir, env: env(offsiteEnv()), ping })
@@ -719,37 +732,42 @@ test('a run without its own finished backup and upload deletes no update backup'
   })
 })
 
-test('links and folders are never deleted and never count as the newest update backup', async () => {
-  const [older, real] = [updateBackup('0.5.0', '20260601'), updateBackup('0.6.0', '20260701')]
-  const [oldLink, folder, brokenLink] = [updateBackup('0.4.0', '20260501'), updateBackup('0.7.0', '20260801'), updateBackup('0.8.0', '20260815')]
-  await withUpdateBackups([older, real], async ({ dir, updates, left }) => {
-    await symlink(join(updates, real), join(updates, oldLink))
+test('links, folders and empty files are never deleted and never count as one of the three newest', async () => {
+  const [older, ...real] = [updateBackup('0.5.0', '20260601'), updateBackup('0.5.1', '20260602'), updateBackup('0.5.2', '20260603'), updateBackup('0.6.0', '20260701')]
+  const [oldLink, folder, brokenLink, empty] = [updateBackup('0.4.0', '20260501'), updateBackup('0.7.0', '20260801'), updateBackup('0.8.0', '20260815'), updateBackup('0.9.0', '20260816')]
+  await withUpdateBackups([older, ...real], async ({ dir, updates, left }) => {
+    await symlink(join(updates, real[0]), join(updates, oldLink))
     await mkdir(join(updates, folder))
     await symlink(join(updates, 'missing'), join(updates, brokenLink))
+    await writeFile(join(updates, empty), '')
     const result = await runScheduledBackup(backupIO(dir).io, { dir, env: env(), ping })
     assert.equal(result.ok, true, result.error)
-    assert.deepEqual(await left(), [oldLink, real, folder, brokenLink])
+    assert.deepEqual(await left(), [oldLink, ...real, folder, brokenLink, empty])
   })
 })
 
-test('a clock that jumps during the run does not change which update backups are old', async () => {
-  const names = [updateBackup('0.6.0', '20261120'), updateBackup('0.7.0', '20261125')]
-  await withUpdateBackups(names, async ({ dir, left }) => {
-    let now = NOW
-    const { io } = backupIO(dir, { now: () => now, upload: async () => { now = '2027-11-30T03:30:00.000Z'; return '200' } })
-    const result = await runScheduledBackup(io, { dir, env: env(offsiteEnv()), ping })
-    assert.equal(result.ok, true, result.error)
-    assert.deepEqual(await left(), names)
-  })
+test('a clock that is wrong at the start or jumps during the run deletes no recent update backup', async () => {
+  const names = [updateBackup('0.7.9', '20261110'), ...threeRecent]
+  for (const [before, after] of [[NOW, '2027-11-30T03:30:00.000Z'], ['2027-11-30T03:30:00.000Z', NOW]]) {
+    await withUpdateBackups(names, async ({ dir, left }) => {
+      let now = before
+      const { io } = backupIO(dir, { now: () => now, upload: async () => { now = after; return '200' } })
+      const result = await runScheduledBackup(io, { dir, env: env(offsiteEnv()), ping })
+      assert.equal(result.ok, true, result.error)
+      assert.deepEqual(await left(), names)
+    })
+  }
 })
 
 test('an update backup that cannot be deleted fails the run and keeps the new backup', async () => {
-  const names = [updateBackup('0.6.0', '20260801'), updateBackup('0.7.0', '20261120')]
+  const names = [updateBackup('0.6.0', '20260801'), ...threeRecent]
   await withUpdateBackups(names, async ({ dir, left }) => {
     const { io, calls } = backupIO(dir, { unlink: async () => { throw new Error('permission denied') } })
     const result = await runScheduledBackup(io, { dir, env: env(offsiteEnv()), ping })
     assert.equal(result.ok, false)
     assert.match(result.error, /permission denied/)
+    assert.deepEqual(result.files, ['sesame-20261130T033000Z.sql.gz.age', 'sesame-20261130T033000Z.env.age'])
+    assert.deepEqual(result.pruned, [])
     assert.deepEqual(calls.pings.map(pingedURL), [ping.failure])
     assert.deepEqual(await left(), names)
     assert.deepEqual((await readdir(dir)).sort(), ['env', 'sql.gz'].flatMap((kind) => [`sesame-20261130T033000Z.${kind}.age`, `sesame-20261130T033000Z.${kind}.age.uploaded`]))
