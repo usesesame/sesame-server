@@ -222,6 +222,37 @@ test('a good run writes both files, uploads them, prunes and pings success', asy
   })
 })
 
+test('the settings copy is encrypted to its own key, so the database key does not open it', async () => {
+  const settingsRecipient = 'age1fictionalsettingsrecipient'
+  const usedFor = async (values) => withDirectory(async (dir) => {
+    const used = {}
+    const { io } = backupIO(dir)
+    const { takeBackup, encryptEnvFile } = io
+    io.takeBackup = (destination, recipients) => { used.database = recipients; return takeBackup(destination, recipients) }
+    io.encryptEnvFile = (staging, recipients) => { used.settings = recipients; return encryptEnvFile(staging, recipients) }
+    const result = await runScheduledBackup(io, { dir, env: env(values), ping })
+    return { ...used, ok: result.ok, error: result.error }
+  })
+  assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: settingsRecipient }), { database: [RECIPIENT], settings: [settingsRecipient], ok: true, error: null })
+  assert.deepEqual(await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: ' ' }), { database: [RECIPIENT], settings: [RECIPIENT], ok: true, error: null })
+  assert.deepEqual(await usedFor({}), { database: [RECIPIENT], settings: [RECIPIENT], ok: true, error: null })
+  const noKey = await usedFor({ SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: ',' })
+  assert.match(noKey.error, /names no key/)
+  assert.equal(noKey.database, undefined)
+  const sharedKeys = [
+    { SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: `${settingsRecipient},${RECIPIENT}` },
+    { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAfictional laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519  AAAAfictional safe copy' },
+  ]
+  for (const values of sharedKeys) {
+    const shared = await usedFor(values)
+    assert.equal(shared.ok, false)
+    assert.match(shared.error, /must not share a key/)
+    assert.equal(shared.database, undefined)
+  }
+  const sshKeys = { SESAME_BACKUP_AGE_RECIPIENTS: 'ssh-ed25519 AAAAone laptop', SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS: 'ssh-ed25519 AAAAtwo laptop' }
+  assert.deepEqual(await usedFor(sshKeys), { database: ['ssh-ed25519 AAAAone laptop'], settings: ['ssh-ed25519 AAAAtwo laptop'], ok: true, error: null })
+})
+
 test('a run without off-site settings keeps the local backups and still pings', async () => {
   await withDirectory(async (dir) => {
     const { io, calls } = backupIO(dir)

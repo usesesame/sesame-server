@@ -235,6 +235,37 @@ func TestUsernameSignUpInInviteModeTakesOnlyAnUnboundInvite(t *testing.T) {
 	}
 }
 
+func TestOneAddressMakesTwentySignUpAttemptsADay(t *testing.T) {
+	env := newUsernameEnv(t, "public", WorkProofOff, true)
+	client := newPreHijackClient(t, env)
+	address := env.nextAddress()
+	outdatedTerms := map[string]any{"termsVersion": "fictional-old-terms"}
+	for attempt := range 20 {
+		if _, err := env.db.Exec(`DELETE FROM sesame_rate_limits WHERE key LIKE 'register:client:%'`); err != nil {
+			t.Fatal(err)
+		}
+		if tried := client.requestFrom(address, http.MethodPost, "/v1/auth/register", usernameSignUpBody(uniqueUsername("daily"), outdatedTerms)); tried.Code != http.StatusBadRequest {
+			t.Fatalf("attempt %d = %d: %s", attempt+1, tried.Code, tried.Body.String())
+		}
+	}
+	if _, err := env.db.Exec(`DELETE FROM sesame_rate_limits WHERE key LIKE 'register:client:%'`); err != nil {
+		t.Fatal(err)
+	}
+	username := uniqueUsername("daily")
+	refused := client.requestFrom(address, http.MethodPost, "/v1/auth/register", usernameSignUpBody(username, nil))
+	if refused.Code != http.StatusTooManyRequests || env.accountsNamed(t, username) != 0 {
+		t.Fatalf("attempt 21 = %d: %s", refused.Code, refused.Body.String())
+	}
+	byEmail := client.requestFrom(address, http.MethodPost, "/v1/auth/register", map[string]any{
+		"email": env.uniqueEmail("daily"), "password": ownerPassword,
+		"termsAccepted": true, "termsVersion": termsVersion, "privacyAcknowledged": true, "privacyVersion": privacyVersion,
+	})
+	if byEmail.Code != http.StatusTooManyRequests {
+		t.Fatalf("an email sign-up after the limit = %d: %s", byEmail.Code, byEmail.Body.String())
+	}
+	env.signUpWithUsername(t, newPreHijackClient(t, env), username)
+}
+
 func TestSignInUsesOneNamePerAccount(t *testing.T) {
 	env := newUsernameEnv(t, "public", WorkProofOff, true)
 	username := uniqueUsername("signin")

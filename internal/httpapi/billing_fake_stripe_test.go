@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -517,12 +518,27 @@ func newBillingEnv(t *testing.T, options ...func(*Config)) *billingEnv {
 	}
 	clearBudgets()
 	t.Cleanup(clearBudgets)
+	if _, err := env.db.ExecContext(context.Background(), `
+		INSERT INTO sesame_product_plans (id, name, price, annual_price, billing, description, available, includes)
+		VALUES ('sync', 'Sesame Sync', '1.00', '10.00', 'monthly', 'Fictional plan for the billing tests.', TRUE, '["Fictional"]')
+		ON CONFLICT (id) DO UPDATE SET price = '1.00', annual_price = '10.00', billing = 'monthly', available = TRUE
+	`); err != nil {
+		t.Fatal(err)
+	}
+	env.t.Cleanup(env.makeSyncFree)
 	fake.db = env.db
 	var started time.Time
 	if err := env.db.QueryRowContext(context.Background(), `SELECT NOW()`).Scan(&started); err != nil {
 		t.Fatal(err)
 	}
 	return &billingEnv{syncHostEnv: env, stripe: fake, billing: store, client: client, started: started}
+}
+
+func (e *syncHostEnv) makeSyncFree() {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(context.Background(), `UPDATE sesame_product_plans SET price = '0', annual_price = NULL, billing = 'none' WHERE id = 'sync'`); err != nil {
+		e.t.Error(err)
+	}
 }
 
 func (e *billingEnv) webhook(eventID, eventType, objectKind, objectID string, extra string, at time.Time) *httptest.ResponseRecorder {
@@ -593,13 +609,13 @@ func (e *billingEnv) verifiedAccount(id string) (syncHostAccount, string) {
 	return account, e.webSession(account.id)
 }
 
-func (e *billingEnv) canUpload(account syncHostAccount) bool {
+func (e *billingEnv) paidForSync(account syncHostAccount) bool {
 	e.t.Helper()
-	recorder, _, ok := e.authenticate("upload", account.token, e.nextIP())
-	if !ok && recorder.Code != http.StatusPaymentRequired {
-		e.t.Fatalf("the upload check failed for another reason: %d %s", recorder.Code, recorder.Body.String())
+	products, err := e.accounts.ActiveProducts(context.Background(), account.id)
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	return ok
+	return slices.Contains(products, accounts.SyncProduct)
 }
 
 func (e *billingEnv) subscribe(account syncHostAccount, session, subscription string) {

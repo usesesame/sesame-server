@@ -572,6 +572,22 @@ func postMailboxActivation(t *testing.T, handler http.Handler, token, body strin
 	return rec
 }
 
+func TestAStrangerIsToldThatMailIsByInvitation(t *testing.T) {
+	handler, store, _, _ := newMailHTTPTestEnv(t)
+	accountID, _, cookies, csrf := seedSessionCookies(t, handler, store, "mailstranger")
+	t.Cleanup(func() {
+		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_accounts WHERE id = $1`, accountID)
+	})
+	if _, err := store.DB().ExecContext(context.Background(), `UPDATE sesame_accounts SET username = 'mail-stranger', mail_invited = FALSE WHERE id = $1`, accountID); err != nil {
+		t.Fatal(err)
+	}
+	token := mintOIDCAccessTokenForClient(t, handler, cookies, csrf, "sesame-mail", "fictional-mail-client-secret-12345", "https://mail.example.invalid/auth/callback")
+	rec := postMailboxActivation(t, handler, token, `{"localPart":"mail-stranger"}`)
+	if rec.Code != http.StatusForbidden || errorCode(t, rec) != "mail_invitation_required" || !strings.Contains(rec.Body.String(), "open by invitation") {
+		t.Fatalf("activation = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAMailboxOpensOnTheUsernameOverHTTP(t *testing.T) {
 	handler, store, _, _ := newMailHTTPTestEnv(t)
 	aliceID, _, aliceCookies, aliceCSRF := seedSessionCookies(t, handler, store, "mailnamed")

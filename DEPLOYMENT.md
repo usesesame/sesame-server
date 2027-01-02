@@ -171,7 +171,9 @@ These settings are optional or have a default:
   and never calls Stripe. To turn it on, set `SESAME_STRIPE_SECRET_KEY`,
   `SESAME_STRIPE_WEBHOOK_SECRET`, `SESAME_STRIPE_PRICE_MONTHLY`, and
   `SESAME_STRIPE_PRICE_YEARLY` together, under the `project` profile only.
-  Checkout sells only the yearly price, to billing addresses in the EU, and
+  While the published Sync plan is free, checkout refuses every new purchase
+  even with these keys set. Once a price is published again,
+  checkout sells only the yearly price, to billing addresses in the EU, and
   the monthly price stays configured so that existing monthly subscriptions
   keep working. A purchase from outside the EU is refunded after the charge.
   If the account's Radar plan includes custom rules, a rule on
@@ -223,17 +225,16 @@ These settings are optional or have a default:
   billing. People deleting their own accounts and administrators deleting
   accounts share those four slots, and a deletion past them answers `503` with
   `Retry-After`, so the person or administrator tries again shortly.
-- Under the `project` profile, beta access no longer opens hosted Sync. Only a
-  Sync licence does, which billing writes when someone pays, or which an
-  administrator with the `billing` or `super` role grants by hand. Before
-  deploying this release, grant a licence to every account that should keep
-  Sync, with `POST /v1/admin/users/{accountID}/sync-licence` from the admin
-  API after a fresh step-up, as API.md describes. Under the `operator`
-  profile, beta access still opens Sync.
+- Under the `project` profile, hosted Sync is free for every ready account.
+  Leave the Stripe variables empty, because a payment would buy nothing that
+  the account does not already have. Under the `operator` profile, beta access
+  or a licence still opens Sync.
 - `SESAME_SMTP_FROM`, `SESAME_SMTP_USERNAME`, and `SESAME_SMTP_PASSWORD`
   belong to the relay named by `SESAME_SMTP_ADDR`.
   `SESAME_SUPPORT_NOTIFY_EMAIL` receives a short notice for each new support
   request.
+- In `public` registration mode anyone can make an account, and only accounts
+  made with an invitation can open a Mail mailbox.
 - `SESAME_REGISTRATION_MODE` is `closed`, `invite`, or `public`, and
   `SESAME_RP_NAME` is the name a passkey prompt shows.
 - `SESAME_SIGNUP_WORK_BITS` and `SESAME_ABUSE_REPORT_WORK_BITS` set how hard
@@ -367,6 +368,18 @@ is not this host and keep the private identity there or on a hardware token.
 The host holds only public recipients, so it can encrypt every backup and read
 none of them. The deploy tool refuses to take a backup while this value is
 empty. The Backups section has the restore procedure and the quarterly drill.
+
+Set `SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS` to the public recipient of a second
+identity, made the same way and kept in another place. The nightly copy of
+`.env.production` is then encrypted to that key, so a stolen database backup
+and its key don't also open the settings that decrypt parts of it. The backup
+refuses to run when both values name the same key. Write the line
+as `NAME=value` without quotes. The backup tool skips `export NAME=value` and
+`NAME: value`, and then uses the database key. Before you rely on it, run one
+backup and decrypt its `.env.age` file with the new identity. Copies made
+earlier still open with the database identity until they are pruned here and
+removed from the bucket. Losing the settings identity and the host together
+leaves encrypted columns unreadable, so keep a second copy of it.
 
 ### Mail sending limits
 
@@ -610,6 +623,10 @@ If a stage fails, the failure is contained and recorded:
 - Deploying an older release than the recorded one is refused. Re-presenting
   the same release with changed bytes is refused. Artifact identity is
   immutable.
+- A release before migration 0094 asks for a licence to sync, and every account
+  made on it counts as invited to Mail. Before a rollback to one, set the
+  `registration_mode` flag back to `invite`. The database keeps refusing a
+  mailbox for an account made without an invitation on the newer release.
 - A release before migration 0085 never lifts a restriction whose reason is
   withheld. After a rollback to one, run this read-only query at least once a
   day and lift by hand every account it lists:
@@ -691,6 +708,11 @@ serves Sesame's release, plan, and download routes must add
 deploy, because the deploy tool rewrites only the three image lines. Without
 the line the API runs as `operator` and answers `404` on the release
 administration routes and `503` on the download routes.
+
+Before updating to a release with migration 0094, set the `registration_mode`
+flag to `invite`, because every account made on an older release counts as
+invited to Mail. Keep the Stripe settings until every existing subscription has
+ended, even though hosted Sync is free from that release on.
 
 An existing `.env.production` keeps its own values. The deploy tool rewrites
 only the three image lines, so nothing narrows a wide
@@ -843,8 +865,9 @@ then the only alert.
 
 To restore from the bucket, download the newest pair with your own
 credentials rather than the host's, then follow the restore steps above with
-the `.sql.gz.age` file, and decrypt the `.env.age` file with the same
-identity to get the secrets back.
+the `.sql.gz.age` file, and decrypt the `.env.age` file with the settings
+identity, or with the same identity when
+`SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS` is empty, to get the secrets back.
 
 Restore one backup at least quarterly: decrypt it with the identity, load it
 into a scratch database, and check the schema version and a known account row.
@@ -952,6 +975,37 @@ Those are normal.
   that carries a single-use token and clears its link, so those users request
   a new one. Queued notifications without a token stay pending and send, with
   their link cleared.
+- **Write to every account** when the terms, the privacy policy or the service
+  changes in a way people have to know about. Put the text in a file, with an
+  empty line between paragraphs, and run:
+
+  ```bash
+  docker compose -f deploy/compose/compose.prod.yaml \
+    --env-file deploy/compose/.env.production \
+    run --rm -T --entrypoint /sesame-adminctl api \
+    notify-all "The Sesame terms change on 1 March" < notice.txt
+  ```
+
+  This shows the text and the number of accounts and sends nothing. Add
+  `--send` after the subject to send it, but only once the new version has
+  proved itself. Every account gets the notice on its account page, and one
+  email is queued for every confirmed address, also when the account is
+  deleted before it goes out. It ignores the email choices people made, so
+  never use it for advertising. One subject can be queued once, and the
+  administrator log keeps when that was and for how many accounts. It doesn't
+  show which emails arrived. An email that can't be sent is tried eight times
+  over about two hours. For a correction, use a new subject.
+
+  Before a rollback to a version without this command, wait until this shows
+  0. The older version would still send the waiting emails, but it writes a
+  refused address to its log and to the saved error.
+
+  ```bash
+  docker compose -f deploy/compose/compose.prod.yaml \
+    --env-file deploy/compose/.env.production \
+    exec -T db psql -U sesame_backup -d sesame -Atc \
+    "SELECT COUNT(*) FROM sesame_email_outbox WHERE kind = 'service-change' AND status IN ('pending', 'processing')"
+  ```
 - **Registration** defaults to `invite`. With the administration portal
   running, the `registration_mode` feature flag in the database wins over
   the environment variable. `adminctl invite` with no address prints a

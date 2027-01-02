@@ -143,7 +143,7 @@ test('the overview charts all nine series, reads one day on every chart and open
   render(App)
   await chart('Growth')
   expect(screen.queryByText('Charts could not be loaded.')).toBeNull()
-  for (const name of ['Accounts', 'New accounts', 'Desktops', 'Website users in 30 days', 'Sync', 'New tickets']) await chart(name)
+  for (const name of ['Accounts', 'New accounts', 'Desktops', 'Website users in 30 days', 'Synced vaults', 'New tickets']) await chart(name)
   const accounts = await chart('Accounts')
   expect(accounts.getByText('12')).toBeTruthy()
   await fireEvent.keyDown(accounts.getByRole('slider'), { key: 'Home' })
@@ -201,11 +201,11 @@ test('days that are missing or were never recorded are not counted as nothing', 
 })
 
 test('the names beside the charts read the same totals as the headlines', async () => {
-  mockApp(numbers(everyDay('2026-12-01', 5), { accounts: 8, verifiedAccounts: 7, desktopsLinked: 21, syncLicences: 13 }))
+  mockApp(numbers(everyDay('2026-12-01', 5), { accounts: 8, verifiedAccounts: 7, desktopsLinked: 21 }))
   render(App)
   await chart('Growth')
   const names = (name: string) => [...screen.getByRole('region', { name }).querySelectorAll('.readout li')].map((item) => item.textContent)
-  expect([names('Accounts'), names('Desktops'), names('Sync')]).toEqual([['All', 'Verified7'], ['Used in 7 days', 'Linked21'], ['Vaults', 'Accounts with Sync13']])
+  expect([names('Accounts'), names('Desktops')]).toEqual([['All', 'Verified7'], ['Used in 7 days', 'Linked21']])
 })
 
 test('without an earlier period there is nothing to compare with', async () => {

@@ -1,9 +1,13 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,7 +173,7 @@ func TestANoticeInARolledBackTransactionLeavesNothing(t *testing.T) {
 }
 
 func TestEveryAccountNoticeKindIsRecorded(t *testing.T) {
-	for _, kind := range append(append([]string{}, httpapi.SecurityEmailKinds...), "billing-withdrawal", "billing-refund", "abuse-warning", "statement-of-reasons") {
+	for _, kind := range append(append([]string{}, httpapi.SecurityEmailKinds...), "billing-withdrawal", "billing-refund", "abuse-warning", "statement-of-reasons", "service-change") {
 		if !httpapi.IsAccountNoticeKind(kind) {
 			t.Errorf("%s is not an account notice", kind)
 		}
@@ -178,6 +182,70 @@ func TestEveryAccountNoticeKindIsRecorded(t *testing.T) {
 		if httpapi.IsAccountNoticeKind(kind) {
 			t.Errorf("%s should not be an account notice", kind)
 		}
+	}
+}
+
+func TestANoticeToEveryoneWaitsForSecurityEmails(t *testing.T) {
+	outbox, _, db := testOutbox(t)
+	ctx := context.Background()
+	id := seedNoticeAccount(t, db, "everyone", "", "notice-everyone@example.invalid", true)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := outbox.EnqueueServiceChangeTx(ctx, tx, id, true, "Fictional change", "Fictional notice body.", time.Now().UTC().Add(time.Hour), map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.EnqueueAccountNotice(ctx, noticeMessage(id)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"security-password-changed", "service-change"} {
+		items, err := outbox.Poll(ctx, 1)
+		if err != nil || len(items) != 1 || items[0].Kind != want {
+			t.Fatalf("next email = %+v, %v, want %s", items, err, want)
+		}
+	}
+}
+
+func TestANoticeToEveryoneIsQueuedOnOneLineAndHidesAddressesInErrors(t *testing.T) {
+	outbox, sealer, db := testOutbox(t)
+	ctx := context.Background()
+	id := seedNoticeAccount(t, db, "one-line", "", "notice-one-line@example.invalid", true)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := outbox.EnqueueServiceChangeTx(ctx, tx, id, true, "Fictional change", "First line.\nSecond line.\n\nSecond paragraph.", time.Now().UTC().Add(time.Hour), map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	sender := &recordingSender{err: errors.New("550 notice-one-line@example.invalid is unknown")}
+	NewWorker(outbox, sender, sealer).DeliverAllOnce(ctx)
+	sent := sender.sent()
+	if len(sent) != 1 || strings.ContainsAny(sent[0].Body, "\r\n") {
+		t.Fatalf("queued emails = %+v, want one without line breaks", sent)
+	}
+	email := composeForTest(t, sent[0])
+	if got := strings.Count(email.html, `<p class="text"`); got != 2 || !strings.Contains(email.text, "First line.\nSecond line.\n\nSecond paragraph.") {
+		t.Fatalf("paragraphs = %d:\n%s", got, email.text)
+	}
+	var saved string
+	if err := db.QueryRowContext(ctx, `SELECT error_message FROM sesame_email_outbox WHERE to_email = 'notice-one-line@example.invalid'`).Scan(&saved); err != nil || saved != "service change email delivery failed" {
+		t.Fatalf("saved error = %q, %v", saved, err)
+	}
+	if !strings.Contains(log.String(), "service change email delivery failed") || strings.Contains(log.String(), "notice-one-line@example.invalid") {
+		t.Fatalf("worker log = %s", log.String())
 	}
 }
 

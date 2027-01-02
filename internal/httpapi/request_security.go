@@ -30,6 +30,8 @@ const (
 	identityMailLimit     = 5
 	identityMailWindow    = time.Hour
 	recoveryPeerLimit     = 2
+	signUpLimit           = 20
+	signUpWindow          = 24 * time.Hour
 )
 
 type authLimiter struct {

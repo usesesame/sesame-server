@@ -385,6 +385,47 @@ test('an invitation link fills the code in and says so, with a way to use anothe
   expect(auth.register.mock.calls[0][0].inviteCode).toBe('LINK-CODE')
 })
 
+test('with open sign-up the invitation stays visible, and a refresh leaves an optional field that says what it is for', async () => {
+  const anyone = { ...open, mode: 'public', requiresInvite: false }
+  stubLocation('?invite=LINK-CODE')
+  vi.stubGlobal('history', { state: null, replaceState: vi.fn() })
+  auth.getRegistrationStatus.mockResolvedValue(anyone)
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  expect(await screen.findByText('Invitation applied')).toBeTruthy()
+  cleanup()
+
+  stubLocation('')
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  const field = await screen.findByLabelText('Invitation code optional') as HTMLInputElement
+  expect(field.value).toBe('')
+  expect(field.required).toBe(false)
+  expect(screen.getByText('You only need one for Sesame Mail.')).toBeTruthy()
+  const user = userEvent.setup()
+  await user.type(field, 'TYPED-AGAIN')
+  await user.type(screen.getByLabelText('Username'), 'ada')
+  await user.type(screen.getByLabelText('Create a password'), 'correct horse battery staple')
+  await user.click(screen.getByRole('checkbox'))
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  expect(auth.register.mock.calls[0][0].inviteCode).toBe('TYPED-AGAIN')
+})
+
+test('with open sign-up an account needs no invitation', async () => {
+  stubLocation('')
+  auth.getRegistrationStatus.mockResolvedValue({ ...open, mode: 'public', requiresInvite: false })
+  auth.register.mockResolvedValue({ account: newAccount, recoveryCode, recoveryEmailSent: false })
+  render(AuthPage, { mode: 'register', onAuthenticated: vi.fn() })
+  await screen.findByLabelText('Invitation code optional')
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText('Username'), 'ada')
+  await user.type(screen.getByLabelText('Create a password'), 'correct horse battery staple')
+  await user.click(screen.getByRole('checkbox'))
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  await screen.findByRole('heading', { name: 'Save your recovery code' })
+  expect(auth.register.mock.calls[0][0].inviteCode).toBeUndefined()
+})
+
 test('using another code shows the field with the linked code in it', async () => {
   const next = '?next=%2Foauth%2Flogin%3Fid%3Dreq-1'
   stubLocation(next + '&invite=LINK-CODE')

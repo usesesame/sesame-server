@@ -48,7 +48,7 @@ func TestAPurchaseWithABillingAddressOutsideTheEUGetsNoSyncAndIsRefunded(t *test
 	if done := env.webhook("evt_eu_outside", "checkout.session.completed", "checkout.session", checkout, "", time.Now()); done.Code != http.StatusOK {
 		t.Fatalf("checkout webhook = %d %s", done.Code, done.Body.String())
 	}
-	if env.canUpload(account) || env.stripe.status("sub_eu_outside") != "canceled" || !env.stripe.refundedFor("in_eu_outside") {
+	if env.paidForSync(account) || env.stripe.status("sub_eu_outside") != "canceled" || !env.stripe.refundedFor("in_eu_outside") {
 		t.Fatalf("a purchase from outside the EU kept Sync or was not cancelled and refunded")
 	}
 	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"state":"none"`) || !strings.Contains(state.Body.String(), `"refusedAt"`) {
@@ -60,7 +60,7 @@ func TestAMonthlySubscriptionStillEntitlesAndReportsItsInterval(t *testing.T) {
 	env := newBillingEnv(t)
 	account, session := env.verifiedAccount("billing-eu-monthly-kept")
 	env.subscribe(account, session, "sub_eu_monthly_kept")
-	if !env.canUpload(account) {
+	if !env.paidForSync(account) {
 		t.Fatalf("a monthly subscription lost Sync")
 	}
 	if state := env.web(http.MethodGet, "/v1/account/billing", session, nil); !strings.Contains(state.Body.String(), `"interval":"monthly"`) {
