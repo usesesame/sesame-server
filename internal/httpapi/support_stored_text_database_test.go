@@ -206,7 +206,7 @@ func TestStaffCannotReadEncryptedTextOutsideItsOwnPlace(t *testing.T) {
 		}
 		return id
 	}
-	replies, from, to, mixed := newTicket(), newTicket(), newTicket(), newTicket()
+	replies, from, to, mixed, same, renamed := newTicket(), newTicket(), newTicket(), newTicket(), newTicket(), newTicket()
 	for query, args := range map[string][]any{
 		`UPDATE sesame_support_messages message SET body = other.body FROM sesame_support_messages other
 			WHERE message.ticket_id = $1 AND other.ticket_id = $1 AND message.id <> other.id`: {replies},
@@ -215,6 +215,9 @@ func TestStaffCannotReadEncryptedTextOutsideItsOwnPlace(t *testing.T) {
 			note AS (SELECT id, body FROM sesame_support_notes WHERE ticket_id = $1),
 			swapped AS (UPDATE sesame_support_messages message SET body = note.body FROM note, staff WHERE message.id = staff.id)
 			UPDATE sesame_support_notes target SET body = staff.body FROM staff, note WHERE target.id = note.id`: {mixed},
+		`UPDATE sesame_support_notes SET id = id || '-moved' WHERE ticket_id = $1`: {renamed},
+		`UPDATE sesame_support_notes note SET id = message.id, body = message.body FROM sesame_support_messages message
+			WHERE note.ticket_id = $1 AND message.ticket_id = $1 AND message.author_role <> 'user'`: {same},
 	} {
 		if _, err := env.db.ExecContext(ctx, query, args...); err != nil {
 			t.Fatal(err)
@@ -238,9 +241,11 @@ func TestStaffCannotReadEncryptedTextOutsideItsOwnPlace(t *testing.T) {
 	}
 	const closed = "This text cannot be read"
 	for name, test := range map[string]struct{ id, want string }{
-		"two messages of one ticket swapped": {replies, closed + ", " + closed + ", note: Fictional note"},
-		"a note moved to another ticket":     {to, "Fictional question, Fictional reply, note: Fictional note, note: " + closed},
-		"a message and a note swapped":       {mixed, "Fictional question, " + closed + ", note: " + closed},
+		"two messages of one ticket swapped":          {replies, closed + ", " + closed + ", note: Fictional note"},
+		"a note moved to another ticket":              {to, "Fictional question, Fictional reply, note: Fictional note, note: " + closed},
+		"a message and a note swapped":                {mixed, "Fictional question, " + closed + ", note: " + closed},
+		"a message copied to a note with the same id": {same, "Fictional question, Fictional reply, note: " + closed},
+		"a note moved to another id in its ticket":    {renamed, "Fictional question, Fictional reply, note: " + closed},
 	} {
 		if got := seen(test.id); got != test.want {
 			t.Errorf("%s: staff see %s, want %s", name, got, test.want)
