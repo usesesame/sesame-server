@@ -55,7 +55,7 @@ type PostgresOutbox struct {
 	maxAttempts      int
 }
 
-func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer, text *authkit.TextSealer) *PostgresOutbox {
+func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer) *PostgresOutbox {
 	if db == nil {
 		panic("outbox requires a non-nil *sql.DB")
 	}
@@ -65,11 +65,15 @@ func NewPostgresOutbox(db *sql.DB, sealer *ActionURLSealer, text *authkit.TextSe
 	return &PostgresOutbox{
 		db:               db,
 		sealer:           sealer,
-		text:             text,
 		maxRetryInterval: 24 * time.Hour,
 		leaseDuration:    5 * time.Minute,
 		maxAttempts:      8,
 	}
+}
+
+func (o *PostgresOutbox) WithTextSealer(sealer *authkit.TextSealer) *PostgresOutbox {
+	o.text = sealer
+	return o
 }
 
 func (o *PostgresOutbox) Ping(ctx context.Context) error {
@@ -161,7 +165,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 				(status = 'pending' AND next_attempt_at <= now())
 				OR (status = 'processing' AND lease_until <= now())
 			  )
-			ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 ELSE 1 END,
+			ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 WHEN kind = 'service-change' THEN 2 ELSE 1 END,
 			         next_attempt_at ASC, created_at ASC
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
@@ -178,7 +182,7 @@ func (o *PostgresOutbox) Poll(ctx context.Context, limit int) ([]OutboxItem, err
 		)
 		SELECT id, kind, to_email, action_url, subject, body, expires_at, attempts, created_at, updated_at, lease_until
 		FROM claimed
-		ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 ELSE 1 END,
+		ORDER BY CASE WHEN kind IN ('verify-email', 'recover-password', 'change-email', 'contact-code') THEN 0 WHEN kind = 'service-change' THEN 2 ELSE 1 END,
 		         next_attempt_at ASC, created_at ASC`,
 		limit, o.leaseDuration.Seconds())
 	if err != nil {
@@ -342,11 +346,37 @@ func (o *PostgresOutbox) EnqueueAccountNotice(ctx context.Context, message httpa
 	return tx.Commit()
 }
 
+func (o *PostgresOutbox) EnqueueServiceChangeTx(ctx context.Context, tx *sql.Tx, accountID string, ready bool, subject, body string, expiresAt time.Time, emailed map[string]bool) error {
+	if err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{AccountID: accountID, Kind: "service-change", Subject: subject, Body: body}); err != nil || !ready {
+		return err
+	}
+	addresses, err := accounts.NoticeAddresses(ctx, tx, o.text, accountID)
+	if err != nil {
+		return err
+	}
+	for _, address := range addresses {
+		recipient := strings.ToLower(address)
+		if emailed[recipient] {
+			continue
+		}
+		emailed[recipient] = true
+		if _, err := enqueueOutboxMessage(ctx, tx, o.sealer, o.text, httpapi.AccountEmail{
+			Kind: "service-change", To: address, Subject: subject, Body: strings.ReplaceAll(body, "\n", queuedLineBreak), ExpiresAt: expiresAt,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (o *PostgresOutbox) EnqueueAccountNoticeTx(ctx context.Context, tx *sql.Tx, message httpapi.AccountEmail) error {
-	addresses, err := accounts.RecordNotice(ctx, tx, o.text, accounts.NoticeEntry{
+	if err := accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
-	})
+	}); err != nil {
+		return err
+	}
+	addresses, err := accounts.NoticeAddresses(ctx, tx, o.text, message.AccountID)
 	if err != nil {
 		return err
 	}

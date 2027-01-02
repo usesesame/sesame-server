@@ -91,9 +91,9 @@ func TestUsernameAccountIsReadyForEveryProduct(t *testing.T) {
 	seedUsernameAccount(t, db, "acct-name-ready", "fictional-heron", "", false)
 	seedSyncLicence(t, db, "acct-name-ready-l", "acct-name-ready", "manual", "active", nil, nil)
 
-	access, err := store.SyncAccess(ctx, "acct-name-ready")
-	if err != nil || !access.Allowed {
-		t.Fatalf("sync access = %+v, %v", access, err)
+	allowed, err := store.SyncAllowed(ctx, "acct-name-ready")
+	if err != nil || !allowed {
+		t.Fatalf("sync allowed = %v, %v", allowed, err)
 	}
 	products, err := store.ActiveProducts(ctx, "acct-name-ready")
 	if err != nil || len(products) != 1 || products[0] != SyncProduct {
@@ -115,9 +115,9 @@ func TestUnverifiedEmailAccountStaysRefusedForEveryProduct(t *testing.T) {
 	if err != nil || user.Ready || user.Username != "" {
 		t.Fatalf("find by id = %+v, %v", user, err)
 	}
-	access, err := store.SyncAccess(ctx, "acct-legacy-unverified")
-	if err != nil || access.Allowed || access.Denial != SyncDeniedEmailUnverified {
-		t.Fatalf("sync access = %+v, %v", access, err)
+	allowed, err := store.SyncAllowed(ctx, "acct-legacy-unverified")
+	if err != nil || allowed {
+		t.Fatalf("sync allowed = %v, %v", allowed, err)
 	}
 	products, err := store.ActiveProducts(ctx, "acct-legacy-unverified")
 	if err != nil || len(products) != 0 {

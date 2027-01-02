@@ -9,7 +9,7 @@ import (
 
 func addressSealer(t *testing.T, key byte) *TextSealer {
 	t.Helper()
-	sealer, err := NewTextSealer(bytes.Repeat([]byte{key}, 32))
+	sealer, err := NewTextSealer(bytes.Repeat([]byte{key}, 32), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestAnAddressThatCannotBeOpenedIsAnError(t *testing.T) {
 }
 
 func TestAddressesStayReadableUntilTheSettingIsOn(t *testing.T) {
-	sealer, err := NewTextSealer(bytes.Repeat([]byte{7}, 32))
+	sealer, err := NewTextSealer(bytes.Repeat([]byte{7}, 32), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -183,9 +183,9 @@
       const prefilledCategory = prefill('category')
       if (SUPPORT_CATEGORIES.some((option) => option.value === prefilledCategory)) category = prefilledCategory as SupportCategory
       if (prefill('intent') === 'sync') {
-        category = 'billing'
+        category = 'sync'
         subject = 'I want Sesame Sync'
-        message = 'I would like to use Sesame Sync when it opens. Please tell me when I can pay for it.'
+        message = 'I would like an invitation so that I can use Sesame Sync.'
       }
       appVersion = prefill('appVersion').slice(0, 40)
       const reference = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : ''
@@ -567,7 +567,7 @@
       <h2 class="section-title" id="faq-title">Common questions</h2>
       <div class="faq-block">
         <details><summary>Can support unlock my vault?</summary><p>No. Use your recovery kit, PIN, or Windows Hello. Without an unlock method, the vault cannot be recovered.</p></details>
-        <details><summary>Does Sync work yet?</summary><p>Yes, on a server you run. Sync is in the latest desktop release and is off until you turn it on. Sesame Sync, which is Sync on our servers, is not open yet, and the <a href={`${siteOrigin}/roadmap#sync`}>roadmap</a> has the details.</p></details>
+        <details><summary>Does Sync work yet?</summary><p>Yes. It is free, and it works with our server when that is open or with a server you run. Sync is off until you turn it on in Settings.</p></details>
         <details><summary>Is there a mobile app or browser extension?</summary><p>The Android app is in closed testing. The <a href={`${siteOrigin}/support#pair-browser`}>browser pairing guide</a> lists which extension and desktop versions work together.</p></details>
         <details><summary>Has Sesame been independently reviewed?</summary><p>Not yet. The <a href={`${siteOrigin}/security`}>security page</a> shows what that means for the current release.</p></details>
       </div>

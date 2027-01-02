@@ -61,6 +61,7 @@ type accountState struct {
 	RecentlySuspended  bool
 	SecurityGeneration int64
 	PaidMail           bool
+	MailInvited        bool
 	CreatedAt          time.Time
 }
 
@@ -250,6 +251,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 			a.id,
 			COALESCE(a.username, ''),
 			a.ready,
+			a.mail_invited,
 			a.email_verified_at IS NOT NULL,
 			a.suspended_at,
 			a.security_generation,
@@ -269,6 +271,7 @@ func (s *Service) loadAccountState(ctx context.Context, q queryRower, accountID 
 		&state.ID,
 		&state.Username,
 		&state.Ready,
+		&state.MailInvited,
 		&state.EmailVerified,
 		&suspendedAt,
 		&state.SecurityGeneration,
@@ -396,6 +399,9 @@ func (s *Service) GetMailbox(ctx context.Context, accountID string) (Mailbox, er
 		return Mailbox{}, ErrAccountSuspended
 	}
 	mb, err := s.loadMailboxByAccountID(ctx, s.db, accountID, state)
+	if errors.Is(err, ErrNotFound) && !state.MailInvited {
+		return Mailbox{}, ErrInvitationRequired
+	}
 	if err != nil {
 		return Mailbox{}, err
 	}

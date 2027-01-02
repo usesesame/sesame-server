@@ -91,7 +91,7 @@ func seedSessionCookies(t *testing.T, handler http.Handler, store *accounts.Post
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW() WHERE id = $1`, user.ID); err != nil {
+	if _, err := store.DB().ExecContext(ctx, `UPDATE sesame_accounts SET email_verified_at = NOW(), mail_invited = TRUE WHERE id = $1`, user.ID); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	csrfReq := httptest.NewRequest(http.MethodGet, "/v1/auth/csrf", nil)

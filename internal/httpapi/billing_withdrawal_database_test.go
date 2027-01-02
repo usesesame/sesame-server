@@ -97,7 +97,7 @@ func TestAWithdrawalCancelsRefundsConfirmsAndEndsSyncOnce(t *testing.T) {
 	if hook := env.webhook("evt_withdraw_flow", "customer.subscription.deleted", "subscription", "sub_withdraw_flow", "", time.Now()); hook.Code != http.StatusOK {
 		t.Fatalf("cancel webhook = %d", hook.Code)
 	}
-	if env.canUpload(account) {
+	if env.paidForSync(account) {
 		t.Fatalf("Sync still uploads after the withdrawal was confirmed")
 	}
 	if checkout := env.web(http.MethodPost, "/v1/account/billing/checkout", session, map[string]string{"interval": "yearly"}); checkout.Code != http.StatusOK {

@@ -13,12 +13,12 @@ import (
 
 func TestEmailReachesEncryptedAddresses(t *testing.T) {
 	_, sealer, db := testOutbox(t)
-	text, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32))
+	text, err := authkit.NewTextSealer(bytes.Repeat([]byte{9}, 32), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text.SealAddresses()
-	outbox := NewPostgresOutbox(db, sealer, text)
+	outbox := NewPostgresOutbox(db, sealer).WithTextSealer(text)
 	store := testdb.Open(t, accounts.Open)
 	store.UseTextSealer(text)
 	ctx := context.Background()

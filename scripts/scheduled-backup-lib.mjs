@@ -1,13 +1,16 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { chmod, link, mkdir, open, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
-import { assertBackupRecipients, parseBackupRecipients } from './deploy-release-lib.mjs'
+import { chmod, link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { assertBackupRecipients, parseBackupRecipients, RELEASE_VERSION } from './deploy-release-lib.mjs'
 
 export const DEFAULT_KEEP = 14
 export const MIN_FREE_BYTES = 1024 * 1024 * 1024
 const MAX_KEEP = 365
+const DEPLOY_BACKUPS_TO_KEEP = 3
+const DEPLOY_BACKUP_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
+const DEPLOY_BACKUP_NAME = /^sesame-(.+)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.sql\.gz\.age$/
 const BACKUP_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age$/
 const MARKER_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.uploaded$/
 const STAGING_NAME = /^sesame-(\d{8}T\d{6}Z)\.(sql\.gz|env)\.age\.part-[0-9a-f]{24}$/
@@ -54,7 +57,20 @@ export function readBackupSettings(env) {
   if (!/^\d+$/.test(keepText ?? '14') || !Number.isInteger(keep) || keep < 1 || keep > MAX_KEEP) {
     throw new Error(`SESAME_BACKUP_KEEP must be a whole number from 1 to ${MAX_KEEP}.`)
   }
-  return { recipients, keep, offsite: readOffsiteSettings(env) }
+  return { recipients, settingsRecipients: readSettingsRecipients(env, recipients), keep, offsite: readOffsiteSettings(env) }
+}
+
+function readSettingsRecipients(env, databaseRecipients) {
+  const value = optionalValue(env, 'SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS')
+  if (value === null) return databaseRecipients
+  const recipients = parseBackupRecipients(value)
+  if (recipients.length === 0) throw new Error('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS names no key. Set a public recipient or leave it empty.')
+  const keyWithoutComment = (recipient) => recipient.split(/\s+/, 2).join(' ')
+  const databaseKeys = databaseRecipients.map(keyWithoutComment)
+  if (recipients.some((recipient) => databaseKeys.includes(keyWithoutComment(recipient)))) {
+    throw new Error('SESAME_BACKUP_SETTINGS_AGE_RECIPIENTS must not share a key with SESAME_BACKUP_AGE_RECIPIENTS, or one key opens both the database and the settings that decrypt it.')
+  }
+  return recipients
 }
 
 function readOffsiteSettings(env) {
@@ -183,6 +199,14 @@ export async function fileDigests(path) {
   return { sha256: sha256.digest('hex'), md5: md5.digest('base64') }
 }
 
+export async function listFilesWithContent(path) {
+  const names = []
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    if (entry.isFile() && (await stat(join(path, entry.name))).size > 0) names.push(entry.name)
+  }
+  return names
+}
+
 export async function readHead(path, length) {
   const handle = await open(path, 'r')
   try {
@@ -215,7 +239,7 @@ export async function acquireLock(path, { holder }) {
     })
     if (!locked) {
       const current = (await readFile(path, 'utf8').catch(() => '')).trim().slice(0, 200) || 'unknown'
-      throw new Error(`Another Sesame backup, deploy or rollback holds ${path} (${current}). Wait for it to finish. If it is the nightly backup, systemctl stop sesame-backup.service ends it.`)
+      throw Object.assign(new Error(`Another Sesame backup, deploy or rollback holds ${path} (${current}). Wait for it to finish. If it is the nightly backup, systemctl stop sesame-backup.service ends it.`), { code: 'ELOCKED' })
     }
     await handle.truncate(0)
     await handle.write(`${holder}, process ${process.pid}\n`, 0)
@@ -276,6 +300,27 @@ export function namesToPrune(names, keep, protectedStamp, { requireUploaded = fa
   }).sort()
 }
 
+function deployBackupTime(name) {
+  const match = name.match(DEPLOY_BACKUP_NAME)
+  if (!match || !RELEASE_VERSION.test(match[1])) return null
+  const [, , year, month, day, hour, minute, second] = match
+  const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`
+  const time = Date.parse(iso)
+  return Number.isFinite(time) && new Date(time).toISOString() === iso ? time : null
+}
+
+export function deployBackupsToPrune(files, protectedNames, now) {
+  const backups = files
+    .map((name) => ({ name, time: deployBackupTime(name) }))
+    .filter(({ time }) => time !== null && time <= now)
+    .sort((left, right) => right.time - left.time)
+  return backups
+    .slice(DEPLOY_BACKUPS_TO_KEEP)
+    .filter(({ name, time }) => now - time > DEPLOY_BACKUP_MAX_AGE_MS && !protectedNames.includes(name))
+    .map(({ name }) => name)
+    .sort()
+}
+
 export function pendingUploads(names) {
   const present = new Set(names)
   return names.filter((name) => BACKUP_NAME.test(name) && !present.has(`${name}.uploaded`)).sort()
@@ -287,7 +332,8 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
     const settings = readBackupSettings(env)
     if (settings.offsite) result.offsite = 'pending'
     await io.makePrivateDirectory(dir)
-    result.stamp = scheduledStamp(io.now())
+    const startedAt = io.now()
+    result.stamp = scheduledStamp(startedAt)
     const names = backupFileNames(result.stamp)
     const dumpPath = join(dir, names.dump)
     const envPath = join(dir, names.env)
@@ -296,7 +342,7 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
       await io.takeBackup(dumpPath, settings.recipients)
       await assertAgeFile(io, dumpPath)
       result.files.push(names.dump)
-      await writeEncryptedCopy(envPath, { encrypt: (staging) => io.encryptEnvFile(staging, settings.recipients), readHead: io.readHead })
+      await writeEncryptedCopy(envPath, { encrypt: (staging) => io.encryptEnvFile(staging, settings.settingsRecipients), readHead: io.readHead })
       result.files.push(names.env)
     })
     let uploadError = null
@@ -310,12 +356,40 @@ export async function runScheduledBackup(io, { dir, env, ping }) {
       result.pruned.push(name)
     }
     if (uploadError) throw uploadError
+    await pruneDeployBackups(io, dirname(dir), startedAt, result)
     result.ok = true
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error)
   }
   result.pingError = await sendPing(io, ping, result.ok)
   return result
+}
+
+async function pruneDeployBackups(io, dir, startedAt, result) {
+  try {
+    await io.withDumpLock(async () => {
+      const now = Math.min(Date.parse(startedAt), Date.parse(io.now()))
+      const stateDir = dirname(dir)
+      const deployed = await readRecord(io, join(stateDir, 'deployed.json'))
+      const pending = await readRecord(io, join(stateDir, 'pending.json'))
+      const protectedNames = [deployed?.current?.backup?.file, pending?.backup?.file].filter(Boolean).map((file) => basename(file))
+      for (const name of deployBackupsToPrune(await io.listFiles(dir), protectedNames, now)) {
+        await io.unlink(join(dir, name))
+        result.pruned.push(name)
+      }
+    })
+  } catch (error) {
+    if (error.code !== 'ELOCKED') throw error
+  }
+}
+
+async function readRecord(io, path) {
+  try {
+    return JSON.parse(await io.readText(path))
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
 }
 
 async function assertFreeSpace(io, dir) {

@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"usesesame.app/backend/internal/accounts"
-	"usesesame.app/backend/internal/authkit"
 )
 
 var SecurityEmailKinds = []string{
@@ -35,25 +34,25 @@ var accountNoticeKinds = map[string]bool{
 	"billing-refund":       true,
 	"abuse-warning":        true,
 	"statement-of-reasons": true,
+	"service-change":       true,
 }
 
 func IsAccountNoticeKind(kind string) bool {
 	return accountNoticeKinds[kind] || slices.Contains(SecurityEmailKinds, kind)
 }
 
-type storedNotices struct{ text *authkit.TextSealer }
+type storedNotices struct{}
 
-func (n storedNotices) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
-	_, err := accounts.RecordNotice(ctx, tx, n.text, accounts.NoticeEntry{
+func (storedNotices) SendAccountEmailTx(ctx context.Context, tx *sql.Tx, message AccountEmail) error {
+	return accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
 	})
-	return err
 }
 
 func (a *api) restrictionSender() (TransactionalEmailSender, bool) {
 	if a.config.EmailSender == nil {
-		return storedNotices{text: a.config.StoredText}, true
+		return storedNotices{}, true
 	}
 	sender, ok := a.config.EmailSender.(TransactionalEmailSender)
 	return sender, ok

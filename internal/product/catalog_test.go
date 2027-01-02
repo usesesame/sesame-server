@@ -16,8 +16,8 @@ func TestPlanTextMatchesTheWebsite(t *testing.T) {
 			includes:    []string{"Encrypted local vault", "Import from 15 formats", "Nine item types", "2FA codes and recovery details", "Windows Hello and PIN unlock", "Backup, restore, and export", "Sync with your own server"},
 		},
 		"sync": {
-			description: "Keeps your vault the same on every device you approve. We run the server, so you do not have to.",
-			includes:    []string{"Sync server run by us", "End-to-end encryption", "Device approval", "Conflict review", "Local access if you cancel"},
+			description: "Keeps your vault the same on every device you approve.",
+			includes:    []string{"End-to-end encryption", "Device approval", "Conflict review", "Use our server when it is open, or your own"},
 		},
 	}
 	for _, plan := range Plans() {
@@ -45,7 +45,7 @@ func TestPlansMatchThePublishedCatalog(t *testing.T) {
 	}
 	expected := []expectedPlan{
 		{id: "free", name: "Sesame", price: "0", billing: "none", available: true},
-		{id: "sync", name: "Sesame Sync", price: "1.00", annualPrice: "10.00", billing: "monthly", available: false},
+		{id: "sync", name: "Sesame Sync", price: "0", billing: "none", available: true},
 	}
 	plans := Plans()
 	if len(plans) != len(expected) {
@@ -82,7 +82,7 @@ func TestPlansMatchThePublishedCatalog(t *testing.T) {
 	}
 }
 
-func TestPlanJSONOmitsUnsetAnnualPrice(t *testing.T) {
+func TestPlanJSONShowsNoAnnualPriceForFreePlans(t *testing.T) {
 	encoded, err := json.Marshal(Plans())
 	if err != nil {
 		t.Fatalf("marshal plans: %v", err)
@@ -94,14 +94,10 @@ func TestPlanJSONOmitsUnsetAnnualPrice(t *testing.T) {
 	if len(decoded) != 2 {
 		t.Fatalf("decoded %d plans, want 2", len(decoded))
 	}
-	free, sync := decoded[0], decoded[1]
-	if _, present := free["annualPrice"]; present {
-		t.Fatalf("free plan carries an annual price: %v", free["annualPrice"])
-	}
-	if sync["annualPrice"] != "10.00" {
-		t.Fatalf("sync annual price = %v, want 10.00", sync["annualPrice"])
-	}
 	for _, plan := range decoded {
+		if price, present := plan["annualPrice"]; present {
+			t.Fatalf("plan %v carries an annual price: %v", plan["id"], price)
+		}
 		for _, key := range []string{"id", "name", "price", "billing", "available", "description", "includes"} {
 			if _, present := plan[key]; !present {
 				t.Fatalf("plan %v misses the %q field", plan["id"], key)

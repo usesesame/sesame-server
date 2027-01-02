@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"usesesame.app/backend/internal/authkit"
 	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/maildir"
 	"usesesame.app/backend/internal/mailhealth"
@@ -19,7 +20,7 @@ import (
 	"usesesame.app/backend/internal/unsubscribe"
 )
 
-func startMail(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time, config *httpapi.Config) error {
+func startMail(ctx context.Context, getenv func(string) string, db *sql.DB, now time.Time, storedText *authkit.TextSealer, config *httpapi.Config) error {
 	service, claims, internalSecret, origin, err := startMailDir(ctx, getenv, db, now)
 	if err != nil {
 		return err
@@ -32,7 +33,7 @@ func startMail(ctx context.Context, getenv func(string) string, db *sql.DB, now 
 	if service == nil {
 		return nil
 	}
-	service.UseTextSealer(config.StoredText)
+	service.UseTextSealer(storedText)
 	config.MailDir = service
 	config.MailInternalSecret = internalSecret
 	config.MailOrigin = origin

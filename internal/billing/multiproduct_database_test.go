@@ -148,14 +148,6 @@ func TestMultiProductBillingViaHandleEventAndTrialPriceRetirement(t *testing.T) 
 		t.Fatalf("cancel mail after price retirement: %v", err)
 	}
 
-	syncAccess, err := accountStore.SyncAccess(ctx, user.ID)
-	if err != nil || !syncAccess.Allowed {
-		t.Fatalf("sync access = %+v, err=%v, want allowed", syncAccess, err)
-	}
-	mailAccess, err := accountStore.ProductAccess(ctx, user.ID, accounts.MailProduct)
-	if err != nil || mailAccess.Allowed || mailAccess.Denial != accounts.SyncDeniedNoPlan {
-		t.Fatalf("mail access = %+v, err=%v, want denied no_plan", mailAccess, err)
-	}
 	activeAfter, err := accountStore.ActiveProducts(ctx, user.ID)
 	if err != nil {
 		t.Fatalf("active products after cancel: %v", err)

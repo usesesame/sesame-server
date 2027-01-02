@@ -255,7 +255,7 @@ func TestContactDeliveryUpgradeKeepsOtherMailMoving(t *testing.T) {
 				(LIKE sesame_email_outbox INCLUDING DEFAULTS INCLUDING INDEXES)`); err != nil {
 				t.Fatal(err)
 			}
-			outbox := NewPostgresOutbox(db, testActionURLSealer(t), nil)
+			outbox := NewPostgresOutbox(db, testActionURLSealer(t))
 			id := enqueueTestMessage(t, outbox, time.Now().Add(time.Hour))
 			if _, err := db.ExecContext(ctx, `
 				INSERT INTO pg_temp.sesame_email_outbox(kind,to_email,action_url,body,status,expires_at,lease_until)

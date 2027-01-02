@@ -85,10 +85,9 @@ func (a *api) recoveryEmailNotice(ctx context.Context) accounts.RecoveryEmailNot
 			message.Body = "The recovery email address was removed from your Sesame account. Use your recovery code if you forget your password."
 		}
 		if a.config.EmailSender == nil {
-			_, err := accounts.RecordNotice(ctx, tx, a.config.StoredText, accounts.NoticeEntry{
+			return accounts.RecordNotice(ctx, tx, accounts.NoticeEntry{
 				AccountID: updated.ID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 			})
-			return err
 		}
 		sender, ok := a.config.EmailSender.(TransactionalEmailSender)
 		if !ok {

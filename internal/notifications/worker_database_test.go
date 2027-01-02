@@ -49,7 +49,7 @@ func TestWorkerRunStopsBeforeThePoolCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sender := &blockingDeliverySender{started: make(chan struct{}, 1)}
-	worker := NewWorker(NewPostgresOutbox(db, sealer, nil), sender, sealer)
+	worker := NewWorker(NewPostgresOutbox(db, sealer), sender, sealer)
 	done := runWorker(t, worker, ctx)
 
 	select {

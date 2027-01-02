@@ -161,6 +161,9 @@ func (w *Worker) deliver(ctx context.Context, sender httpapi.EmailSender, item O
 	if err != nil && (item.Kind == "contact-code" || item.Kind == "recover-password") {
 		return errors.New("recovery email delivery failed")
 	}
+	if err != nil && item.Kind == "service-change" {
+		return errors.New("service change email delivery failed")
+	}
 	return err
 }
 

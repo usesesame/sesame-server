@@ -3,44 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/base64"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"usesesame.app/backend/internal/accounts"
+	adminstore "usesesame.app/backend/internal/admin"
 	"usesesame.app/backend/internal/authkit"
-	"usesesame.app/backend/internal/httpapi"
 	"usesesame.app/backend/internal/testdb"
 )
 
-func TestServerNeedsTheKeyForStoredTextOutsideDevelopment(t *testing.T) {
-	if os.Getenv("SESAME_START_HELPER") == "1" {
-		main()
-		return
-	}
-	store := testdb.Open(t, accounts.Open)
-	t.Cleanup(func() { forgetStartNames(t, store.DB()) })
-	const refusal = "SESAME_ADMIN_ENCRYPTION_KEY is required"
-	key := "SESAME_ADMIN_ENCRYPTION_KEY=" + strings.Repeat("07", 32)
-	for _, test := range []struct {
-		settings []string
-		refused  bool
-	}{
-		{settings: []string{"SESAME_ENV=production"}, refused: true},
-		{settings: []string{}, refused: true},
-		{settings: []string{"SESAME_ENV=development"}},
-		{settings: []string{"SESAME_ENV=production", "SESAME_ADMIN_ORIGIN=https://admin.harbour.example", key}},
-	} {
-		output, err := startServer(t, test.settings...)
-		if err == nil || strings.Contains(output, refusal) != test.refused || strings.Contains(output, serverStopped) == test.refused {
-			t.Errorf("a server with %q ended with %v and said %s", test.settings, err, output)
-		}
-	}
-}
-
-func TestOlderTextIsEncryptedOnlyWithAConfirmedKey(t *testing.T) {
+func TestOlderTextIsEncryptedOnlyAfterTheFirstHour(t *testing.T) {
 	store, _, holds := restrictionFixtures(t, "stored-job", 1)
 	if _, err := store.CreateSupportRequest(t.Context(), accounts.SupportRequest{AccountID: "stored-job-1", Email: "stored-job-1@example.invalid", Subject: "Fictional subject", Message: "Fictional question"}); err != nil {
 		t.Fatal(err)
@@ -48,135 +26,126 @@ func TestOlderTextIsEncryptedOnlyWithAConfirmedKey(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = store.DB().ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE account_id = 'stored-job-1'`)
 	})
-	sealer, err := storedTextSealer(bytes.Repeat([]byte{7}, 32), "production")
+	sealer, err := authkit.NewTextSealer(bytes.Repeat([]byte{7}, 32), func(context.Context) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	store.UseTextSealer(sealer)
-	run := func(confirmed bool, failure error, until func() bool) {
-		t.Helper()
+	run := func(interval time.Duration) func() {
 		ctx, cancel := context.WithCancel(t.Context())
-		checks, done := make(chan struct{}, 1000), make(chan struct{})
+		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runStoredTextEncryption(ctx, store, func(context.Context) (bool, error) {
-				checks <- struct{}{}
-				return confirmed, failure
-			}, 5*time.Millisecond)
+			runStoredTextEncryption(ctx, store, interval)
 		}()
-		<-checks
-		<-checks
-		waitUntil(t, 10*time.Second, "the older ticket was not encrypted", until)
-		cancel()
-		<-done
+		return func() { cancel(); <-done }
 	}
-	const readable = `SELECT subject = 'Fictional subject' AND NOT text_encrypted FROM sesame_support_requests WHERE account_id = 'stored-job-1'`
-	run(false, nil, func() bool { return true })
-	run(true, errors.New("fictional outage"), func() bool { return true })
+	const readable = `SELECT NOT text_encrypted FROM sesame_support_requests WHERE account_id = 'stored-job-1'`
+	stop := run(storedTextInterval)
+	time.Sleep(300 * time.Millisecond)
+	stop()
 	if !holds(readable) {
-		t.Fatal("a key nobody confirmed encrypted the older ticket")
+		t.Fatal("older text was encrypted right after the start, so an automatic rollback would leave it unreadable")
 	}
-	run(true, nil, func() bool { return !holds(readable) })
+	stop = run(10 * time.Millisecond)
+	waitUntil(t, 10*time.Second, "the older ticket was not encrypted", func() bool { return !holds(readable) })
+	stop()
+	if storedTextInterval != time.Hour || !strings.Contains(readMainSource(t), "runStoredTextEncryption(ctx, store, storedTextInterval)") {
+		t.Fatal("the server does not wait an hour before it encrypts older text")
+	}
 }
 
-func TestNoticesWithoutEmailAreEncrypted(t *testing.T) {
-	store, exec, holds := restrictionFixtures(t, "stored-notice", 1)
-	exec(`INSERT INTO sesame_owed_end_notices (account_id, measure) VALUES ('stored-notice-1', 'account_suspend')`)
-	sealer, err := storedTextSealer(bytes.Repeat([]byte{7}, 32), "production")
+func TestTheStartedServerEncryptsSupportText(t *testing.T) {
+	if os.Getenv("SESAME_START_HELPER") == "1" {
+		main()
+		return
+	}
+	store := testdb.Open(t, accounts.Open)
+	key := bytes.Repeat([]byte{7}, 32)
+	admins, err := adminstore.Open(t.Context(), testdb.URL(t), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	startRestrictionJobs(t, true, store.DB(), time.Hour, time.Minute, httpapi.WithheldRestrictionNews(nil, sealer, "https://account.example.invalid"))
-	waitUntil(t, 10*time.Second, "the notice was not stored", func() bool {
-		return holds(`SELECT COUNT(*) = 1 FROM sesame_account_notices WHERE account_id = 'stored-notice-1'`)
-	})
-	if !holds(`SELECT text_encrypted AND body NOT ILIKE '%suspen%' FROM sesame_account_notices WHERE account_id = 'stored-notice-1'`) {
-		t.Fatal("the database holds a readable notice")
+	clear := func() {
+		forgetStartNames(t, store.DB())
+		if _, err := store.DB().ExecContext(context.Background(), `DELETE FROM sesame_support_requests WHERE email = 'stored-start@example.invalid'; DELETE FROM sesame_admin_accounts WHERE email = 'stored-start-admin@example.invalid'; DELETE FROM sesame_rate_limits WHERE key LIKE 'support:%'`); err != nil {
+			t.Error(err)
+		}
 	}
-	store.UseTextSealer(sealer)
-	if notices, err := store.ListNotices(t.Context(), "stored-notice-1"); err != nil || len(notices) != 1 || notices[0].Body == "" {
-		t.Fatalf("notices = %+v, %v", notices, err)
+	clear()
+	t.Cleanup(func() { clear(); _ = admins.Close() })
+	if _, err := admins.BootstrapSuper(t.Context(), "stored-start-admin@example.invalid", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
 	}
-}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
 
-func TestAddressEncryptionFollowsTheSetting(t *testing.T) {
-	store := testdb.Open(t, accounts.Open)
-	ctx, key := context.Background(), bytes.Repeat([]byte{9}, 32)
-	confirmed := func(context.Context) (bool, error) { return true, nil }
-	open := func(key []byte, setting string, changesRows bool) error {
-		_, err := openStoredText(ctx, store, key, "development", setting, changesRows, confirmed)
-		return err
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheStartedServerEncryptsSupportText$")
+	var output bytes.Buffer
+	command.Stdout, command.Stderr = &output, &output
+	command.Env = []string{
+		"SESAME_START_HELPER=1",
+		"PATH=" + os.Getenv("PATH"),
+		"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"),
+		"DATABASE_URL=" + testdb.URL(t),
+		"SESAME_WEB_ORIGIN=https://harbour.example",
+		"SESAME_ADMIN_ORIGIN=https://staff.harbour.example",
+		"SESAME_BACKGROUND_JOBS=off",
+		"SESAME_API_ADDR=" + address,
+		"SESAME_CAPABILITY_SIGNING_KEY=" + base64.RawURLEncoding.EncodeToString(key),
+		"SESAME_ADMIN_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(key),
+		"SESAME_ADMIN_IP_PEPPER=fictional-address-pepper-for-the-start-test",
+		"SESAME_NAME_PEPPER=" + startNameKey,
 	}
-	stored := func() string {
-		t.Helper()
-		var email string
-		if err := store.DB().QueryRowContext(ctx, `SELECT email FROM sesame_accounts WHERE id = 'acct-address-setting'`).Scan(&email); err != nil {
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	stop := func() {
+		if !stopped {
+			stopped = true
+			_ = command.Process.Kill()
+			_ = command.Wait()
+		}
+	}
+	t.Cleanup(stop)
+	send := func() bool {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address+"/v1/support/requests",
+			strings.NewReader(`{"email":"stored-start@example.invalid","subject":"Fictional walnut subject","message":"Fictional walnut question"}`))
+		if err != nil {
 			t.Fatal(err)
 		}
-		return email
-	}
-	const address = "address-setting@example.invalid"
-	t.Cleanup(func() {
-		if err := open(key, "off", true); err != nil {
-			t.Error(err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "https://harbour.example")
+		request.Header.Set("X-Sesame-CSRF", "fictional-check")
+		request.AddCookie(&http.Cookie{Name: "__Host-sesame_csrf", Value: "fictional-check"})
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return false
 		}
-		if _, err := store.DB().ExecContext(ctx, `DELETE FROM sesame_accounts WHERE id = 'acct-address-setting'`); err != nil {
-			t.Error(err)
+		_ = response.Body.Close()
+		if response.StatusCode >= 300 {
+			stop()
+			t.Fatalf("the support request answered %d: %s", response.StatusCode, output.String())
 		}
-	})
-	if err := open(key, "off", true); err != nil {
-		t.Fatal(err)
+		return true
 	}
-	if _, err := store.DB().ExecContext(ctx, `INSERT INTO sesame_accounts (id, email, password_hash) VALUES ('acct-address-setting', $1, 'fictional-hash')`, address); err != nil {
-		t.Fatal(err)
-	}
-
-	for name, change := range map[string]func() error{
-		"the update without the setting": func() error { return open(key, "", true) },
-		"the check before an update":     func() error { return open(key, "on", false) },
-	} {
-		if err := change(); err != nil || stored() != address {
-			t.Fatalf("%s: %v, stored %q", name, err, stored())
+	for deadline := time.Now().Add(30 * time.Second); !send(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("the server did not take a support request: %s", output.String())
 		}
 	}
-	for name, check := range map[string]func(context.Context) (bool, error){
-		"a key nobody confirmed":     func(context.Context) (bool, error) { return false, nil },
-		"a check that could not run": func(context.Context) (bool, error) { return true, errors.New("fictional outage") },
-	} {
-		if _, err := openStoredText(ctx, store, key, "production", "on", true, check); err == nil || stored() != address {
-			t.Fatalf("%s: %v, stored %q", name, err, stored())
-		}
-	}
-	if err := open(key, " on ", true); err != nil || !strings.HasPrefix(stored(), authkit.SealedAddressPrefix) {
-		t.Fatalf("turning it on: %v, stored %q", err, stored())
-	}
-	sealed := stored()
-	for name, refused := range map[string]error{
-		"a lost setting": open(key, "", true),
-		"a lost key":     open(nil, "", true),
-	} {
-		if !errors.Is(refused, accounts.ErrAddressesEncrypted) {
-			t.Errorf("%s started anyway: %v", name, refused)
-		}
-	}
-	if err := open(bytes.Repeat([]byte{8}, 32), "on", true); !errors.Is(err, authkit.ErrTextUnreadable) {
-		t.Errorf("another key started anyway: %v", err)
-	}
-	if err := open(key, "off", false); err != nil {
-		t.Error(err)
-	}
-	if stored() != sealed {
-		t.Fatalf("a refused start or a check changed the address to %q", stored())
-	}
-	if err := open(key, "off", true); err != nil || stored() != address {
-		t.Fatalf("turning it off: %v, stored %q", err, stored())
-	}
-	for _, setting := range []string{"yes", "true"} {
-		if err := open(key, setting, true); err == nil {
-			t.Errorf("%q was accepted", setting)
-		}
-	}
-	if err := open(nil, "on", true); err == nil {
-		t.Error("encryption without a key was accepted")
+	var encrypted bool
+	if err := store.DB().QueryRowContext(t.Context(), `
+		SELECT ticket.text_encrypted AND message.text_encrypted AND ticket.subject NOT LIKE '%walnut%' AND message.body NOT LIKE '%walnut%'
+		FROM sesame_support_requests ticket JOIN sesame_support_messages message ON message.ticket_id = ticket.id
+		WHERE ticket.email = 'stored-start@example.invalid'`).Scan(&encrypted); err != nil || !encrypted {
+		stop()
+		t.Fatalf("the started server stored support text readable, %v: %s", err, output.String())
 	}
 }

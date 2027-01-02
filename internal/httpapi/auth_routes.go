@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	termsVersion   = "2026-12-30"
-	privacyVersion = "2026-12-30"
+	termsVersion   = "2027-01-02"
+	privacyVersion = "2027-01-02"
 )
 
 type authRequest struct {
@@ -95,7 +95,7 @@ func (a *api) register(response http.ResponseWriter, request *http.Request) {
 	if refuseCommonPassword(response, input.Password) {
 		return
 	}
-	if !a.spendWorkProof(response, request, "register", input.Work) {
+	if !a.spendWorkProof(response, request, "register", input.Work) || !a.allowRequest(response, request, "register-day", signUpLimit, signUpWindow) {
 		return
 	}
 	if !a.allowIdentity(response, request, "register", email, identityMailLimit, identityMailWindow) {

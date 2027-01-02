@@ -202,13 +202,26 @@ func TestTheLongestRecoveryAddressFitsAndWorks(t *testing.T) {
 	}
 }
 
+func TestARecoveryAddressThatIsAlsoTheMailboxGetsOneNotice(t *testing.T) {
+	store, db := addressStore(t)
+	seedUsernameAccount(t, db, walnutAccount, "keeper", walnut, true)
+	convertAddresses(t, store, "on")
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO sesame_mail_mailboxes (id, account_id, oidc_sub, primary_address, quota_bytes) VALUES ($1, $1, $1, $2, 1)`, walnutAccount, walnut); err != nil {
+		t.Fatal(err)
+	}
+	if addresses, err := noticeAddressesForTest(ctx, db, store.text, walnutAccount); err != nil || len(addresses) != 1 || addresses[0] != walnut {
+		t.Fatalf("notices go to %q, %v", addresses, err)
+	}
+}
+
 func noticeAddressesForTest(ctx context.Context, db *sql.DB, sealer *authkit.TextSealer, accountID string) ([]string, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	return noticeAddresses(ctx, tx, sealer, accountID)
+	return NoticeAddresses(ctx, tx, sealer, accountID)
 }
 
 func TestAnInviteForOneAddressAdmitsOnlyThatAddress(t *testing.T) {

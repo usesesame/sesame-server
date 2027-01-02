@@ -38,10 +38,13 @@ func recordTestNotice(ctx context.Context, exec accounts.NoticeWriter, message A
 	if message.AccountID == "" {
 		return nil, errors.New("an account notice needs an account")
 	}
-	addresses, err := accounts.RecordNotice(ctx, exec, nil, accounts.NoticeEntry{
+	if err := accounts.RecordNotice(ctx, exec, accounts.NoticeEntry{
 		AccountID: message.AccountID, Kind: message.Kind, Subject: message.Subject, Body: message.Body,
 		SuspensionReason: message.SuspensionReason,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	addresses, err := accounts.NoticeAddresses(ctx, exec, nil, message.AccountID)
 	if err != nil {
 		return nil, err
 	}

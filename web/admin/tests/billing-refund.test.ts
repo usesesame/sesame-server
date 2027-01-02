@@ -39,7 +39,7 @@ async function openUser() {
   await fireEvent.click(await screen.findByRole('button', { name: 'Accounts' }))
   await fireEvent.input(await screen.findByLabelText('Find a user'), { target: { value: 'tester@example.invalid' } })
   await fireEvent.click(screen.getByRole('button', { name: 'Find' }))
-  await screen.findByRole('heading', { level: 3, name: 'Sync licences' })
+  await screen.findByRole('heading', { level: 3, name: 'Website sessions' })
   return document.querySelector('aside.detail') as HTMLElement
 }
 
@@ -49,7 +49,7 @@ afterEach(() => {
   api.mutate.mockReset()
 })
 
-test('a refund needs a reason from the list, offers both choices and sends the ones picked', async () => {
+test('a refund needs a reason from the list and ends the plan, with no choice to keep Sync', async () => {
   mockApp(admin('billing', ['users:read', 'licences:write']))
   api.mutate.mockResolvedValue({ refund: { action: 'refund_end', amountMinor: 1000, currency: 'eur', alreadyRefunded: false, refundPending: false } })
   const detail = await openUser()
@@ -57,11 +57,10 @@ test('a refund needs a reason from the list, offers both choices and sends the o
   const confirm = await within(detail).findByRole('button', { name: 'Refund payment' }) as HTMLButtonElement
   expect(within(detail).getByText(/10\.00 EUR paid/)).toBeTruthy()
   expect(confirm.disabled).toBe(true)
-  expect(within(detail).getAllByRole('radio').some((radio) => (radio as HTMLInputElement).checked)).toBe(false)
+  expect(within(detail).queryByRole('radio')).toBeNull()
+  expect(within(detail).queryByText(/Keep Sync/)).toBeNull()
   const reason = within(detail).getByLabelText('Reason, shown only to staff') as HTMLButtonElement
   expect(await choicesOf(reason)).toEqual(['withdrawal_by_message', 'service_problem', 'charged_in_error', 'goodwill'])
-  await fireEvent.click(within(detail).getByRole('radio', { name: 'End the plan now' }))
-  expect(confirm.disabled).toBe(true)
   await pick(reason, 'charged_in_error')
   expect(confirm.disabled).toBe(false)
   await fireEvent.click(confirm)
@@ -81,8 +80,7 @@ test('a second click and a refund still waiting on Stripe each say so', async ()
     const refund = within(detail).getByRole<HTMLButtonElement>('button', { name: 'Refund the latest payment' })
     await waitFor(() => expect(refund.disabled).toBe(false))
     await fireEvent.click(refund)
-    await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-    await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
+    await pick(await within(detail).findByLabelText('Reason, shown only to staff'), 'goodwill')
     await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
     expect(await screen.findByText(sentence)).toBeTruthy()
   }
@@ -128,32 +126,12 @@ test('a partly refunded payment names what is left', async () => {
   expect(await within(detail).findByText(/of which 6\.00 EUR is left to refund/)).toBeTruthy()
 })
 
-test('a withdrawn purchase offers no refund, and an ended period offers no keep', async () => {
+test('a withdrawn purchase offers no refund', async () => {
   mockApp(admin('billing', ['users:read', 'licences:write']), true, {}, { withdrawn: true })
-  let detail = await openUser()
+  const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
   expect(await within(detail).findByText('The person withdrew from this purchase, and the withdrawal refunds every payment.')).toBeTruthy()
   expect(within(detail).queryByRole('button', { name: 'Refund payment' })).toBeNull()
-  cleanup()
-  mockApp(admin('billing', ['users:read', 'licences:write']), true, {}, { canKeepSync: false })
-  detail = await openUser()
-  await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  const keep = await within(detail).findByRole('radio', { name: 'Keep Sync is not possible, because the paid period has no end in the future' }) as HTMLInputElement
-  expect(keep.disabled).toBe(true)
-})
-
-test('a licence kept by a refund is labelled as such', async () => {
-  mockApp(admin('billing', ['users:read', 'licences:write']))
-  api.request.mockImplementation(async (path: string) => {
-    if (path === '/v1/admin/auth/me') return { admin: admin('billing', ['users:read', 'licences:write']), deploymentProfile: 'project', billing: true }
-    if (path === '/v1/admin/overview') return { overview: {} }
-    if (path.startsWith('/v1/admin/users?')) return { users: [person], total: 1 }
-    if (path === '/v1/admin/users/user-test') return { user: { ...person, licences: [{ id: 'licence-refund', product: 'sync', source: 'refund', status: 'active', issuedAt: '2026-11-20T00:00:00Z', expiresAt: '2027-11-02T10:00:00Z' }] } }
-    return {}
-  })
-  const detail = await openUser()
-  expect(within(detail).getByText('Kept after a refund')).toBeTruthy()
-  expect(within(detail).getByRole('button', { name: 'End Sync' })).toBeTruthy()
 })
 
 test('a payment that changed while the form was open is loaded again and the error stays in view', async () => {
@@ -162,8 +140,7 @@ test('a payment that changed while the form was open is loaded again and the err
   api.mutate.mockRejectedValue(new APIError('The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.', 409, 'refund_payment_changed'))
   const detail = await openUser()
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund the latest payment' }))
-  await fireEvent.click(await within(detail).findByRole('radio', { name: 'End the plan now' }))
-  await pick(within(detail).getByLabelText('Reason, shown only to staff'), 'goodwill')
+  await pick(await within(detail).findByLabelText('Reason, shown only to staff'), 'goodwill')
   await fireEvent.click(within(detail).getByRole('button', { name: 'Refund payment' }))
   expect(await screen.findByText('The latest payment is no longer the one shown, so nothing was refunded. Reload and check the payment again.')).toBeTruthy()
   await waitFor(() => expect(api.request.mock.calls.filter(([path]) => path === '/v1/admin/users/user-test/billing/refund')).toHaveLength(2))

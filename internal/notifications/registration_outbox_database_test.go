@@ -33,11 +33,11 @@ func TestRegistrationForATakenAddressLeavesNoOutboxRow(t *testing.T) {
 	const origin = "https://account.example.invalid"
 	handler := httpapi.New(httpapi.Config{
 		Accounts: store, AllowedOrigin: origin, WebBaseURL: origin, RegistrationMode: "public", RegisterWorkBits: httpapi.WorkProofOff,
-		EmailSender:     NewOutboxEmailSender(NewPostgresOutbox(db, testActionURLSealer(t), nil)),
+		EmailSender:     NewOutboxEmailSender(NewPostgresOutbox(db, testActionURLSealer(t))),
 		SessionDuration: time.Hour, RecentAuthDuration: 10 * time.Minute,
 	})
 	register := func(octet int) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"email":%q,"password":"fictional-outbox-password","termsAccepted":true,"termsVersion":"2026-12-30","privacyAcknowledged":true,"privacyVersion":"2026-12-30"}`, email)
+		body := fmt.Sprintf(`{"email":%q,"password":"fictional-outbox-password","termsAccepted":true,"termsVersion":"2027-01-02","privacyAcknowledged":true,"privacyVersion":"2027-01-02"}`, email)
 		request := httptest.NewRequest(http.MethodPost, "/v1/auth/register", strings.NewReader(body))
 		request.RemoteAddr = fmt.Sprintf("10.251.3.%d:40000", octet)
 		request.Header.Set("Content-Type", "application/json")

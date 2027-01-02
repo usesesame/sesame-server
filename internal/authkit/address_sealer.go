@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	SealedAddressPrefix = SealedTextPrefix + "address:"
+	SealedAddressPrefix = "sealed-address-v1:"
 	addressKeyInfo      = "sesame-stored-address-v1"
 	addressNonceInfo    = "sesame-stored-address-nonce-v1"
 )

@@ -158,11 +158,11 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 		input.AllowPublic = false
 	}
 
-	inviteUsed := false
-	if !input.AllowPublic {
-		if len(input.InviteHash) == 0 {
-			return User{}, ErrNotEligible
-		}
+	invited := len(input.InviteHash) > 0
+	if !invited && !input.AllowPublic {
+		return User{}, ErrNotEligible
+	}
+	if invited {
 		available, err := s.lockRegistrationInvite(ctx, tx, input.InviteHash, "")
 		if err != nil {
 			return User{}, err
@@ -170,7 +170,6 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 		if !available {
 			return User{}, ErrNotEligible
 		}
-		inviteUsed = true
 	}
 	if err := input.Names.Claim(ctx, tx, input.Username, input.Now); err != nil {
 		return User{}, err
@@ -181,12 +180,12 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sesame_accounts (
-			id, username, password_hash, beta_access, recovery_code_hash,
+			id, username, password_hash, beta_access, mail_invited, recovery_code_hash,
 			terms_accepted_at, terms_version,
 			privacy_acknowledged_at, privacy_version
 		)
-		VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $8)
-	`, accountID, input.Username, input.PasswordHash, input.RecoveryCodeHash,
+		VALUES ($1, $2, $3, TRUE, $4, $5, $6, $7, $8, $9)
+	`, accountID, input.Username, input.PasswordHash, invited, input.RecoveryCodeHash,
 		input.TermsAcceptedAt, input.TermsVersion,
 		input.PrivacyAcknowledgedAt, input.PrivacyVersion)
 	if isUniqueViolation(err) {
@@ -202,7 +201,7 @@ func (s *PostgresStore) RegisterWithUsername(ctx context.Context, input Username
 	if err != nil {
 		return User{}, err
 	}
-	if inviteUsed {
+	if invited {
 		if err := consumeInvite(ctx, tx, input.InviteHash); err != nil {
 			return User{}, err
 		}

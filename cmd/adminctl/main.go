@@ -12,12 +12,19 @@ import (
 
 	"usesesame.app/backend/internal/accounts"
 	adminstore "usesesame.app/backend/internal/admin"
-	"usesesame.app/backend/internal/authkit"
 )
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "open-stored-text" {
-		if err := openStoredText(os.Stdin, os.Stdout, os.Stderr, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY")); err != nil {
+	if len(os.Args) > 1 && os.Args[1] == "notify-all" {
+		if err := runNotifyAll(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			slog.Error("could not write to every account", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	leaveOut := len(os.Args) == 3 && os.Args[2] == leaveOutUnreadable
+	if len(os.Args) >= 2 && os.Args[1] == "open-stored-text" && (len(os.Args) == 2 || leaveOut) {
+		if err := openStoredText(os.Stdin, os.Stdout, os.Stderr, os.Getenv("SESAME_ADMIN_ENCRYPTION_KEY"), leaveOut); err != nil {
 			slog.Error("could not open the stored text", "error", err)
 			os.Exit(1)
 		}
@@ -25,7 +32,7 @@ func main() {
 	}
 	inviteWithoutEmail := len(os.Args) == 2 && os.Args[1] == "invite"
 	if !inviteWithoutEmail && (len(os.Args) != 3 || (os.Args[1] != "bootstrap" && os.Args[1] != "reset" && os.Args[1] != "invite")) {
-		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, adminctl invite [email], or adminctl open-stored-text")
+		fmt.Fprintln(os.Stderr, "usage: adminctl <bootstrap|reset> <email>, adminctl invite [email], adminctl open-stored-text ["+leaveOutUnreadable+"], or "+notifyAllUsage)
 		os.Exit(2)
 	}
 	email := ""
@@ -76,15 +83,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
-	if strings.TrimSpace(os.Getenv("SESAME_ENCRYPT_ADDRESSES")) == "on" {
-		sealer, err := authkit.NewTextSealer(key)
-		if err != nil {
-			slog.Error("could not prepare address encryption", "error", err)
-			os.Exit(1)
-		}
-		sealer.SealAddresses()
-		store.UseTextSealer(sealer)
-	}
+	followAddressSetting(store)
 	var token string
 	if os.Args[1] == "invite" {
 		webOrigin := strings.TrimSuffix(strings.TrimSpace(os.Getenv("SESAME_WEB_ORIGIN")), "/")
@@ -125,4 +124,10 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("Open this one-time setup link within one hour:\n%s/setup?token=%s\n", adminOrigin, url.QueryEscape(token))
+}
+
+func followAddressSetting(store *adminstore.Store) {
+	if strings.TrimSpace(os.Getenv("SESAME_ENCRYPT_ADDRESSES")) == "on" {
+		store.TextSealer().SealAddresses()
+	}
 }

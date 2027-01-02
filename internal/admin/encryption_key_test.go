@@ -14,7 +14,7 @@ func TestTheEncryptionKeyIsConfirmedOnlyByReadableAdminSecrets(t *testing.T) {
 	}
 	check := func(when string, want bool) {
 		t.Helper()
-		if confirmed, err := store.EncryptionKeyConfirmed(ctx); err != nil || confirmed != want {
+		if confirmed, err := store.encryptionKeyConfirmed(ctx); err != nil || confirmed != want {
 			t.Fatalf("%s: confirmed = %v, %v; want %v", when, confirmed, err, want)
 		}
 	}
@@ -31,7 +31,7 @@ func TestTheEncryptionKeyIsConfirmedOnlyByReadableAdminSecrets(t *testing.T) {
 	check("with the first key again", false)
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	if confirmed, err := store.EncryptionKeyConfirmed(stopped); err == nil || confirmed {
+	if confirmed, err := store.encryptionKeyConfirmed(stopped); err == nil || confirmed {
 		t.Fatalf("a check that could not run = %v, %v", confirmed, err)
 	}
 }

@@ -12,10 +12,7 @@ import (
 )
 
 func TestStaffFindPeopleAndTicketsByAnEncryptedAddress(t *testing.T) {
-	env := newSupportTestEnv(t, func(config *Config) {
-		config.StoredText.SealAddresses()
-		config.Admin.UseTextSealer(config.StoredText)
-	})
+	env := newSupportTestEnv(t, func(config *Config) { config.Admin.TextSealer().SealAddresses() })
 	env.seedAccount(t, "acct-sealed-address", supportTestOwnerEmail)
 	support := env.seedAdmin(t, "admin-sealed-address", "sealed-address@example.invalid", adminstore.RoleSupport)
 	env.seedTicket(t, "ticket-sealed-address", "", supportTestOtherEmail)
@@ -24,7 +21,7 @@ func TestStaffFindPeopleAndTicketsByAnEncryptedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		readable, err := authkit.NewTextSealer([]byte(strings.Repeat("\x09", 32)))
+		readable, err := authkit.NewTextSealer(supportTestAdminKey, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

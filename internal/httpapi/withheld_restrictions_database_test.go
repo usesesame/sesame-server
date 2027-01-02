@@ -135,7 +135,7 @@ func (w *withheldEnv) audited(action, detail string) int {
 }
 
 func (w *withheldEnv) teller() adminstore.RestrictionTeller {
-	return WithheldRestrictionNews(supportQueuedEmail{db: w.db}, nil, "https://account.example.invalid")
+	return WithheldRestrictionNews(supportQueuedEmail{db: w.db}, "https://account.example.invalid")
 }
 
 func (w *withheldEnv) lastMail() (string, string) {
@@ -407,7 +407,7 @@ func TestAWithheldRestrictionIsRefusedWhenThePersonCannotBeTold(t *testing.T) {
 			}
 			w.exec(`UPDATE sesame_accounts SET suspended_at = NOW(), suspended_reason = 'reason_withheld', suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, w.account)
 			w.must(w.owner, http.MethodDelete, "suspend", nil)
-			tell := WithheldRestrictionNews(sender, nil, "https://account.example.invalid")
+			tell := WithheldRestrictionNews(sender, "https://account.example.invalid")
 			if sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, tell); sent != 1 || failed != 0 || err != nil {
 				t.Fatalf("owed notices = %d %d %v", sent, failed, err)
 			}
@@ -562,7 +562,7 @@ func TestAStuckAccountIsRetriedAndDoesNotHoldUpOthers(t *testing.T) {
 
 func TestTheEndWinsWhileTheOutboxStaysBroken(t *testing.T) {
 	w := newWithheldEnv(t, "held-outbox")
-	broken := WithheldRestrictionNews(supportFailingEmail{}, nil, "https://account.example.invalid")
+	broken := WithheldRestrictionNews(supportFailingEmail{}, "https://account.example.invalid")
 	halfway := func(ctx context.Context, tx *sql.Tx, accountID string, news adminstore.RestrictionNews) (bool, error) {
 		if _, err := w.teller()(ctx, tx, accountID, news); err != nil {
 			return false, err
@@ -730,7 +730,7 @@ func TestConvertedRestrictionsAreStoredWhenNothingCanBeEmailed(t *testing.T) {
 	for name, sender := range map[string]EmailSender{"no sender": nil, "non-transactional": &workEmails{}} {
 		w := withheldAccount(w.syncHostEnv, strings.ReplaceAll("held-unmailed-"+name, " ", "-"))
 		started, until := w.convert()
-		sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, WithheldRestrictionNews(sender, nil, "https://account.example.invalid"))
+		sent, failed, err := adminstore.SendOwedNotices(context.Background(), w.db, WithheldRestrictionNews(sender, "https://account.example.invalid"))
 		if sent != 2 || failed != 0 || err != nil || w.owedStarts() != 0 {
 			t.Fatalf("%s: pass = %d %d %v, left %d", name, sent, failed, err, w.owedStarts())
 		}

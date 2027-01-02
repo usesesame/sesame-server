@@ -100,6 +100,7 @@ func (s *Store) RecordAbuseDecision(ctx context.Context, actor Account, ticketID
 		"summaryLength": summaryRunes,
 	}
 	var emailSent bool
+	encrypt := s.text.CanSeal(ctx)
 	err = s.mutate(ctx, actor, "ticket.abuse_decision", "ticket", ticketID, ipHash, detail, func(tx *sql.Tx) error {
 		var category, status, requesterEmail string
 		var existingOutcome sql.NullString
@@ -127,7 +128,7 @@ func (s *Store) RecordAbuseDecision(ctx context.Context, actor Account, ticketID
 		willSend := hasEmail && send != nil
 		detail["hasEmail"] = hasEmail
 		detail["emailSent"] = willSend
-		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, willSend); err != nil {
+		if err := s.addStaffMessage(ctx, tx, actor, msgID, ticketID, body, willSend, encrypt); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `

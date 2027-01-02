@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
+	"slices"
 	"time"
 
 	"usesesame.app/backend/internal/authkit"
@@ -61,35 +61,19 @@ type NoticeEntry struct {
 	SuspensionReason string
 }
 
-func RecordNotice(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, entry NoticeEntry) ([]string, error) {
-	textSealer := sealer
-	if entry.SuspensionReason != "" {
-		textSealer = nil
-	}
+func RecordNotice(ctx context.Context, tx NoticeWriter, entry NoticeEntry) error {
 	accountID := entry.AccountID
-	id, err := newNoticeID()
-	if err != nil {
-		return nil, err
-	}
-	subject, err := textSealer.Seal(NoticeSubjectText, id, entry.Subject)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt account notice: %w", err)
-	}
-	body, err := textSealer.Seal(NoticeBodyText, id, entry.Body)
-	if err != nil {
-		return nil, fmt.Errorf("encrypt account notice: %w", err)
-	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO sesame_account_notices (id, account_id, kind, subject, body, text_encrypted, suspension_reason, created_at)
-		SELECT $6::uuid, id, $2, $3, $4, $7, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
-	`, accountID, entry.Kind, subject, body, entry.SuspensionReason, id, textSealer.Encrypts())
+		INSERT INTO sesame_account_notices (account_id, kind, subject, body, suspension_reason, created_at)
+		SELECT id, $2, $3, $4, NULLIF($5, ''), clock_timestamp() FROM sesame_accounts WHERE id = $1
+	`, accountID, entry.Kind, entry.Subject, entry.Body, entry.SuspensionReason)
 	if err != nil {
-		return nil, fmt.Errorf("record account notice: %w", err)
+		return fmt.Errorf("record account notice: %w", err)
 	}
 	if inserted, _ := result.RowsAffected(); inserted == 0 {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
-	return noticeAddresses(ctx, tx, sealer, accountID)
+	return nil
 }
 
 func HasNoticeAddress(ctx context.Context, tx *sql.Tx, accountID string) (bool, error) {
@@ -103,15 +87,7 @@ func HasNoticeAddress(ctx context.Context, tx *sql.Tx, accountID string) (bool, 
 	return found, err
 }
 
-func newNoticeID() (string, error) {
-	id, err := newID()
-	if err != nil {
-		return "", err
-	}
-	return strings.Join([]string{id[:8], id[8:12], id[12:16], id[16:20], id[20:]}, "-"), nil
-}
-
-func noticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, accountID string) ([]string, error) {
+func NoticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextSealer, accountID string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT email FROM sesame_accounts
 		WHERE id = $1 AND email IS NOT NULL AND (username IS NULL OR email_verified_at IS NOT NULL)
@@ -128,14 +104,16 @@ func noticeAddresses(ctx context.Context, tx NoticeWriter, sealer *authkit.TextS
 		if err := rows.Scan(sealer.ReadAddress(&address)); err != nil {
 			return nil, fmt.Errorf("scan notice address: %w", err)
 		}
-		addresses = append(addresses, address)
+		if !slices.Contains(addresses, address) {
+			addresses = append(addresses, address)
+		}
 	}
 	return addresses, rows.Err()
 }
 
 func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]Notice, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id::text, kind, subject, body, text_encrypted, created_at FROM sesame_account_notices
+		SELECT id::text, kind, subject, body, created_at FROM sesame_account_notices
 		WHERE account_id = $1
 		ORDER BY created_at DESC, id DESC
 		LIMIT $2
@@ -147,14 +125,7 @@ func (s *PostgresStore) ListNotices(ctx context.Context, accountID string) ([]No
 	notices := []Notice{}
 	for rows.Next() {
 		var notice Notice
-		var encrypted bool
-		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &encrypted, &notice.CreatedAt); err != nil {
-			return nil, err
-		}
-		if notice.Subject, err = s.text.Open(encrypted, NoticeSubjectText, notice.ID, notice.Subject); err != nil {
-			return nil, err
-		}
-		if notice.Body, err = s.text.Open(encrypted, NoticeBodyText, notice.ID, notice.Body); err != nil {
+		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Subject, &notice.Body, &notice.CreatedAt); err != nil {
 			return nil, err
 		}
 		notice.CreatedAt = notice.CreatedAt.UTC()
